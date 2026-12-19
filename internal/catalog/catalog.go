@@ -1,0 +1,441 @@
+// Package catalog loads the operations a developer allows agents to run.
+package catalog
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net/url"
+	"os"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/jsonschema-go/jsonschema"
+	"go.yaml.in/yaml/v3"
+
+	"github.com/alpkeskin/makegood/internal/engine"
+)
+
+// Duration is written as "30s" or "24h".
+type Duration time.Duration
+
+func (d *Duration) UnmarshalText(b []byte) error {
+	v, err := time.ParseDuration(string(b))
+	*d = Duration(v)
+	return err
+}
+
+func (d Duration) MarshalText() ([]byte, error) { return []byte(time.Duration(d).String()), nil }
+
+type Request struct {
+	Method  string            `yaml:"method" json:"method"`
+	URL     string            `yaml:"url" json:"url"`
+	Bearer  string            `yaml:"bearer" json:"bearer,omitempty"`
+	Headers map[string]string `yaml:"headers" json:"headers,omitempty"`
+	JSON    any               `yaml:"json" json:"json,omitempty"`
+	Form    map[string]any    `yaml:"form" json:"form,omitempty"`
+}
+
+type Link struct {
+	Operation string         `yaml:"operation" json:"operation"`
+	Input     map[string]any `yaml:"input" json:"input,omitempty"`
+	Found     string         `yaml:"found" json:"found,omitempty"`
+	Settle    Duration       `yaml:"settle" json:"settle,omitempty"`
+}
+
+type Idempotency struct {
+	Header string   `yaml:"header" json:"header"`
+	TTL    Duration `yaml:"ttl" json:"ttl"`
+}
+
+type Retry struct {
+	MaxAttempts int      `yaml:"max_attempts" json:"max_attempts"`
+	Initial     Duration `yaml:"initial" json:"initial"`
+	Max         Duration `yaml:"max" json:"max"`
+}
+
+// Definition is one operation in the catalog.
+type Definition struct {
+	Name          string                 `yaml:"-" json:"name"`
+	Description   string                 `yaml:"description" json:"description,omitempty"`
+	Effect        engine.Effect          `yaml:"effect" json:"effect"`
+	Expose        bool                   `yaml:"expose" json:"expose,omitempty"`
+	Input         map[string]any         `yaml:"input" json:"input"`
+	Request       Request                `yaml:"request" json:"request"`
+	Output        map[string]string      `yaml:"output" json:"output,omitempty"`
+	Status        map[int]engine.Outcome `yaml:"status" json:"status,omitempty"`
+	SafeToRepeat  bool                   `yaml:"safe_to_repeat" json:"safe_to_repeat,omitempty"`
+	Idempotency   *Idempotency           `yaml:"idempotency" json:"idempotency,omitempty"`
+	Check         *Link                  `yaml:"check" json:"check,omitempty"`
+	Compensate    *Link                  `yaml:"compensate" json:"compensate,omitempty"`
+	Unique        string                 `yaml:"unique" json:"unique,omitempty"`
+	ApprovalAbove map[string]float64     `yaml:"approval_above" json:"approval_above,omitempty"`
+	Retry         Retry                  `yaml:"retry" json:"retry"`
+	Timeout       Duration               `yaml:"timeout" json:"timeout"`
+	Sensitive     []string               `yaml:"sensitive" json:"sensitive,omitempty"`
+}
+
+type Catalog struct {
+	ops map[string]*Definition
+}
+
+func (c *Catalog) Get(name string) (*Definition, bool) {
+	d, ok := c.ops[name]
+	return d, ok
+}
+
+func (c *Catalog) Names() []string { return slices.Sorted(maps.Keys(c.ops)) }
+
+// Hidden reports whether an operation exists only to check or compensate others.
+func (c *Catalog) Hidden(name string) bool {
+	if c.ops[name].Expose {
+		return false
+	}
+	for _, d := range c.ops {
+		if d.Check != nil && d.Check.Operation == name || d.Compensate != nil && d.Compensate.Operation == name {
+			return true
+		}
+	}
+	return false
+}
+
+// EnvVars lists the environment variables that hold credentials.
+func (c *Catalog) EnvVars() []string {
+	set := map[string]bool{}
+	for _, d := range c.ops {
+		for _, v := range append(slices.Collect(maps.Values(d.Request.Headers)), d.Request.Bearer) {
+			if name, ok := strings.CutPrefix(v, "env:"); ok {
+				set[name] = true
+			}
+		}
+	}
+	return slices.Sorted(maps.Keys(set))
+}
+
+func Load(path string) (*Catalog, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var file struct {
+		Operations map[string]*Definition `yaml:"operations"`
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	dec.KnownFields(true)
+	if err := dec.Decode(&file); err != nil && !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if len(file.Operations) == 0 {
+		return nil, fmt.Errorf("%s: no operations are defined", path)
+	}
+	var lines struct {
+		Operations yaml.Node `yaml:"operations"`
+	}
+	_ = yaml.Unmarshal(raw, &lines)
+
+	c := &Catalog{ops: file.Operations}
+	var errs []error
+	nodes := lines.Operations.Content
+	for i := 0; i+1 < len(nodes); i += 2 {
+		name := nodes[i].Value
+		fail := func(err error) { errs = append(errs, fmt.Errorf("%s:%d: %s: %w", path, nodes[i].Line, name, err)) }
+		d := c.ops[name]
+		if d == nil {
+			fail(errors.New("the definition is empty"))
+			continue
+		}
+		d.Name = name
+		d.setDefaults()
+		if err := d.validate(); err != nil {
+			fail(err)
+		}
+	}
+	if len(errs) > 0 {
+		return nil, errors.Join(errs...)
+	}
+	tools := map[string]string{}
+	for i := 0; i+1 < len(nodes); i += 2 {
+		name := nodes[i].Value
+		err := c.validateLinks(c.ops[name])
+		if other, taken := tools[ToolName(name)]; taken {
+			err = errors.Join(err, fmt.Errorf("the name is too close to %s; '.' and '_' are the same in MCP tool names", other))
+		}
+		tools[ToolName(name)] = name
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s:%d: %s: %w", path, nodes[i].Line, name, err))
+		}
+	}
+	return c, errors.Join(errs...)
+}
+
+// ToolName is the operation's name as an MCP tool, where dots are not allowed.
+func ToolName(name string) string { return strings.ReplaceAll(name, ".", "_") }
+
+func (d *Definition) setDefaults() {
+	if d.Effect == "" {
+		d.Effect = engine.Unspecified
+	}
+	if d.Input == nil {
+		d.Input = map[string]any{}
+	}
+	if d.Input["type"] == nil {
+		d.Input["type"] = "object"
+	}
+	if d.Timeout == 0 {
+		d.Timeout = Duration(30 * time.Second)
+	}
+	if d.Retry.MaxAttempts == 0 {
+		d.Retry.MaxAttempts = 3
+	}
+	if d.Retry.Initial == 0 {
+		d.Retry.Initial = Duration(time.Second)
+	}
+	if d.Retry.Max == 0 {
+		d.Retry.Max = max(Duration(time.Minute), d.Retry.Initial)
+	}
+}
+
+var (
+	validName    = regexp.MustCompile(`^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$`)
+	validEnv     = regexp.MustCompile(`^env:[A-Za-z_][A-Za-z0-9_]*$`)
+	secretHeader = regexp.MustCompile(`(?i)auth|token|secret|key|cookie|password|signature`)
+)
+
+func (d *Definition) validate() error {
+	if !validName.MatchString(d.Name) || len(d.Name) > 60 {
+		return errors.New("a name is up to 60 letters, digits, '_' or '-', with dots between parts")
+	}
+	if strings.HasPrefix(d.Name, "makegood") {
+		return errors.New("names starting with makegood are reserved")
+	}
+	switch d.Effect {
+	case engine.Reversible, engine.Compensatable:
+		if d.Compensate == nil {
+			return fmt.Errorf("effect %s needs compensate", d.Effect)
+		}
+	case engine.None, engine.Irreversible:
+		if d.Compensate != nil {
+			return fmt.Errorf("effect %s cannot have compensate", d.Effect)
+		}
+	case engine.Unspecified:
+	default:
+		return fmt.Errorf("effect %q is not one of none, reversible, compensatable, irreversible", d.Effect)
+	}
+	if d.Timeout < 0 || d.Retry.MaxAttempts < 0 || d.Retry.Initial < 0 || d.Retry.Max < d.Retry.Initial {
+		return errors.New("timeout and retry values must be positive, and retry.max at least retry.initial")
+	}
+	if d.Idempotency != nil && (d.Idempotency.Header == "" || d.Idempotency.TTL <= 0) {
+		return errors.New("idempotency needs a header and a ttl, the time the service remembers a key")
+	}
+	for code, o := range d.Status {
+		switch o {
+		case engine.Applied, engine.NotApplied, engine.Rejected, engine.Unknown:
+		default:
+			return fmt.Errorf("status %d: %q is not one of applied, not_applied, rejected, unknown", code, o)
+		}
+	}
+	if _, err := d.schema(); err != nil {
+		return fmt.Errorf("input: %w", err)
+	}
+	if err := d.Request.validate(); err != nil {
+		return fmt.Errorf("request: %w", err)
+	}
+
+	uses := []any{d.Request.URL, d.Request.JSON, d.Request.Form, d.Unique}
+	for _, v := range d.Request.Headers {
+		uses = append(uses, v)
+	}
+	if err := d.checkLookups(uses, "input"); err != nil {
+		return err
+	}
+	for k, v := range d.Output {
+		paths, err := Lookups(v)
+		if err != nil {
+			return fmt.Errorf("output.%s: %w", k, err)
+		}
+		for _, p := range paths {
+			if p != "response" && !strings.HasPrefix(p, "response.") {
+				return fmt.Errorf("output.%s can only use response, not %s", k, p)
+			}
+		}
+	}
+	for p := range d.ApprovalAbove {
+		if !strings.HasPrefix(p, "input.") {
+			return fmt.Errorf("approval_above: %s must start with input.", p)
+		}
+	}
+	for _, p := range d.Sensitive {
+		if !strings.HasPrefix(p, "input.") && !strings.HasPrefix(p, "output.") {
+			return fmt.Errorf("sensitive: %s must start with input. or output.", p)
+		}
+	}
+	return nil
+}
+
+func (r *Request) validate() error {
+	if !slices.Contains([]string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"}, r.Method) {
+		return fmt.Errorf("method %q is not supported", r.Method)
+	}
+	seg, err := segments(r.URL)
+	if err != nil {
+		return err
+	}
+	// The address must be complete before the first value is filled in.
+	scheme, rest, _ := strings.Cut(seg[0], "://")
+	if scheme != "http" && scheme != "https" {
+		return errors.New("url must start with http:// or https://")
+	}
+	if host, _, ended := strings.Cut(strings.Replace(rest, "?", "/", 1), "/"); host == "" || len(seg) > 1 && !ended {
+		return errors.New("url must name its host; templates are not allowed there")
+	}
+	if u, err := url.Parse(seg[0]); err != nil {
+		return errors.New("url is not valid")
+	} else if u.User != nil {
+		return errors.New("url must not contain credentials; use bearer or headers with env:")
+	}
+	if strings.Contains(r.URL, "#") {
+		return errors.New("url must not contain a fragment")
+	}
+	if r.Bearer != "" && !validEnv.MatchString(r.Bearer) {
+		return errors.New("bearer must be env: and the name of an environment variable")
+	}
+	for k, v := range r.Headers {
+		if strings.HasPrefix(v, "env:") || secretHeader.MatchString(k) {
+			if !validEnv.MatchString(v) {
+				return fmt.Errorf("header %s must be env: and the name of an environment variable", k)
+			}
+		}
+	}
+	if r.JSON != nil && r.Form != nil {
+		return errors.New("use json or form, not both")
+	}
+	return nil
+}
+
+// checkLookups makes sure templates only use values that will be there.
+func (d *Definition) checkLookups(template any, scopes ...string) error {
+	paths, err := Lookups(template)
+	if err != nil {
+		return err
+	}
+	required, _ := d.Input["required"].([]any)
+	props, _ := d.Input["properties"].(map[string]any)
+	for _, p := range paths {
+		parts := strings.Split(p, ".")
+		if !slices.Contains(scopes, parts[0]) || len(parts) < 2 {
+			return fmt.Errorf("template ${%s} must use %s", p, strings.Join(scopes, " or "))
+		}
+		if parts[0] == "output" {
+			if _, ok := d.Output[parts[1]]; !ok {
+				return fmt.Errorf("template ${%s} uses an output that is not declared", p)
+			}
+			continue
+		}
+		prop, _ := props[parts[1]].(map[string]any)
+		if _, hasDefault := prop["default"]; !hasDefault && !slices.Contains(required, any(parts[1])) {
+			return fmt.Errorf("template ${%s} uses an input that is neither required nor has a default", p)
+		}
+	}
+	return nil
+}
+
+func (c *Catalog) validateLinks(d *Definition) error {
+	link := func(what string, l *Link, scopes ...string) (*Definition, error) {
+		target, ok := c.ops[l.Operation]
+		if !ok {
+			return nil, fmt.Errorf("%s: there is no operation %q", what, l.Operation)
+		}
+		if err := d.checkLookups(l.Input, scopes...); err != nil {
+			return nil, fmt.Errorf("%s: %w", what, err)
+		}
+		required, _ := target.Input["required"].([]any)
+		for _, r := range required {
+			if _, ok := l.Input[fmt.Sprint(r)]; !ok {
+				return nil, fmt.Errorf("%s: %s requires input %v", what, l.Operation, r)
+			}
+		}
+		return target, nil
+	}
+	if d.Compensate != nil {
+		if d.Compensate.Found != "" || d.Compensate.Settle != 0 {
+			return errors.New("compensate: found and settle belong to check")
+		}
+		if _, err := link("compensate", d.Compensate, "input", "output"); err != nil {
+			return err
+		}
+	}
+	if d.Check != nil {
+		target, err := link("check", d.Check, "input")
+		if err != nil {
+			return err
+		}
+		if target.Effect != engine.None {
+			return fmt.Errorf("check: %s must have effect none", target.Name)
+		}
+		field, ok := strings.CutPrefix(d.Check.Found, "output.")
+		if _, declared := target.Output[field]; !ok || !declared {
+			return fmt.Errorf("check: found is %q, but must name an output of %s, such as output.id", d.Check.Found, target.Name)
+		}
+		if d.Check.Settle <= 0 {
+			return errors.New("check: settle is needed, the longest time a lost request can still take effect")
+		}
+	}
+	return nil
+}
+
+func (d *Definition) schema() (*jsonschema.Resolved, error) {
+	raw, err := json.Marshal(d.Input)
+	if err != nil {
+		return nil, err
+	}
+	var s jsonschema.Schema
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return nil, err
+	}
+	return s.Resolve(&jsonschema.ResolveOptions{ValidateDefaults: true})
+}
+
+// completeInput applies defaults and validates.
+// shortcut: defaults inside nested objects are not applied, extend when a catalog needs them.
+func (d *Definition) completeInput(raw json.RawMessage) (json.RawMessage, error) {
+	if len(raw) == 0 {
+		raw = json.RawMessage("{}")
+	}
+	v, err := decode(raw)
+	if err != nil {
+		return nil, fmt.Errorf("input is not valid JSON: %w", err)
+	}
+	exact, ok := v.(map[string]any)
+	if !ok {
+		return nil, errors.New("input must be a JSON object")
+	}
+	schema, err := d.schema()
+	if err != nil {
+		return nil, err
+	}
+	var plain map[string]any
+	if err := json.Unmarshal(raw, &plain); err != nil {
+		return nil, errors.New("input has a number that is out of range")
+	}
+	err = schema.ApplyDefaults(&plain)
+	if err == nil {
+		err = schema.Validate(plain)
+	}
+	if err != nil {
+		if len(d.Sensitive) > 0 {
+			return nil, errors.New("input does not match the schema; details are withheld because it has sensitive fields")
+		}
+		return nil, fmt.Errorf("input does not match the schema: %w", err)
+	}
+	for k, v := range plain {
+		if _, given := exact[k]; !given {
+			exact[k] = v
+		}
+	}
+	return json.Marshal(exact)
+}

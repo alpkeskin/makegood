@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-var validID = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
+var validID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 // New creates a transaction. With operations it is submitted and runs by
 // itself. Without, it is interactive and waits for AddOperation and Commit.
@@ -33,7 +33,7 @@ func New(id string, opt Options, ops []Operation, now time.Time) (*Transaction, 
 
 func (tx *Transaction) append(op Operation, now time.Time) error {
 	if !validID.MatchString(op.ID) {
-		return &Error{"invalid_operation", fmt.Sprintf("operation ID %q must be 1 to 64 letters, digits, '_', '.' or '-'", op.ID), op.ID}
+		return &Error{"invalid_operation", fmt.Sprintf("operation ID %q must be 1 to 64 letters, digits, '_' or '-'", op.ID), op.ID}
 	}
 	if !op.AllowRepeat && op.Policy.Effect != None {
 		for i := range tx.Operations {
