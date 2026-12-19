@@ -1,0 +1,402 @@
+package runner
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"math/rand/v2"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/alpkeskin/makegood/internal/catalog"
+	"github.com/alpkeskin/makegood/internal/engine"
+)
+
+var (
+	seeds    = flag.Int("seeds", 3000, "how many random histories to run")
+	oneSeed  = flag.Int("seed", -1, "run only this history")
+	simKinds = []string{"plain", "safe", "key", "check", "keycheck"}
+)
+
+// world is the outside: it knows what really happened.
+type world struct {
+	rng     *rand.Rand
+	effects map[string]int
+	keys    map[string]time.Time
+	late    []landing
+}
+
+type landing struct {
+	at   time.Time
+	key  string
+	kind string
+}
+
+func kindOf(name string) string {
+	parts := strings.Split(name, ".")
+	if len(parts) < 2 {
+		return ""
+	}
+	return parts[1]
+}
+
+func (w *world) land(key, kind string) {
+	if strings.Contains(kind, "key") {
+		if at, seen := w.keys[key]; seen && time.Since(at) < 24*time.Hour {
+			return
+		}
+		w.keys[key] = time.Now()
+	}
+	w.effects[key]++
+}
+
+func (w *world) settle() {
+	var rest []landing
+	for _, l := range w.late {
+		if time.Now().Before(l.at) {
+			rest = append(rest, l)
+		} else {
+			w.land(l.key, l.kind)
+		}
+	}
+	w.late = rest
+}
+
+func (w *world) Do(_ context.Context, c catalog.Call) engine.Result {
+	w.settle()
+	lost := engine.Result{Outcome: engine.Unknown, Error: "timeout"}
+	yes := engine.Result{Outcome: engine.Applied, Output: json.RawMessage(`{"id":"1"}`)}
+	var in struct{ Ref, What string }
+	_ = json.Unmarshal(c.Input, &in)
+	n := w.rng.IntN(100)
+	switch c.Def.Name {
+	case "read":
+		if n < 30 {
+			return lost
+		}
+		return yes
+	case "find":
+		if n < 15 {
+			return lost
+		}
+		key := in.Ref
+		if in.What == "undo" {
+			key += ".compensate"
+		}
+		yes.Found = w.effects[key] > 0
+		return yes
+	}
+	kind := kindOf(c.Def.Name)
+	switch {
+	case n < 50:
+		w.land(c.Key, kind)
+		return yes
+	case n < 60:
+		return engine.Result{Outcome: engine.NotApplied, Error: "HTTP 429"}
+	case n < 68:
+		return engine.Result{Outcome: engine.Rejected, Error: "HTTP 400"}
+	case n < 78:
+		return lost
+	case n < 90 || kind == "safe": // safe_to_repeat says nothing about late arrivals
+		w.land(c.Key, kind)
+		return lost
+	}
+	w.late = append(w.late, landing{time.Now().Add(time.Duration(w.rng.Int64N(int64(2 * time.Minute)))), c.Key, kind})
+	return lost
+}
+
+// life is the store as one process sees it. After a crash it saves nothing.
+type life struct {
+	*memStore
+	dead bool
+}
+
+func (l *life) Save(tx *engine.Transaction, e []engine.Event, due time.Time) error {
+	if l.dead {
+		return errors.New("the process is gone")
+	}
+	return l.memStore.Save(tx, e, due)
+}
+
+type history struct {
+	t     *testing.T
+	seed  int
+	rng   *rand.Rand
+	w     *world
+	mem   *memStore
+	store *life
+	r     *Runner
+	queue []func()
+
+	recording bool // a call's result is being saved; only then may saving fail
+}
+
+func (h *history) fatal(format string, a ...any) {
+	h.t.Helper()
+	b, _ := json.MarshalIndent(h.tx(), "", " ")
+	h.t.Fatalf("seed %d: %s\neffects %v\n%s", h.seed, fmt.Sprintf(format, a...), h.w.effects, b)
+}
+
+func (h *history) tx() *engine.Transaction {
+	tx, err := h.mem.Load("t")
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return tx
+}
+
+func (h *history) boot() {
+	h.store = &life{memStore: h.mem}
+	r, err := New(h.store, h.w, time.Now, quiet)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	r.spawn = func(f func()) { h.queue = append(h.queue, f) }
+	h.r = r
+}
+
+// crash kills the process. Requests on their way may or may not arrive.
+func (h *history) crash() {
+	h.store.dead = true
+	close(h.r.closed)
+	for _, f := range h.queue {
+		if h.rng.IntN(2) == 0 {
+			f()
+		}
+	}
+	h.queue = nil
+	time.Sleep(time.Duration(h.rng.Int64N(int64(5 * time.Minute))))
+	h.boot()
+}
+
+func (h *history) do(change func(*engine.Transaction) error) {
+	_, err := h.r.Do("t", change)
+	var refused *engine.Error
+	if err != nil && !errors.As(err, &refused) {
+		h.fatal("%v", err)
+	}
+}
+
+func (h *history) randomName() string {
+	switch n := h.rng.IntN(12); n {
+	case 0:
+		return "do.final"
+	case 1:
+		return "read"
+	}
+	name := "do." + simKinds[h.rng.IntN(5)]
+	if u := simKinds[h.rng.IntN(5)]; u != "plain" {
+		name += "." + u
+	}
+	return name
+}
+
+// person does what a careful operator would: find out the truth, then say so.
+func (h *history) person() {
+	time.Sleep(3 * time.Minute)
+	h.w.settle()
+	now := time.Now().UTC()
+	tx := h.tx()
+	truth := func(key string) string {
+		if h.w.effects[key] > 0 {
+			return engine.ResolvedApplied
+		}
+		return engine.ResolvedNotApplied
+	}
+	out := json.RawMessage(`{"id":"1"}`)
+	if tx.PausedOnFailed && h.rng.IntN(2) == 0 {
+		h.do(func(tx *engine.Transaction) error { return engine.Compensate(tx, "op", now) })
+		return
+	}
+	if tx.Paused && !tx.PausedOnFailed {
+		h.do(func(tx *engine.Transaction) error { return engine.Resume(tx, "op", now) })
+		return
+	}
+	for i := range tx.Operations {
+		op := tx.Operations[i]
+		key := "t." + op.ID
+		h.do(func(tx *engine.Transaction) error {
+			switch {
+			case op.Forward.Stuck:
+				return engine.Resolve(tx, op.ID, truth(key), out, "op", now)
+			case op.Undo.Stuck:
+				return engine.Resolve(tx, op.ID, truth(key+".compensate"), nil, "op", now)
+			case tx.PausedOnFailed && op.State == engine.OpFailed:
+				return engine.RetryOperation(tx, op.ID, "op", now)
+			case op.State == engine.OpCompensationFailed && h.rng.IntN(2) == 0:
+				return engine.RetryOperation(tx, op.ID, "op", now)
+			case op.State == engine.OpCompensationFailed, op.State == engine.OpSucceeded && op.Name == "do.final" && tx.Stop != "":
+				if h.rng.IntN(2) == 0 {
+					return engine.Resolve(tx, op.ID, engine.ResolvedKept, nil, "op", now)
+				}
+				err := engine.Resolve(tx, op.ID, engine.ResolvedCompensated, nil, "op", now)
+				if err == nil {
+					h.w.effects[key+".compensate"]++
+				}
+				return err
+			}
+			return nil
+		})
+	}
+}
+
+func (h *history) run() engine.TxState {
+	interactive := h.rng.IntN(3) == 0
+	opt := engine.Options{OnFailure: []string{"", engine.Keep, engine.PauseOnFailure}[h.rng.IntN(3)], IdleTimeout: 15 * time.Minute}
+	if h.rng.IntN(3) == 0 {
+		opt.OnCompensationFailure = engine.StopOnFailure
+	}
+	c := simCatalog(h.t)
+	left := 1 + h.rng.IntN(5)
+	next := func() engine.Operation {
+		id := fmt.Sprintf("o%d", left)
+		left--
+		return build(h.t, c, id, h.randomName(), ref("t."+id))
+	}
+	var ops []engine.Operation
+	for !interactive && left > 0 {
+		op := next()
+		for _, before := range ops {
+			if h.rng.IntN(3) == 0 {
+				op.DependsOn = append(op.DependsOn, before.ID)
+			}
+		}
+		ops = append(ops, op)
+	}
+	tx, err := engine.New("t", opt, ops, time.Now().UTC())
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	h.boot()
+	if err := h.r.Create(tx); err != nil {
+		h.t.Fatal(err)
+	}
+	gone := interactive && h.rng.IntN(4) == 0 // the agent will never come back
+
+	for range 2000 {
+		h.w.settle()
+		if tx := h.tx(); tx.State.Final() && len(h.queue) == 0 {
+			return tx.State
+		}
+		now := time.Now().UTC()
+		switch n := h.rng.IntN(100); {
+		case n < 5:
+			h.crash()
+		case n < 6:
+			h.do(func(tx *engine.Transaction) error { return engine.Cancel(tx, "op", now) })
+		case n < 8:
+			h.do(func(tx *engine.Transaction) error { return engine.Pause(tx, "op", now) })
+		case interactive && !gone && n < 30 && left > 0:
+			op := next()
+			if err := catalog.Prepare(h.tx(), &op); err != nil {
+				h.fatal("%v", err)
+			}
+			op.Prepared = true
+			h.do(func(tx *engine.Transaction) error { _, _, err := engine.AddOperation(tx, op, now); return err })
+		case interactive && !gone && n < 40 && left == 0:
+			var accept []string
+			tx := h.tx()
+			for i := range tx.Operations {
+				if tx.Operations[i].State == engine.OpFailed {
+					accept = append(accept, tx.Operations[i].ID)
+				}
+			}
+			h.do(func(tx *engine.Transaction) error { return engine.Commit(tx, accept, "agent", now) })
+		case len(h.queue) > 0:
+			i := h.rng.IntN(len(h.queue))
+			f := h.queue[i]
+			h.queue = append(h.queue[:i], h.queue[i+1:]...)
+			h.recording = true
+			f()
+			h.recording = false
+		default:
+			wait := h.r.runDue()
+			if len(h.queue) > 0 {
+				break
+			}
+			if s := h.tx().State; s == engine.RequiresAttention || s == engine.Waiting {
+				h.person()
+			} else {
+				time.Sleep(wait)
+			}
+		}
+	}
+	h.fatal("did not finish")
+	return ""
+}
+
+func (h *history) check(final engine.TxState) {
+	time.Sleep(3 * time.Minute)
+	h.w.settle() // nothing may arrive after the end and spoil the result
+	tx := h.tx()
+	effects := 0
+	for i := range tx.Operations {
+		op := &tx.Operations[i]
+		if op.Name == "read" {
+			continue
+		}
+		key := "t." + op.ID
+		done, undone := h.w.effects[key], h.w.effects[key+".compensate"]
+		parts := append(strings.Split(op.Name, "."), "plain")
+		if done > 1 && parts[1] != "safe" {
+			h.fatal("%s happened %d times", op.ID, done)
+		}
+		if undone > 1 && parts[2] != "safe" {
+			h.fatal("%s was compensated %d times", op.ID, undone)
+		}
+		want := map[engine.OpState][2]bool{
+			engine.OpSucceeded: {true, false}, engine.OpCompensationFailed: {true, false},
+			engine.OpCompensated: {true, true}, engine.OpFailed: {false, false}, engine.OpSkipped: {false, false},
+		}
+		if got := [2]bool{done > 0, undone > 0}; got != want[op.State] {
+			h.fatal("%s is %s, but done=%d undone=%d", op.ID, op.State, done, undone)
+		}
+		if done > 0 && undone == 0 {
+			effects++
+		}
+		if final == engine.Completed && op.State != engine.OpSucceeded && op.State != engine.OpFailed {
+			h.fatal("completed with %s %s", op.ID, op.State)
+		}
+	}
+	switch final {
+	case engine.Compensated, engine.Cancelled, engine.Failed:
+		if effects > 0 {
+			h.fatal("%s, but %d effects remain", final, effects)
+		}
+	}
+}
+
+func TestRandomHistories(t *testing.T) {
+	finals := map[engine.TxState]int{}
+	for seed := range *seeds {
+		if *oneSeed >= 0 && seed != *oneSeed {
+			continue
+		}
+		synctest.Test(t, func(t *testing.T) {
+			rng := rand.New(rand.NewPCG(uint64(seed), 7))
+			h := &history{t: t, seed: seed, rng: rng, mem: newMem(),
+				w: &world{rng: rng, effects: map[string]int{}, keys: map[string]time.Time{}}}
+			h.mem.fail = func() (error, error) {
+				if h.recording && rng.IntN(50) == 0 {
+					return errors.New("disk full"), nil
+				}
+				return nil, nil
+			}
+			final := h.run()
+			h.check(final)
+			finals[final]++
+		})
+	}
+	t.Logf("%v", finals)
+	if *oneSeed < 0 {
+		for _, s := range []engine.TxState{engine.Completed, engine.Compensated, engine.Failed, engine.PartiallyFailed, engine.Cancelled} {
+			if finals[s] == 0 {
+				t.Errorf("no history ended %s; the test is not covering enough", s)
+			}
+		}
+	}
+}

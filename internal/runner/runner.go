@@ -1,0 +1,264 @@
+// Package runner carries out what the engine decides: it saves, then calls,
+// then saves the result.
+package runner
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"runtime/debug"
+	"sync"
+	"time"
+
+	"github.com/alpkeskin/makegood/internal/catalog"
+	"github.com/alpkeskin/makegood/internal/engine"
+	"github.com/alpkeskin/makegood/internal/executor"
+	"github.com/alpkeskin/makegood/internal/store"
+)
+
+type Store interface {
+	Create(tx *engine.Transaction, events []engine.Event, due time.Time) error
+	Save(tx *engine.Transaction, events []engine.Event, due time.Time) error
+	Load(id string) (*engine.Transaction, error)
+	Active() ([]string, error)
+	Due(now time.Time) (ids []string, next time.Time, err error)
+}
+
+type Runner struct {
+	store Store
+	exec  executor.Executor
+	now   func() time.Time
+	log   *slog.Logger
+
+	mu       sync.Mutex // one change at a time; the database has one writer anyway
+	stopping bool
+	waiting  map[string]chan struct{}
+
+	calls  sync.WaitGroup
+	spawn  func(func()) // runs a call in the background
+	nudge  chan struct{}
+	closed chan struct{} // closed when Run has been told to stop
+}
+
+// New takes over the store. Attempts that were running when the last process
+// ended become unknown here, before any new work can begin.
+func New(s Store, e executor.Executor, now func() time.Time, log *slog.Logger) (*Runner, error) {
+	r := &Runner{store: s, exec: e, now: func() time.Time { return now().UTC().Round(0) }, log: log,
+		waiting: map[string]chan struct{}{}, nudge: make(chan struct{}, 1), closed: make(chan struct{})}
+	r.spawn = func(f func()) { r.calls.Go(f) }
+	ids, err := s.Active()
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range ids {
+		tx, err := s.Load(id)
+		if err != nil {
+			return nil, err
+		}
+		if at := r.now(); engine.Recover(tx, at) {
+			if err := r.save(tx, at, s.Save); err != nil {
+				return nil, fmt.Errorf("recover transaction %s: %w", id, err)
+			}
+		}
+	}
+	return r, nil
+}
+
+// Run works on due transactions until ctx ends, then waits for calls in
+// progress. Each of those is limited by its own timeout.
+func (r *Runner) Run(ctx context.Context) error {
+	for {
+		wait := r.runDue()
+		timer := time.NewTimer(wait)
+		select {
+		case <-r.nudge:
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			r.mu.Lock()
+			r.stopping = true
+			r.mu.Unlock()
+			close(r.closed)
+			r.calls.Wait()
+			return nil
+		}
+		timer.Stop()
+	}
+}
+
+// runDue advances everything that is due and returns how long to wait. The wait
+// is capped so a change of the system clock is noticed.
+func (r *Runner) runDue() time.Duration {
+	ids, next, err := r.store.Due(r.now())
+	if err != nil {
+		r.log.Error("cannot read due transactions", "error", err)
+		return time.Second
+	}
+	wait := time.Minute
+	if !next.IsZero() {
+		wait = min(wait, max(0, next.Sub(r.now())))
+	}
+	for _, id := range ids {
+		if _, err := r.Do(id, nil); err != nil {
+			r.log.Error("cannot advance transaction", "transaction_id", id, "error", err)
+			wait = min(wait, time.Second)
+		}
+	}
+	return wait
+}
+
+func (r *Runner) wake() {
+	select {
+	case r.nudge <- struct{}{}:
+	default:
+	}
+}
+
+// Changed returns a channel that closes the next time the transaction is saved.
+func (r *Runner) Changed(id string) <-chan struct{} {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	ch := r.waiting[id]
+	if ch == nil {
+		ch = make(chan struct{})
+		r.waiting[id] = ch
+	}
+	return ch
+}
+
+// Create saves a new transaction and starts it.
+func (r *Runner) Create(tx *engine.Transaction) (err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	defer r.guard(tx.ID, &err)
+	return r.advance(tx, r.store.Create)
+}
+
+// Do loads a transaction, applies a change, decides what follows and saves it
+// all at once. change may be nil, and may run more than once.
+func (r *Runner) Do(id string, change func(*engine.Transaction) error) (tx *engine.Transaction, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	defer r.guard(id, &err)
+	refused := map[string]string{}
+	for {
+		tx, err := r.store.Load(id)
+		if err != nil {
+			return nil, err
+		}
+		if change != nil {
+			if err := change(tx); err != nil {
+				return tx, err
+			}
+		}
+		for opID, reason := range refused {
+			if err := engine.Refuse(tx, opID, reason, r.now()); err != nil {
+				return nil, err
+			}
+		}
+		err = r.advance(tx, r.store.Save)
+		var taken *store.UniqueTaken
+		if errors.As(err, &taken) && refused[taken.OperationID] == "" {
+			// The value became known only now. That operation fails, and the
+			// change we were asked to make is still saved.
+			before, loadErr := r.store.Load(id)
+			if loadErr != nil {
+				return nil, loadErr
+			}
+			if op := before.Op(taken.OperationID); op != nil && op.State == engine.OpPending && !op.Prepared {
+				refused[taken.OperationID] = err.Error()
+				continue
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+		return tx, nil
+	}
+}
+
+// guard turns a broken rule into an error for one transaction. Nothing has been
+// saved at that point, so its last good state stands.
+func (r *Runner) guard(id string, err *error) {
+	if p := recover(); p != nil {
+		r.log.Error("internal error", "transaction_id", id, "panic", p, "stack", string(debug.Stack()))
+		*err = fmt.Errorf("internal error in transaction %s: %v", id, p)
+	}
+}
+
+type saveFunc func(*engine.Transaction, []engine.Event, time.Time) error
+
+// advance must be called with mu held. Calls start only after the save.
+func (r *Runner) advance(tx *engine.Transaction, save saveFunc) error {
+	if r.stopping {
+		return r.save(tx, r.now(), save) // the next process decides what follows
+	}
+	plan := engine.Decide(tx, r.now(), catalog.Prepare)
+	if err := r.save(tx, plan.WakeAt, save); err != nil {
+		return err
+	}
+	for _, start := range plan.Start {
+		call, err := catalog.CallFor(tx.ID, tx.Op(start.OperationID), start)
+		id := tx.ID
+		r.spawn(func() {
+			res := engine.Result{Outcome: engine.Rejected}
+			if err != nil {
+				res.Error = "request not sent: " + err.Error()
+			} else {
+				res = r.exec.Do(context.Background(), call)
+			}
+			r.record(id, start, res)
+		})
+	}
+	return nil
+}
+
+func (r *Runner) save(tx *engine.Transaction, due time.Time, save saveFunc) error {
+	events := tx.TakeEvents()
+	if err := save(tx, events, due); err != nil {
+		return err
+	}
+	for _, e := range events {
+		attrs := []any{"transaction_id", tx.ID}
+		if e.OperationID != "" {
+			attrs = append(attrs, "operation_id", e.OperationID)
+		}
+		for k, v := range e.Data {
+			attrs = append(attrs, k, v)
+		}
+		r.log.Info(e.Type, attrs...)
+	}
+	if ch := r.waiting[tx.ID]; ch != nil {
+		close(ch)
+		delete(r.waiting, tx.ID)
+	}
+	r.wake()
+	return nil
+}
+
+// record keeps trying until the result is saved. If the process ends first, the
+// attempt is still marked as running and the next process treats it as unknown.
+func (r *Runner) record(id string, start engine.Start, res engine.Result) {
+	for delay := 100 * time.Millisecond; ; delay = min(2*delay, 5*time.Second) {
+		_, err := r.Do(id, func(tx *engine.Transaction) error {
+			return engine.Record(tx, start.OperationID, start.AttemptID, res, r.now())
+		})
+		var refused *engine.Error
+		if err == nil || errors.As(err, &refused) {
+			return
+		}
+		r.log.Error("cannot save a result, trying again", "transaction_id", id, "operation_id", start.OperationID, "error", err)
+		select {
+		case <-time.After(delay):
+		case <-r.closed:
+			// One last try after shutdown began.
+			if _, err := r.Do(id, func(tx *engine.Transaction) error {
+				return engine.Record(tx, start.OperationID, start.AttemptID, res, r.now())
+			}); err != nil {
+				r.log.Error("a result was lost at shutdown; its outcome will be unknown", "transaction_id", id, "operation_id", start.OperationID, "error", err)
+			}
+			return
+		}
+	}
+}

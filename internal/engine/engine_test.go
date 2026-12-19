@@ -582,3 +582,10 @@ func TestFailureWhilePausedWaitsForResume(t *testing.T) {
 	s.do(Pause(s.tx, "op", s.now)).reply("b", rejected).want(Waiting).wantOpen()
 	s.do(Resume(s.tx, "op", s.now)).want(Compensating).wantOpen("a")
 }
+
+func TestUnknownWorkIsResolvedBeforeCompensationStarts(t *testing.T) {
+	s := submit(t, Options{}, op("a", plain()), op("b", checked()), op("c", plain()))
+	s.reply("a", applied).reply("b", unknown).reply("c", rejected)
+	s.want(Running).wantOpen("b").wantKind("b", false, true)
+	s.reply("b", found).want(Compensating)
+}

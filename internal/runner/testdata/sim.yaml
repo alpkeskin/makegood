@@ -1,0 +1,228 @@
+# Every way to resolve an unknown outcome, going forward and compensating.
+operations:
+  find:
+    effect: none
+    input: { required: [ref, what], properties: { ref: { type: string }, what: { type: string } } }
+    request: { method: GET, url: "https://sim.test/${input.what}/${input.ref}" }
+    output: { id: "${response.id}" }
+  read:
+    effect: none
+    input: { required: [ref], properties: { ref: { type: string } } }
+    request: { method: GET, url: "https://sim.test/read/${input.ref}" }
+    output: { id: "${response.id}" }
+  undo.plain:
+    effect: unspecified
+    input: { required: [ref], properties: { ref: { type: string } } }
+    request: { method: POST, url: "https://sim.test/undo.plain" }
+    output: { id: "${response.id}" }
+  undo.safe:
+    effect: unspecified
+    input: { required: [ref], properties: { ref: { type: string } } }
+    request: { method: POST, url: "https://sim.test/undo.safe" }
+    output: { id: "${response.id}" }
+    safe_to_repeat: true
+  undo.key:
+    effect: unspecified
+    input: { required: [ref], properties: { ref: { type: string } } }
+    request: { method: POST, url: "https://sim.test/undo.key" }
+    output: { id: "${response.id}" }
+    idempotency: { header: K, ttl: 24h }
+  undo.check:
+    effect: unspecified
+    input: { required: [ref], properties: { ref: { type: string } } }
+    request: { method: POST, url: "https://sim.test/undo.check" }
+    output: { id: "${response.id}" }
+    check: { operation: find, input: { ref: "${input.ref}", what: undo }, found: output.id, settle: 2m }
+  undo.keycheck:
+    effect: unspecified
+    input: { required: [ref], properties: { ref: { type: string } } }
+    request: { method: POST, url: "https://sim.test/undo.keycheck" }
+    output: { id: "${response.id}" }
+    idempotency: { header: K, ttl: 24h }
+    check: { operation: find, input: { ref: "${input.ref}", what: undo }, found: output.id, settle: 2m }
+  do.plain:
+    effect: compensatable
+    input: { required: [ref], properties: { ref: { type: string } } }
+    request: { method: POST, url: "https://sim.test/do.plain" }
+    output: { id: "${response.id}" }
+    compensate: { operation: undo.plain, input: { ref: "${input.ref}" } }
+  do.plain.safe:
+    effect: compensatable
+    input: { required: [ref], properties: { ref: { type: string } } }
+    request: { method: POST, url: "https://sim.test/do.plain.safe" }
+    output: { id: "${response.id}" }
+    compensate: { operation: undo.safe, input: { ref: "${input.ref}" } }
+  do.plain.key:
+    effect: compensatable
+    input: { required: [ref], properties: { ref: { type: string } } }
+    request: { method: POST, url: "https://sim.test/do.plain.key" }
+    output: { id: "${response.id}" }
+    compensate: { operation: undo.key, input: { ref: "${input.ref}" } }
+  do.plain.check:
+    effect: compensatable
+    input: { required: [ref], properties: { ref: { type: string } } }
+    request: { method: POST, url: "https://sim.test/do.plain.check" }
+    output: { id: "${response.id}" }
+    compensate: { operation: undo.check, input: { ref: "${input.ref}" } }
+  do.plain.keycheck:
+    effect: compensatable
+    input: { required: [ref], properties: { ref: { type: string } } }
+    request: { method: POST, url: "https://sim.test/do.plain.keycheck" }
+    output: { id: "${response.id}" }
+    compensate: { operation: undo.keycheck, input: { ref: "${input.ref}" } }
+  do.safe:
+    effect: compensatable
+    input: { required: [ref], properties: { ref: { type: string } } }
+    request: { method: POST, url: "https://sim.test/do.safe" }
+    output: { id: "${response.id}" }
+    safe_to_repeat: true
+    compensate: { operation: undo.plain, input: { ref: "${input.ref}" } }
+  do.safe.safe:
+    effect: compensatable
+    input: { required: [ref], properties: { ref: { type: string } } }
+    request: { method: POST, url: "https://sim.test/do.safe.safe" }
+    output: { id: "${response.id}" }
+    safe_to_repeat: true
+    compensate: { operation: undo.safe, input: { ref: "${input.ref}" } }
+  do.safe.key:
+    effect: compensatable
+    input: { required: [ref], properties: { ref: { type: string } } }
+    request: { method: POST, url: "https://sim.test/do.safe.key" }
+    output: { id: "${response.id}" }
+    safe_to_repeat: true
+    compensate: { operation: undo.key, input: { ref: "${input.ref}" } }
+  do.safe.check:
+    effect: compensatable
+    input: { required: [ref], properties: { ref: { type: string } } }
+    request: { method: POST, url: "https://sim.test/do.safe.check" }
+    output: { id: "${response.id}" }
+    safe_to_repeat: true
+    compensate: { operation: undo.check, input: { ref: "${input.ref}" } }
+  do.safe.keycheck:
+    effect: compensatable
+    input: { required: [ref], properties: { ref: { type: string } } }
+    request: { method: POST, url: "https://sim.test/do.safe.keycheck" }
+    output: { id: "${response.id}" }
+    safe_to_repeat: true
+    compensate: { operation: undo.keycheck, input: { ref: "${input.ref}" } }
+  do.key:
+    effect: compensatable
+    input: { required: [ref], properties: { ref: { type: string } } }
+    request: { method: POST, url: "https://sim.test/do.key" }
+    output: { id: "${response.id}" }
+    idempotency: { header: K, ttl: 24h }
+    compensate: { operation: undo.plain, input: { ref: "${input.ref}" } }
+  do.key.safe:
+    effect: compensatable
+    input: { required: [ref], properties: { ref: { type: string } } }
+    request: { method: POST, url: "https://sim.test/do.key.safe" }
+    output: { id: "${response.id}" }
+    idempotency: { header: K, ttl: 24h }
+    compensate: { operation: undo.safe, input: { ref: "${input.ref}" } }
+  do.key.key:
+    effect: compensatable
+    input: { required: [ref], properties: { ref: { type: string } } }
+    request: { method: POST, url: "https://sim.test/do.key.key" }
+    output: { id: "${response.id}" }
+    idempotency: { header: K, ttl: 24h }
+    compensate: { operation: undo.key, input: { ref: "${input.ref}" } }
+  do.key.check:
+    effect: compensatable
+    input: { required: [ref], properties: { ref: { type: string } } }
+    request: { method: POST, url: "https://sim.test/do.key.check" }
+    output: { id: "${response.id}" }
+    idempotency: { header: K, ttl: 24h }
+    compensate: { operation: undo.check, input: { ref: "${input.ref}" } }
+  do.key.keycheck:
+    effect: compensatable
+    input: { required: [ref], properties: { ref: { type: string } } }
+    request: { method: POST, url: "https://sim.test/do.key.keycheck" }
+    output: { id: "${response.id}" }
+    idempotency: { header: K, ttl: 24h }
+    compensate: { operation: undo.keycheck, input: { ref: "${input.ref}" } }
+  do.check:
+    effect: compensatable
+    input: { required: [ref], properties: { ref: { type: string } } }
+    request: { method: POST, url: "https://sim.test/do.check" }
+    output: { id: "${response.id}" }
+    check: { operation: find, input: { ref: "${input.ref}", what: do }, found: output.id, settle: 2m }
+    compensate: { operation: undo.plain, input: { ref: "${input.ref}" } }
+  do.check.safe:
+    effect: compensatable
+    input: { required: [ref], properties: { ref: { type: string } } }
+    request: { method: POST, url: "https://sim.test/do.check.safe" }
+    output: { id: "${response.id}" }
+    check: { operation: find, input: { ref: "${input.ref}", what: do }, found: output.id, settle: 2m }
+    compensate: { operation: undo.safe, input: { ref: "${input.ref}" } }
+  do.check.key:
+    effect: compensatable
+    input: { required: [ref], properties: { ref: { type: string } } }
+    request: { method: POST, url: "https://sim.test/do.check.key" }
+    output: { id: "${response.id}" }
+    check: { operation: find, input: { ref: "${input.ref}", what: do }, found: output.id, settle: 2m }
+    compensate: { operation: undo.key, input: { ref: "${input.ref}" } }
+  do.check.check:
+    effect: compensatable
+    input: { required: [ref], properties: { ref: { type: string } } }
+    request: { method: POST, url: "https://sim.test/do.check.check" }
+    output: { id: "${response.id}" }
+    check: { operation: find, input: { ref: "${input.ref}", what: do }, found: output.id, settle: 2m }
+    compensate: { operation: undo.check, input: { ref: "${input.ref}" } }
+  do.check.keycheck:
+    effect: compensatable
+    input: { required: [ref], properties: { ref: { type: string } } }
+    request: { method: POST, url: "https://sim.test/do.check.keycheck" }
+    output: { id: "${response.id}" }
+    check: { operation: find, input: { ref: "${input.ref}", what: do }, found: output.id, settle: 2m }
+    compensate: { operation: undo.keycheck, input: { ref: "${input.ref}" } }
+  do.keycheck:
+    effect: compensatable
+    input: { required: [ref], properties: { ref: { type: string } } }
+    request: { method: POST, url: "https://sim.test/do.keycheck" }
+    output: { id: "${response.id}" }
+    idempotency: { header: K, ttl: 24h }
+    check: { operation: find, input: { ref: "${input.ref}", what: do }, found: output.id, settle: 2m }
+    compensate: { operation: undo.plain, input: { ref: "${input.ref}" } }
+  do.keycheck.safe:
+    effect: compensatable
+    input: { required: [ref], properties: { ref: { type: string } } }
+    request: { method: POST, url: "https://sim.test/do.keycheck.safe" }
+    output: { id: "${response.id}" }
+    idempotency: { header: K, ttl: 24h }
+    check: { operation: find, input: { ref: "${input.ref}", what: do }, found: output.id, settle: 2m }
+    compensate: { operation: undo.safe, input: { ref: "${input.ref}" } }
+  do.keycheck.key:
+    effect: compensatable
+    input: { required: [ref], properties: { ref: { type: string } } }
+    request: { method: POST, url: "https://sim.test/do.keycheck.key" }
+    output: { id: "${response.id}" }
+    idempotency: { header: K, ttl: 24h }
+    check: { operation: find, input: { ref: "${input.ref}", what: do }, found: output.id, settle: 2m }
+    compensate: { operation: undo.key, input: { ref: "${input.ref}" } }
+  do.keycheck.check:
+    effect: compensatable
+    input: { required: [ref], properties: { ref: { type: string } } }
+    request: { method: POST, url: "https://sim.test/do.keycheck.check" }
+    output: { id: "${response.id}" }
+    idempotency: { header: K, ttl: 24h }
+    check: { operation: find, input: { ref: "${input.ref}", what: do }, found: output.id, settle: 2m }
+    compensate: { operation: undo.check, input: { ref: "${input.ref}" } }
+  do.keycheck.keycheck:
+    effect: compensatable
+    input: { required: [ref], properties: { ref: { type: string } } }
+    request: { method: POST, url: "https://sim.test/do.keycheck.keycheck" }
+    output: { id: "${response.id}" }
+    idempotency: { header: K, ttl: 24h }
+    check: { operation: find, input: { ref: "${input.ref}", what: do }, found: output.id, settle: 2m }
+    compensate: { operation: undo.keycheck, input: { ref: "${input.ref}" } }
+  do.final:
+    effect: irreversible
+    input: { required: [ref], properties: { ref: { type: string } } }
+    request: { method: POST, url: "https://sim.test/do.final" }
+    output: { id: "${response.id}" }
+  do.unique:
+    effect: irreversible
+    input: { required: [ref], properties: { ref: { type: string } } }
+    request: { method: POST, url: "https://sim.test/do.unique" }
+    output: { id: "${response.id}" }
+    unique: "${input.ref}"
