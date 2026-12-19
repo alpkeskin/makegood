@@ -1,0 +1,15 @@
+# Private: never published
+/makegood_brain/
+/project.md
+/CLAUDE.md
+/.claude/
+/.superpowers/
+
+# Local state
+*.db
+*.db-*
+*.lock
+/makegood
+/dist/
+.env
+.DS_Store
