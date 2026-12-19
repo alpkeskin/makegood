@@ -1,28 +1,46 @@
-# makegood
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/logo-dark.svg">
+    <img alt="makegood" src=".github/assets/logo-light.svg" width="340">
+  </picture>
+</p>
 
-**Your agent crashed in the middle of a refund. Did the money go out?**
+<p align="center">
+  <b>Finish what your AI agent started, or undo it.</b><br>
+  An open-source server that keeps refunds, orders and tickets right when agents crash, retry or disappear.
+</p>
 
-makegood sits between AI agents and the systems they change. It records every action before it happens, finishes or undoes the work when the agent is gone, and never blindly repeats an action whose outcome is unknown.
+<p align="center">
+  <a href="docs/quickstart.md">Quickstart</a> ·
+  <a href="docs/concepts.md">Concepts</a> ·
+  <a href="docs/catalog.md">Catalog</a> ·
+  <a href="docs/guarantees.md">Guarantees</a> ·
+  <a href="examples/README.md">Examples</a>
+</p>
 
-```console
-$ makegood demo
-With makegood
-  The refund was made. makegood was killed before it could see the reply.
-  makegood is back. It does not know what happened, so it asks instead of
-  sending the refund again.
-  ...
-    2026-12-19 21:28:57  attempt                15ms  unknown: makegood stopped during the attempt
-    2026-12-19 21:28:57  attempt check           5ms  found
-  Refunds made with makegood: 1
+<p align="center">
+  <a href="https://github.com/alpkeskin/makegood/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/alpkeskin/makegood/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <a href="go.mod"><img alt="Go 1.26 or newer" src="https://img.shields.io/badge/Go-1.26%2B-16181d"></a>
+  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-16181d"></a>
+</p>
 
-With a plain retry
-  The refund was made, but the reply was lost. The agent tries again.
-  Refunds made with a plain retry: 2
-```
+<br>
 
-One binary, with SQLite inside. Agents connect over MCP, programs over HTTP.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/hero-dark.svg">
+  <img alt="Agents reach your APIs through makegood. A refund whose reply was lost is looked up, found, and not sent twice." src=".github/assets/hero-light.svg" width="100%">
+</picture>
 
-## Try it
+## Did the money go out?
+
+Your agent asks for a refund. The payment API makes it, and the connection drops before the reply arrives. The agent sees an error and does what agents do: it tries again.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/retry-dark.svg">
+  <img alt="A plain retry after a lost reply makes two refunds. makegood writes the refund down first, looks it up after the lost reply, and ends with one." src=".github/assets/retry-light.svg" width="100%">
+</picture>
+
+## Watch it recover
 
 You need [Go](https://go.dev/dl/) 1.26 or newer.
 
@@ -31,11 +49,27 @@ go install github.com/alpkeskin/makegood/cmd/makegood@latest
 makegood demo
 ```
 
-Then follow the [quickstart](docs/quickstart.md) to run your own transaction.
+The demo kills makegood in the middle of a refund, starts it again, and counts the refunds that were really made:
 
-## How it works
+```text
+With makegood
+  The refund was made. makegood was killed before it could see the reply.
+  makegood is back. It does not know what happened, so it asks instead of
+  sending the refund again.
+  ...
+        attempt                17ms  unknown: makegood stopped during the attempt
+        attempt check           6ms  found
 
-You write a catalog of the operations agents may run. For each one you say what can be known when things go wrong:
+  Refunds made with makegood: 1
+
+With a plain retry
+  The refund was made, but the reply was lost. The agent tries again.
+  Refunds made with a plain retry: 2
+```
+
+## Put it between your agent and your APIs
+
+**1. Describe what agents may do.** `makegood init` writes a configuration and an example catalog to edit. Every operation says what can be known when things go wrong:
 
 ```yaml
 operations:
@@ -56,31 +90,61 @@ operations:
     approval_above: { input.amount: 500 }               # a person approves larger ones
 ```
 
-An agent begins a transaction, runs operations and commits. If it fails, gives up or disappears, makegood compensates what was done, in reverse order. If nobody can tell what happened, the transaction waits for a person, and says so.
+**2. Start it.** One binary, with SQLite inside:
+
+```sh
+makegood serve
+```
+
+**3. Connect your agent.** Each operation becomes an MCP tool:
+
+```sh
+claude mcp add --transport http makegood http://127.0.0.1:7979/mcp \
+  --header "Authorization: Bearer $(cat agent.token)"
+```
+
+There are examples for [LangGraph and the OpenAI Agents SDK](examples/README.md). Programs without MCP use the [HTTP API](docs/api.md). The [quickstart](docs/quickstart.md) takes about five minutes and needs no account anywhere.
+
+## Every transaction gets an ending
+
+An agent begins a transaction, runs operations and commits. If it fails, gives up or never comes back, makegood settles what is open.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/endings-dark.svg">
+  <img alt="Everything worked: COMPLETED. A step failed: COMPENSATED, undone in reverse order. Nobody can tell what happened: REQUIRES_ATTENTION, a person decides." src=".github/assets/endings-light.svg" width="100%">
+</picture>
+
+| When this happens | makegood does this |
+|---|---|
+| The agent crashes or loses its context | Finds the transaction again by its key, or undoes it after 15 quiet minutes |
+| makegood itself is killed | Treats calls in progress as unknown and settles them at the next start |
+| The agent asks for the same thing twice | Returns the first result instead of doing it again |
+| The amount is above your limit | Waits for a person, who approves it with one command |
+| Undoing a step fails | Says so. It never reports a half-undone transaction as undone |
 
 Agents never see your API credentials and cannot call anything outside the catalog.
 
-## What it does not do
+## What it cannot do
 
-makegood cannot give you exactly-once effects on a service that has neither idempotency keys nor a way to look things up. It cannot make a real rollback: a compensation is a new action. Read [what is guaranteed and what is not](docs/guarantees.md) before you trust it with money.
+- **Exactly-once effects on every service.** If a service has neither idempotency keys nor a way to look things up, a lost reply ends with a person.
+- **A real rollback.** Undoing is a new action. Closing a ticket does not unsend its e-mail.
+- **Watch calls that go around it.** An agent that also holds the API key can still do anything with it.
 
-It is not an agent framework, a general workflow engine or an MCP proxy.
+Read [guarantees and limits](docs/guarantees.md) before you trust it with money. That page also shows how it is tested: random histories of failures, and the real program killed at every point where it saves or calls.
 
 ## Documentation
 
-- [Quickstart](docs/quickstart.md)
-- [Concepts](docs/concepts.md): transactions, states, failure and compensation
-- [Catalog reference](docs/catalog.md)
-- [Guarantees and limits](docs/guarantees.md)
-- [HTTP API and MCP](docs/api.md)
-- [Self-hosting](docs/self-hosting.md)
-- [Architecture](docs/architecture.md)
-- Examples for [LangGraph and the OpenAI Agents SDK](examples/README.md)
+| Page | What is in it |
+|---|---|
+| [Quickstart](docs/quickstart.md) | Run a transaction, reject one, see it undone |
+| [Concepts](docs/concepts.md) | States, unknown outcomes, compensation |
+| [Catalog reference](docs/catalog.md) | Every field, with a Stripe example |
+| [HTTP API and MCP](docs/api.md) | Endpoints, tools and error codes |
+| [Self-hosting](docs/self-hosting.md) | Configuration, security, backup |
+| [Architecture](docs/architecture.md) | How the pieces fit, for contributors |
 
 ## Status
 
 Version 0.1 is in development. The catalog, the API and the database can still change.
 
-## License
-
-[Apache-2.0](LICENSE). Contributions are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md).
+Contributions are welcome; start with [CONTRIBUTING.md](CONTRIBUTING.md). makegood is licensed under [Apache-2.0](LICENSE).
