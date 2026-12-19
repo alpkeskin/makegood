@@ -7,7 +7,7 @@
 
 <p align="center">
   <b>Finish what your AI agent started, or undo it.</b><br>
-  An open-source server that keeps refunds, orders and tickets right when agents crash, retry or disappear.
+  An open-source server between AI agents and the systems they change.
 </p>
 
 <p align="center">
@@ -28,12 +28,27 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/assets/hero-dark.svg">
-  <img alt="Agents reach your APIs through makegood. A refund whose reply was lost is looked up, found, and not sent twice." src=".github/assets/hero-light.svg" width="100%">
+  <img alt="Agents reach your APIs through makegood. A new server whose reply was lost is looked up, found, and not created twice." src=".github/assets/hero-light.svg" width="100%">
 </picture>
 
-## Did the money go out?
+Agents do more than answer. They create servers, send e-mails, update records and refund payments. These actions are real, they often belong together, and any of them can stop halfway.
 
-Your agent asks for a refund. The payment API makes it, and the connection drops before the reply arrives. The agent sees an error and does what agents do: it tries again.
+makegood runs them as one transaction. It writes every action down before it happens, finishes or undoes the work when the agent is gone, and never blindly repeats an action whose outcome is unknown.
+
+## Where it helps
+
+makegood works with any HTTP API you describe to it. Some examples:
+
+| Your agent works in | It does | Then this happens | With makegood |
+|---|---|---|---|
+| **Infrastructure** | Creates a server, then points a domain at it | The agent crashes in between | The server is deleted again, not left running and billed |
+| **Sales** | Adds a contact, then sends a welcome e-mail | The agent loses its context and starts over | The same task key leads back to its earlier work, and nothing is sent twice |
+| **Orders** | Reserves stock, then books a courier | The courier refuses the address | The stock is released |
+| **Support** | Opens a ticket, then refunds a payment | The reply to the refund is lost | The refund is looked up, not made again |
+
+## Why a retry is not enough
+
+A request goes out, the other system does the work, and the connection drops before the reply arrives. The agent sees an error and tries again. With a refund, that looks like this:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/assets/retry-dark.svg">
@@ -42,14 +57,14 @@ Your agent asks for a refund. The payment API makes it, and the connection drops
 
 ## Watch it recover
 
-You need [Go](https://go.dev/dl/) 1.26 or newer.
+The demo uses the same refund. You need [Go](https://go.dev/dl/) 1.26 or newer.
 
 ```sh
 go install github.com/alpkeskin/makegood/cmd/makegood@latest
 makegood demo
 ```
 
-The demo kills makegood in the middle of a refund, starts it again, and counts the refunds that were really made:
+It kills makegood in the middle of the refund, starts it again, and counts the refunds that were really made:
 
 ```text
 With makegood
@@ -73,22 +88,27 @@ With a plain retry
 
 ```yaml
 operations:
-  payment.refund:
-    effect: irreversible
+  server.create:
+    effect: compensatable
     input:
       type: object
-      required: [payment, amount]
-      properties: { payment: { type: string }, amount: { type: number } }
+      required: [name, memory_gb]
+      properties: { name: { type: string }, memory_gb: { type: integer } }
     request:
       method: POST
-      url: https://api.example.com/refunds
-      bearer: env:PAYMENT_TOKEN
-      json: { payment: "${input.payment}", amount: "${input.amount}" }
+      url: https://cloud.example.com/servers
+      bearer: env:CLOUD_TOKEN
+      json: { name: "${input.name}", memory: "${input.memory_gb}" }
     output: { id: "${response.id}" }
-    idempotency: { header: Idempotency-Key, ttl: 24h }  # a lost request can be sent again
-    unique: "${input.payment}"                          # one refund per payment
-    approval_above: { input.amount: 500 }               # a person approves larger ones
+    # No reply? Look for the server by its name, which must be unique.
+    check: { operation: server.find, input: { name: "${input.name}" }, found: output.id, settle: 2m }
+    # The transaction failed? Delete the server again.
+    compensate: { operation: server.delete, input: { id: "${output.id}" } }
+    # A person approves large ones.
+    approval_above: { input.memory_gb: 64 }
 ```
+
+`server.find` and `server.delete` are described the same way. Services with idempotency keys do not need a check. The [catalog reference](docs/catalog.md) has every field.
 
 **2. Start it.** One binary, with SQLite inside:
 
@@ -107,7 +127,7 @@ There are examples for [LangGraph and the OpenAI Agents SDK](examples/README.md)
 
 ## Every transaction gets an ending
 
-An agent begins a transaction, runs operations and commits. If it fails, gives up or never comes back, makegood settles what is open.
+An agent begins a transaction, runs operations and commits. If it fails, gives up or never comes back, makegood settles what is open. Here, an agent sets up a new colleague:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/assets/endings-dark.svg">
@@ -127,10 +147,10 @@ Agents never see your API credentials and cannot call anything outside the catal
 ## What it cannot do
 
 - **Exactly-once effects on every service.** If a service has neither idempotency keys nor a way to look things up, a lost reply ends with a person.
-- **A real rollback.** Undoing is a new action. Closing a ticket does not unsend its e-mail.
+- **A real rollback.** Undoing is a new action. Closing an account does not unsend the welcome e-mail.
 - **Watch calls that go around it.** An agent that also holds the API key can still do anything with it.
 
-Read [guarantees and limits](docs/guarantees.md) before you trust it with money. That page also shows how it is tested: random histories of failures, and the real program killed at every point where it saves or calls.
+Read [guarantees and limits](docs/guarantees.md) before you trust it with actions you cannot take back. That page also shows how it is tested: random histories of failures, and the real program killed at every point where it saves or calls.
 
 ## Documentation
 

@@ -153,8 +153,8 @@ def hero(fonts, theme):
            ".ask{animation-delay:2.4s}.good{animation-delay:3.2s}"
            "@keyframes show{from{opacity:0}}@keyframes lost{0%,25%{opacity:0}35%,90%{opacity:1}to{opacity:0}}"
            ".gone{opacity:0}@media(prefers-reduced-motion:reduce){*{animation:none!important}}")
-    c = Canvas(fonts, theme, 1200, 426, "Agents reach your APIs through makegood. A refund whose reply was lost is looked up, "
-               "found, and not sent twice.", css)
+    c = Canvas(fonts, theme, 1200, 426, "Agents change other systems through makegood. A new server whose reply was lost is "
+               "looked up, found, and not created twice.", css)
     top, h, step = 104, 84, 92
     c.text(0, 40, "Your agent", 25, "bold")
     c.text(0, 70, "asks for an action", 20, "text", c.c["muted"])
@@ -171,7 +171,7 @@ def hero(fonts, theme):
     c.line(f"M300 {top + 29.2}V{top + 3 * 69 + 31.8}", "ink")
     c.arrow(300, 376, top + 134)
 
-    rows = [("ticket.create", "done", "Tickets"), ("payment.refund", "", "Payments"), ("order.note", "done", "Orders")]
+    rows = [("crm.update", "done", "CRM"), ("server.create", "", "Cloud"), ("email.send", "done", "Email")]
     for i, (name, note, api) in enumerate(rows):
         y, x = top + i * step, 392 if i % 2 == 0 else 416
         w = 438 if i % 2 == 0 else 414
@@ -185,7 +185,7 @@ def hero(fonts, theme):
         if i != 1:
             c.arrow(1018, 842, y + 58)
     y = top + step
-    # The refund: its reply is cut, and the gap is filled.
+    # The new server: its reply is cut, and the gap is filled.
     c.line(f"M1018 {y + 58}H984M876 {y + 58}H842M851 {y + 51}L842 {y + 58}L851 {y + 65}", "ink")
     c.brick(884, y + 40, 92, 36, "gap")
     c.text(930, y + 65, "lost", 20, "text", c.c["muted"], "middle", "gone")
@@ -194,7 +194,7 @@ def hero(fonts, theme):
     c.text(808, y + 50, "reply lost", 21, "text", c.c["paper"], "end", "gone")
     c.brick(674, y + 22, 138, 40, "good", "good")
     c.text(743, y + 49, "made good", 21, "bold", ON_YELLOW, "middle", "good")
-    c.text(392, 418, "The reply got lost, so makegood asked the payment API instead of paying again.", 21, "text", c.c["muted"])
+    c.text(392, 418, "The reply got lost, so makegood looked for the server instead of creating a second one.", 21, "text", c.c["muted"])
     c.save(f"hero-{theme}.svg")
 
 
@@ -202,9 +202,9 @@ def retry(fonts, theme):
     c = Canvas(fonts, theme, 1200, 402, "With a plain retry, a lost reply leads to two refunds. makegood records the refund, "
                "looks it up after the lost reply, and ends with one.")
     lanes = [
-        ("Plain retry", 44, [("solid", "Send refund", "it works", 196), ("gap", "Reply lost", "did it work?", 196),
+        ("Plain retry, for example of a refund", 44, [("solid", "Send refund", "it works", 196), ("gap", "Reply lost", "did it work?", 196),
                              ("solid", "Send again", "it works again", 408)], "2", "refunds", "open"),
-        ("makegood", 236, [("solid", "Write down", "before the call", 196), ("solid", "Send refund", "it works", 196),
+        ("The same refund with makegood", 236, [("solid", "Write down", "before the call", 196), ("solid", "Send refund", "it works", 196),
                            ("gap", "Reply lost", "did it work?", 196), ("good", "Look it up", "it did", 204)], "1", "refund", "good"),
     ]
     for title, y, steps, count, unit, end in lanes:
@@ -226,11 +226,11 @@ def endings(fonts, theme):
                "or handed to a person when nobody can tell what happened.")
     rows = [
         ("Everything worked", "COMPLETED", "all steps stay",
-         [("solid", "ticket.create", "done"), ("solid", "order.hold", "done"), ("solid", "payment.refund", "done")]),
+         [("solid", "account.create", "done"), ("solid", "license.assign", "done"), ("solid", "email.send", "done")]),
         ("A step failed", "COMPENSATED", "undone, last one first",
-         [("open", "ticket.create", "closed second"), ("open", "order.hold", "released first"), ("refused", "payment.refund", "refused")]),
+         [("open", "account.create", "closed second"), ("open", "license.assign", "released first"), ("refused", "email.send", "refused")]),
         ("Nobody can tell", "REQUIRES_ATTENTION", "a person decides",
-         [("solid", "ticket.create", "done"), ("solid", "order.hold", "done"), ("gap", "payment.refund", "no reply, no way to check")]),
+         [("solid", "account.create", "done"), ("solid", "license.assign", "done"), ("gap", "email.send", "no reply, no way to check")]),
     ]
     for i, (why, state, what, steps) in enumerate(rows):
         y = 8 + i * 146
