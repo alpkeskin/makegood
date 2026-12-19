@@ -86,9 +86,10 @@ func sameCall(a, b *Operation) bool { return a.Name == b.Name && SameJSON(a.Inpu
 
 // SameJSON compares two documents, ignoring key order and white space. Numbers
 // are compared as written, so large ones are never rounded.
-func SameJSON(a, b json.RawMessage) bool { return bytes.Equal(canonical(a), canonical(b)) }
+func SameJSON(a, b json.RawMessage) bool { return bytes.Equal(CanonicalJSON(a), CanonicalJSON(b)) }
 
-func canonical(raw json.RawMessage) []byte {
+// CanonicalJSON writes a document in one fixed way. Invalid JSON is returned as is.
+func CanonicalJSON(raw json.RawMessage) []byte {
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.UseNumber()
 	var v any

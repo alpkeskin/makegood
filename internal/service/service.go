@@ -1,0 +1,412 @@
+// Package service is the one door to transactions. HTTP and MCP both go through
+// it, so roles, ownership and duplicate rules cannot differ between them.
+package service
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/alpkeskin/makegood/internal/catalog"
+	"github.com/alpkeskin/makegood/internal/engine"
+	"github.com/alpkeskin/makegood/internal/runner"
+	"github.com/alpkeskin/makegood/internal/store"
+)
+
+const (
+	defaultIdle   = 15 * time.Minute
+	maxOperations = 100
+	maxPage       = 500
+)
+
+// Error is a refused request. Operation is the earlier one when a duplicate was
+// refused.
+type Error struct {
+	Code        string     `json:"code"`
+	Message     string     `json:"message"`
+	OperationID string     `json:"operation_id,omitempty"`
+	Operation   *Operation `json:"operation,omitempty"`
+}
+
+func (e *Error) Error() string { return e.Message }
+
+func refuse(code, format string, a ...any) *Error {
+	return &Error{Code: code, Message: fmt.Sprintf(format, a...)}
+}
+
+type Service struct {
+	store   *store.Store
+	runner  *runner.Runner
+	catalog *catalog.Catalog
+	now     func() time.Time
+	MaxWait time.Duration // how long Run waits for an operation to finish
+}
+
+func New(s *store.Store, r *runner.Runner, c *catalog.Catalog, now func() time.Time) *Service {
+	return &Service{store: s, runner: r, catalog: c, MaxWait: 30 * time.Second,
+		now: func() time.Time { return now().UTC().Round(0) }}
+}
+
+func (s *Service) Catalog() *catalog.Catalog { return s.catalog }
+
+type OperationRequest struct {
+	ID          string          `json:"id,omitempty"`
+	Operation   string          `json:"operation"`
+	Input       json.RawMessage `json:"input,omitempty"`
+	DependsOn   []string        `json:"depends_on,omitempty"`
+	AllowRepeat bool            `json:"allow_repeat,omitempty"`
+}
+
+type BeginRequest struct {
+	Key                   string             `json:"key,omitempty"`
+	ParentID              string             `json:"parent_id,omitempty"`
+	Metadata              map[string]string  `json:"metadata,omitempty"`
+	IdleTimeout           string             `json:"idle_timeout,omitempty"`
+	OnFailure             string             `json:"on_failure,omitempty"`
+	OnCompensationFailure string             `json:"on_compensation_failure,omitempty"`
+	Operations            []OperationRequest `json:"operations,omitempty"`
+}
+
+func (r *BeginRequest) options(owner string) (engine.Options, error) {
+	opt := engine.Options{Key: r.Key, ParentID: r.ParentID, Owner: owner, Metadata: r.Metadata,
+		OnFailure: r.OnFailure, OnCompensationFailure: r.OnCompensationFailure, IdleTimeout: defaultIdle}
+	if len(r.Key) > 255 || len(r.ParentID) > 255 {
+		return opt, refuse("invalid_request", "key and parent_id can have up to 255 characters")
+	}
+	if len(r.Operations) > maxOperations {
+		return opt, refuse("invalid_request", "a transaction can have up to %d operations", maxOperations)
+	}
+	if !slices.Contains([]string{"", engine.CompensateOnFailure, engine.PauseOnFailure, engine.Keep}, r.OnFailure) {
+		return opt, refuse("invalid_request", "on_failure must be compensate, pause or keep")
+	}
+	if r.OnFailure != "" && len(r.Operations) == 0 {
+		return opt, refuse("invalid_request", "on_failure needs operations; in an interactive transaction you decide what happens")
+	}
+	if !slices.Contains([]string{"", engine.ContinueOnFailure, engine.StopOnFailure}, r.OnCompensationFailure) {
+		return opt, refuse("invalid_request", "on_compensation_failure must be continue or stop")
+	}
+	if r.IdleTimeout != "" {
+		d, err := time.ParseDuration(r.IdleTimeout)
+		if err != nil || d <= 0 {
+			return opt, refuse("invalid_request", "idle_timeout must be a positive duration such as 15m")
+		}
+		opt.IdleTimeout = d
+	}
+	// Map keys are sorted by Marshal and inputs compacted below, so the same
+	// content always gives the same fingerprint.
+	same := *r
+	same.Operations = slices.Clone(r.Operations)
+	for i := range same.Operations {
+		var v any
+		if json.Unmarshal(same.Operations[i].Input, &v) == nil {
+			same.Operations[i].Input = engine.CanonicalJSON(same.Operations[i].Input)
+		}
+	}
+	b, err := json.Marshal(same)
+	if err != nil {
+		return opt, refuse("invalid_request", "the request is not valid JSON")
+	}
+	sum := sha256.Sum256(b)
+	opt.Fingerprint = hex.EncodeToString(sum[:])
+	return opt, nil
+}
+
+// newID sorts by creation time.
+func newID(now time.Time) string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return fmt.Sprintf("tx_%012x%s", now.UnixMilli(), hex.EncodeToString(b[:]))
+}
+
+// build turns a request into an operation. Input that is already final is
+// validated now, so mistakes are refused instead of failing later.
+func (s *Service) build(r OperationRequest, final bool) (engine.Operation, error) {
+	op, err := s.catalog.Operation(r.ID, r.Operation, r.Input)
+	if err != nil {
+		return op, err
+	}
+	op.DependsOn, op.AllowRepeat = r.DependsOn, r.AllowRepeat
+	if final {
+		if err := catalog.Prepare(&engine.Transaction{}, &op); err != nil {
+			return op, &Error{Code: "invalid_input", Message: err.Error(), OperationID: r.ID}
+		}
+		op.Prepared = true
+	}
+	return op, nil
+}
+
+// Begin opens a transaction, or submits one when it has operations. The same
+// key with the same content returns the existing transaction and false.
+func (s *Service) Begin(who Identity, r BeginRequest) (*Transaction, bool, error) {
+	opt, err := r.options(who.Name)
+	if err != nil {
+		return nil, false, err
+	}
+	if r.Key != "" {
+		if id, err := s.store.FindKey(who.Name, r.Key); err == nil {
+			return s.existing(id, opt)
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return nil, false, err
+		}
+	}
+	var ops []engine.Operation
+	for i, or := range r.Operations {
+		if or.ID == "" {
+			or.ID = fmt.Sprintf("op%d", i+1)
+		}
+		op, err := s.build(or, !catalog.HasTemplates(or.Input))
+		if err != nil {
+			return nil, false, s.explain(err, nil)
+		}
+		ops = append(ops, op)
+	}
+	if err := catalog.CheckReferences(ops); err != nil {
+		return nil, false, s.explain(err, nil)
+	}
+	now := s.now()
+	tx, err := engine.New(newID(now), opt, ops, now)
+	if err != nil {
+		return nil, false, s.explain(err, nil)
+	}
+	err = s.runner.Create(tx)
+	var taken *store.KeyTaken
+	if errors.As(err, &taken) {
+		return s.existing(taken.ID, opt)
+	}
+	if err != nil {
+		return nil, false, s.explain(err, tx)
+	}
+	return viewTx(tx), true, nil
+}
+
+func (s *Service) existing(id string, opt engine.Options) (*Transaction, bool, error) {
+	tx, err := s.store.Load(id)
+	if err != nil {
+		return nil, false, err
+	}
+	if tx.Fingerprint != opt.Fingerprint {
+		return nil, false, refuse("key_conflict", "the key was already used for transaction %s with different content", id)
+	}
+	return viewTx(tx), false, nil
+}
+
+// explain turns errors from below into ones that are safe to show.
+func (s *Service) explain(err error, tx *engine.Transaction) error {
+	var rule *engine.Error
+	var unique *store.UniqueTaken
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return notFound()
+	case errors.As(err, &unique):
+		return &Error{Code: "unique_conflict", Message: unique.Error(), OperationID: unique.OperationID}
+	case errors.As(err, &rule):
+		e := &Error{Code: rule.Code, Message: rule.Message, OperationID: rule.OperationID}
+		if rule.Code == "duplicate_operation" && tx != nil {
+			if op := tx.Op(rule.OperationID); op != nil {
+				e.Operation = viewOp(op)
+			}
+		}
+		return e
+	}
+	return err
+}
+
+func notFound() *Error { return refuse("transaction_not_found", "there is no such transaction") }
+
+// allowed hides other clients' transactions completely.
+func allowed(who Identity, tx *engine.Transaction) error {
+	if !who.Operator && tx.Owner != who.Name {
+		return notFound()
+	}
+	return nil
+}
+
+func (s *Service) Get(who Identity, id string) (*Transaction, error) {
+	tx, err := s.store.Load(id)
+	if err != nil {
+		return nil, s.explain(err, nil)
+	}
+	if err := allowed(who, tx); err != nil {
+		return nil, err
+	}
+	return viewTx(tx), nil
+}
+
+func page(limit int) int {
+	if limit <= 0 {
+		return 100
+	}
+	return min(limit, maxPage)
+}
+
+func (s *Service) List(who Identity, state engine.TxState, before string, limit int) ([]*Transaction, error) {
+	f := store.ListFilter{State: state, Before: before, Limit: page(limit)}
+	if !who.Operator {
+		f.Owner = who.Name
+	}
+	rows, err := s.store.List(f)
+	out := make([]*Transaction, 0, len(rows))
+	for i := range rows {
+		out = append(out, viewTx(&rows[i]))
+	}
+	return out, err
+}
+
+// Events returns the history of one transaction, or of all the client may see
+// when id is empty.
+func (s *Service) Events(who Identity, id string, after int64, limit int) ([]store.Event, error) {
+	f := store.EventFilter{TransactionID: id, After: after, Limit: page(limit)}
+	if id != "" {
+		if _, err := s.Get(who, id); err != nil {
+			return nil, err
+		}
+	} else if !who.Operator {
+		f.Owner = who.Name
+	}
+	events, err := s.store.Events(f)
+	if events == nil {
+		events = []store.Event{}
+	}
+	return events, err
+}
+
+// change applies a rule to a transaction the client may see.
+func (s *Service) change(who Identity, id string, f func(*engine.Transaction) error) (*engine.Transaction, error) {
+	tx, err := s.runner.Do(id, func(tx *engine.Transaction) error {
+		if err := allowed(who, tx); err != nil {
+			return err
+		}
+		return f(tx)
+	})
+	if err != nil {
+		return nil, s.explain(err, tx)
+	}
+	return tx, nil
+}
+
+// RunResult is one operation and the state of its transaction.
+type RunResult struct {
+	TransactionID string         `json:"transaction_id"`
+	State         engine.TxState `json:"state"`
+	Operation     *Operation     `json:"operation"`
+}
+
+// Run adds an operation to an interactive transaction and waits for it to
+// finish, up to MaxWait.
+func (s *Service) Run(ctx context.Context, who Identity, id string, r OperationRequest) (*RunResult, error) {
+	if _, err := s.Get(who, id); err != nil {
+		return nil, err
+	}
+	op, err := s.build(r, true)
+	if err != nil {
+		return nil, s.explain(err, nil)
+	}
+	tx, err := s.change(who, id, func(tx *engine.Transaction) error {
+		if len(tx.Operations) >= maxOperations && tx.Op(r.ID) == nil {
+			return &engine.Error{Code: "too_many_operations", Message: fmt.Sprintf("a transaction can have up to %d operations", maxOperations)}
+		}
+		if r.ID == "" {
+			for n := len(tx.Operations) + 1; ; n++ {
+				if op.ID = fmt.Sprintf("op%d", n); tx.Op(op.ID) == nil {
+					break
+				}
+			}
+		}
+		_, _, err := engine.AddOperation(tx, op, s.now())
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	limit := time.NewTimer(s.MaxWait)
+	defer limit.Stop()
+	for !restful(tx, op.ID) {
+		changed := s.runner.Changed(id)
+		if tx, err = s.store.Load(id); err != nil {
+			return nil, err
+		}
+		if restful(tx, op.ID) {
+			break
+		}
+		select {
+		case <-changed:
+			continue
+		case <-limit.C:
+		case <-ctx.Done():
+		}
+		break
+	}
+	return &RunResult{TransactionID: id, State: tx.State, Operation: viewOp(tx.Op(op.ID))}, nil
+}
+
+// restful reports whether waiting longer would not tell the caller more.
+func restful(tx *engine.Transaction, opID string) bool {
+	if tx.State.Final() || tx.State == engine.RequiresAttention || tx.State == engine.Waiting {
+		return true
+	}
+	switch tx.Op(opID).State {
+	case engine.OpPending, engine.OpRunning, engine.OpRetryWait, engine.OpUnknown:
+		return false
+	}
+	return true
+}
+
+func (s *Service) control(who Identity, id string, f func(*engine.Transaction) error) (*Transaction, error) {
+	tx, err := s.change(who, id, f)
+	if err != nil {
+		return nil, err
+	}
+	return viewTx(tx), nil
+}
+
+func (s *Service) Commit(who Identity, id string, acceptFailed []string) (*Transaction, error) {
+	return s.control(who, id, func(tx *engine.Transaction) error { return engine.Commit(tx, acceptFailed, who.Name, s.now()) })
+}
+
+func (s *Service) Cancel(who Identity, id string) (*Transaction, error) {
+	return s.control(who, id, func(tx *engine.Transaction) error { return engine.Cancel(tx, who.Name, s.now()) })
+}
+
+func (s *Service) Compensate(who Identity, id string) (*Transaction, error) {
+	return s.control(who, id, func(tx *engine.Transaction) error { return engine.Compensate(tx, who.Name, s.now()) })
+}
+
+// decide is for what only a person may do.
+func (s *Service) decide(who Identity, id string, f func(*engine.Transaction) error) (*Transaction, error) {
+	if !who.Operator {
+		return nil, refuse("forbidden", "this needs an operator token")
+	}
+	return s.control(who, id, f)
+}
+
+func (s *Service) Pause(who Identity, id string) (*Transaction, error) {
+	return s.decide(who, id, func(tx *engine.Transaction) error { return engine.Pause(tx, who.Name, s.now()) })
+}
+
+func (s *Service) Resume(who Identity, id string) (*Transaction, error) {
+	return s.decide(who, id, func(tx *engine.Transaction) error { return engine.Resume(tx, who.Name, s.now()) })
+}
+
+func (s *Service) Approve(who Identity, id, opID string) (*Transaction, error) {
+	return s.decide(who, id, func(tx *engine.Transaction) error { return engine.Approve(tx, opID, who.Name, s.now()) })
+}
+
+func (s *Service) Reject(who Identity, id, opID, reason string) (*Transaction, error) {
+	return s.decide(who, id, func(tx *engine.Transaction) error { return engine.Reject(tx, opID, reason, who.Name, s.now()) })
+}
+
+func (s *Service) Retry(who Identity, id, opID string) (*Transaction, error) {
+	return s.decide(who, id, func(tx *engine.Transaction) error { return engine.RetryOperation(tx, opID, who.Name, s.now()) })
+}
+
+func (s *Service) Resolve(who Identity, id, opID, outcome string, output json.RawMessage) (*Transaction, error) {
+	return s.decide(who, id, func(tx *engine.Transaction) error {
+		return engine.Resolve(tx, opID, outcome, output, who.Name, s.now())
+	})
+}

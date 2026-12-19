@@ -323,6 +323,16 @@ func (s *Store) Load(id string) (*engine.Transaction, error) {
 	}, `SELECT operation_id, compensation, data FROM attempts WHERE transaction_id = ? ORDER BY operation_id, compensation, number`, id)
 }
 
+// FindKey returns the owner's transaction with this key.
+func (s *Store) FindKey(owner, key string) (string, error) {
+	var id string
+	err := s.db.QueryRow(`SELECT id FROM transactions WHERE owner = ? AND key = ?`, owner, key).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return id, err
+}
+
 type querier interface {
 	Query(string, ...any) (*sql.Rows, error)
 }

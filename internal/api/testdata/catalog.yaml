@@ -1,0 +1,19 @@
+operations:
+  ticket.close:
+    safe_to_repeat: true
+    input: { required: [id], properties: { id: { type: string } } }
+    request: { method: POST, url: "https://api.test/tickets/${input.id}/close" }
+  ticket.create:
+    effect: compensatable
+    description: Open a support ticket.
+    input: { type: object, required: [title], properties: { title: { type: string }, email: { type: string } } }
+    request: { method: POST, url: https://api.test/tickets, json: { title: "${input.title}" } }
+    output: { id: "${response.id}", secret: "${response.secret}" }
+    compensate: { operation: ticket.close, input: { id: "${output.id}" } }
+    sensitive: [input.email, output.secret]
+  payment.refund:
+    effect: irreversible
+    input: { type: object, required: [payment, amount], properties: { payment: { type: string }, amount: { type: number } } }
+    request: { method: POST, url: https://api.test/refunds, json: { p: "${input.payment}", a: "${input.amount}" } }
+    unique: "${input.payment}"
+    approval_above: { input.amount: 100 }

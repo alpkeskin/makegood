@@ -35,6 +35,8 @@ var opMoves = map[OpState][]OpState{
 func CanMove(from, to TxState) bool   { return slices.Contains(txMoves[from], to) }
 func CanMoveOp(from, to OpState) bool { return slices.Contains(opMoves[from], to) }
 
+func (s TxState) Valid() bool { return slices.Contains(txStates, s) }
+
 // Final reports whether the transaction can never change again.
 func (s TxState) Final() bool { return len(txMoves[s]) == 0 }
 

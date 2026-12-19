@@ -1,0 +1,375 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/alpkeskin/makegood/internal/catalog"
+	"github.com/alpkeskin/makegood/internal/engine"
+	"github.com/alpkeskin/makegood/internal/executor"
+	"github.com/alpkeskin/makegood/internal/runner"
+	"github.com/alpkeskin/makegood/internal/service"
+	"github.com/alpkeskin/makegood/internal/store"
+)
+
+type server struct {
+	t     *testing.T
+	url   string
+	svc   *service.Service
+	calls atomic.Int32
+	reply atomic.Pointer[func(catalog.Call) engine.Result]
+}
+
+func (s *server) answer(f func(catalog.Call) engine.Result) { s.reply.Store(&f) }
+
+func yes(catalog.Call) engine.Result {
+	return engine.Result{Outcome: engine.Applied, Output: json.RawMessage(`{"id":"T1","secret":"hunter2"}`)}
+}
+
+func lost(catalog.Call) engine.Result {
+	return engine.Result{Outcome: engine.Unknown, Error: "timeout"}
+}
+
+func newServer(t *testing.T) *server {
+	t.Helper()
+	c, err := catalog.Load("testdata/catalog.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(t.TempDir(), "x.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &server{t: t}
+	s.answer(yes)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	run, err := runner.New(st, executor.Func(func(_ context.Context, call catalog.Call) engine.Result {
+		s.calls.Add(1)
+		return (*s.reply.Load())(call)
+	}), time.Now, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { run.Run(ctx); close(done) }()
+	s.svc = service.New(st, run, c, time.Now)
+	auth := service.NewAuth(map[string]service.Identity{
+		"tok-a": {Name: "agent-a"}, "tok-b": {Name: "agent-b"}, "tok-op": {Name: "ops", Operator: true},
+	})
+	h := httptest.NewServer(auth.Require(New(s.svc, log)))
+	s.url = h.URL
+	t.Cleanup(func() { h.Close(); cancel(); <-done; st.Close() })
+	return s
+}
+
+type reply struct {
+	Status int
+	Body   string
+	V      map[string]any
+}
+
+func (r reply) get(path string) any {
+	var cur any = r.V
+	for k := range strings.SplitSeq(path, ".") {
+		switch c := cur.(type) {
+		case map[string]any:
+			cur = c[k]
+		case []any:
+			if k != "0" || len(c) == 0 {
+				return nil
+			}
+			cur = c[0]
+		default:
+			return nil
+		}
+	}
+	return cur
+}
+
+func (s *server) do(token, method, path, body string) reply {
+	s.t.Helper()
+	req, _ := http.NewRequest(method, s.url+path, bytes.NewReader([]byte(body)))
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	r := reply{Status: resp.StatusCode, Body: string(b)}
+	if err := json.Unmarshal(b, &r.V); err != nil {
+		s.t.Fatalf("%s %s: not JSON: %s", method, path, b)
+	}
+	return r
+}
+
+func (s *server) want(r reply, status int, code string) reply {
+	s.t.Helper()
+	if r.Status != status || code != "" && r.get("error.code") != code {
+		s.t.Fatalf("got %d %s, want %d %s", r.Status, r.Body, status, code)
+	}
+	return r
+}
+
+func (s *server) begin(token, body string) string {
+	s.t.Helper()
+	return s.want(s.do(token, "POST", "/v1/transactions", body), 201, "").get("id").(string)
+}
+
+func (s *server) until(id string, state engine.TxState) reply {
+	s.t.Helper()
+	for range 500 {
+		r := s.do("tok-op", "GET", "/v1/transactions/"+id, "")
+		if r.get("state") == string(state) {
+			return r
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	s.t.Fatalf("never became %s: %s", state, s.do("tok-op", "GET", "/v1/transactions/"+id, "").Body)
+	return reply{}
+}
+
+const ticket = `{"operation":"ticket.create","input":{"title":"t","email":"a@b.test"}}`
+
+func TestInteractive(t *testing.T) {
+	s := newServer(t)
+	id := s.begin("tok-a", `{"metadata":{"case":"7"}}`)
+	r := s.want(s.do("tok-a", "POST", "/v1/transactions/"+id+"/operations", ticket), 200, "")
+	if r.get("operation.state") != "SUCCEEDED" || r.get("operation.output.id") != "T1" || r.get("operation.id") != "op1" {
+		t.Fatal(r.Body)
+	}
+	s.want(s.do("tok-a", "POST", "/v1/transactions/"+id+"/commit", `{}`), 200, "")
+	r = s.until(id, engine.Completed)
+	if r.get("metadata.case") != "7" || r.get("operations.0.attempts.0.outcome") != "applied" {
+		t.Fatal(r.Body)
+	}
+	if strings.Contains(r.Body, "a@b.test") || strings.Contains(r.Body, "hunter2") {
+		t.Fatalf("sensitive value shown: %s", r.Body)
+	}
+	ev := s.want(s.do("tok-a", "GET", "/v1/transactions/"+id+"/events", ""), 200, "")
+	if strings.Contains(ev.Body, "a@b.test") || strings.Contains(ev.Body, "hunter2") || ev.get("events.0.type") != "transaction.created" {
+		t.Fatal(ev.Body)
+	}
+}
+
+func TestSubmittedWithReferences(t *testing.T) {
+	s := newServer(t)
+	id := s.begin("tok-a", `{"operations":[
+		{"id":"mk","operation":"ticket.create","input":{"title":"t"}},
+		{"id":"cl","operation":"ticket.close","input":{"id":"${operations.mk.output.id}"},"depends_on":["mk"]}]}`)
+	r := s.until(id, engine.Completed)
+	if !strings.Contains(r.Body, `"input":{"id":"T1"}`) {
+		t.Fatal(r.Body)
+	}
+}
+
+func TestCancelCompensates(t *testing.T) {
+	s := newServer(t)
+	id := s.begin("tok-a", `{}`)
+	s.do("tok-a", "POST", "/v1/transactions/"+id+"/operations", ticket)
+	s.want(s.do("tok-a", "POST", "/v1/transactions/"+id+"/cancel", ""), 200, "")
+	s.until(id, engine.Compensated)
+}
+
+func TestAccess(t *testing.T) {
+	s := newServer(t)
+	s.want(s.do("", "GET", "/v1/transactions", ""), 401, "unauthorized")
+	s.want(s.do("wrong", "GET", "/v1/transactions", ""), 401, "unauthorized")
+
+	id := s.begin("tok-a", `{}`)
+	refund := `{"id":"r","operation":"payment.refund","input":{"payment":"p1","amount":500}}`
+	r := s.want(s.do("tok-a", "POST", "/v1/transactions/"+id+"/operations", refund), 200, "")
+	if r.get("operation.state") != "AWAITING_APPROVAL" || s.calls.Load() != 0 {
+		t.Fatal(r.Body)
+	}
+	for _, action := range []string{"approve", "reject", "retry", "resolve"} {
+		s.want(s.do("tok-a", "POST", "/v1/transactions/"+id+"/operations/r/"+action, `{}`), 403, "forbidden")
+	}
+	for _, action := range []string{"pause", "resume"} {
+		s.want(s.do("tok-a", "POST", "/v1/transactions/"+id+"/"+action, `{}`), 403, "forbidden")
+	}
+
+	// Another agent cannot tell that the transaction exists.
+	for _, p := range []string{"", "/events"} {
+		s.want(s.do("tok-b", "GET", "/v1/transactions/"+id+p, ""), 404, "transaction_not_found")
+	}
+	for _, p := range []string{"/operations", "/commit", "/cancel", "/compensate"} {
+		body := `{}`
+		if p == "/operations" {
+			body = ticket
+		}
+		s.want(s.do("tok-b", "POST", "/v1/transactions/"+id+p, body), 404, "transaction_not_found")
+	}
+	if r := s.do("tok-b", "GET", "/v1/transactions", ""); strings.Contains(r.Body, id) {
+		t.Fatal(r.Body)
+	}
+	if r := s.do("tok-b", "GET", "/v1/events", ""); strings.Contains(r.Body, id) {
+		t.Fatal(r.Body)
+	}
+	if r := s.do("tok-op", "GET", "/v1/events", ""); !strings.Contains(r.Body, id) {
+		t.Fatal(r.Body)
+	}
+
+	s.want(s.do("tok-op", "POST", "/v1/transactions/"+id+"/operations/r/approve", ""), 200, "")
+	for range 500 {
+		if r = s.do("tok-a", "GET", "/v1/transactions/"+id, ""); r.get("operations.0.state") == "SUCCEEDED" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	s.want(s.do("tok-a", "POST", "/v1/transactions/"+id+"/commit", ""), 200, "")
+}
+
+func TestApprovalAfterTheTransactionEnded(t *testing.T) {
+	s := newServer(t)
+	id := s.begin("tok-a", `{"operations":[{"id":"r","operation":"payment.refund","input":{"payment":"p1","amount":500}}]}`)
+	s.until(id, engine.Waiting)
+	s.want(s.do("tok-a", "POST", "/v1/transactions/"+id+"/cancel", ""), 200, "")
+	s.until(id, engine.Cancelled)
+	s.want(s.do("tok-op", "POST", "/v1/transactions/"+id+"/operations/r/approve", ""), 409, "not_awaiting_approval")
+	if s.calls.Load() != 0 {
+		t.Fatal("a call was made")
+	}
+}
+
+func TestDuplicates(t *testing.T) {
+	s := newServer(t)
+	body := `{"key":"k","operations":[{"id":"a","operation":"payment.refund","input":{"payment":"p1","amount":5}}]}`
+	ids := make([]string, 8)
+	var wg sync.WaitGroup
+	for i := range ids {
+		wg.Go(func() { ids[i], _ = s.do("tok-a", "POST", "/v1/transactions", body).get("id").(string) })
+	}
+	wg.Wait()
+	for _, id := range ids {
+		if id == "" || id != ids[0] {
+			t.Fatalf("%v", ids)
+		}
+	}
+	s.until(ids[0], engine.Completed)
+	if s.calls.Load() != 1 {
+		t.Fatalf("%d calls", s.calls.Load())
+	}
+	s.want(s.do("tok-a", "POST", "/v1/transactions", `{"operations":[{"input":{"amount":5,"payment":"p1"},"operation":"payment.refund","id":"a"}],"key":"k"}`), 200, "")
+	s.want(s.do("tok-a", "POST", "/v1/transactions", strings.Replace(body, "5}", "6}", 1)), 409, "key_conflict")
+
+	// Another session tries to refund the same payment.
+	id := s.begin("tok-b", `{}`)
+	r := s.want(s.do("tok-b", "POST", "/v1/transactions/"+id+"/operations", `{"operation":"payment.refund","input":{"payment":"p1","amount":7}}`), 409, "unique_conflict")
+	if strings.Contains(r.Body, ids[0]) {
+		t.Fatal("another client's transaction is revealed")
+	}
+	if r := s.do("tok-b", "GET", "/v1/transactions/"+id, ""); r.get("operations.0") != nil {
+		t.Fatalf("refused operation was kept: %s", r.Body)
+	}
+
+	// The same action under a new ID comes back with the earlier result.
+	s.do("tok-b", "POST", "/v1/transactions/"+id+"/operations", ticket)
+	r = s.want(s.do("tok-b", "POST", "/v1/transactions/"+id+"/operations", `{"id":"again",`+ticket[1:]), 409, "duplicate_operation")
+	if r.get("error.operation.output.id") != "T1" || r.get("error.operation.output.secret") != "***" {
+		t.Fatal(r.Body)
+	}
+	s.want(s.do("tok-b", "POST", "/v1/transactions/"+id+"/operations", `{"id":"again","allow_repeat":true,`+ticket[1:]), 200, "")
+}
+
+func TestUnknownOutcomeGivesGuidanceThenAPersonResolves(t *testing.T) {
+	s := newServer(t)
+	s.answer(lost)
+	id := s.begin("tok-a", `{}`)
+	r := s.want(s.do("tok-a", "POST", "/v1/transactions/"+id+"/operations", ticket), 200, "")
+	if r.get("operation.state") != "UNKNOWN" || !strings.Contains(r.get("operation.guidance").(string), "Do not retry") || r.get("state") != "REQUIRES_ATTENTION" {
+		t.Fatal(r.Body)
+	}
+	p := "/v1/transactions/" + id + "/operations/op1/"
+	s.want(s.do("tok-op", "POST", p+"retry", ""), 409, "outcome_unknown")
+	s.want(s.do("tok-op", "POST", p+"resolve", `{"outcome":"maybe"}`), 400, "invalid_resolution")
+	s.want(s.do("tok-op", "POST", p+"resolve", `{"outcome":"applied","output":{"id":"T7"}}`), 200, "")
+	if r := s.do("tok-a", "GET", "/v1/transactions/"+id, ""); r.get("operations.0.output.id") != "T7" || r.get("state") != "RUNNING" {
+		t.Fatal(r.Body)
+	}
+}
+
+func TestWaitingIsLimited(t *testing.T) {
+	s := newServer(t)
+	if s.svc.MaxWait != 30*time.Second {
+		t.Fatalf("default wait is %v", s.svc.MaxWait)
+	}
+	s.svc.MaxWait = 50 * time.Millisecond
+	release := make(chan struct{})
+	s.answer(func(c catalog.Call) engine.Result { <-release; return yes(c) })
+	defer close(release)
+	id := s.begin("tok-a", `{}`)
+	r := s.want(s.do("tok-a", "POST", "/v1/transactions/"+id+"/operations", ticket), 200, "")
+	if r.get("operation.state") != "RUNNING" || r.get("operation.guidance") == nil {
+		t.Fatal(r.Body)
+	}
+}
+
+func TestBadRequests(t *testing.T) {
+	s := newServer(t)
+	id := s.begin("tok-a", `{}`)
+	ops := "/v1/transactions/" + id + "/operations"
+	for _, tc := range []struct {
+		path, body string
+		status     int
+		code       string
+	}{
+		{"/v1/transactions", `{"kee":"x"}`, 400, "invalid_request"},
+		{"/v1/transactions", `{} {}`, 400, "invalid_request"},
+		{"/v1/transactions", `{"on_failure":"explode","operations":[` + ticket + `]}`, 400, "invalid_request"},
+		{"/v1/transactions", `{"on_failure":"keep"}`, 400, "invalid_request"},
+		{"/v1/transactions", `{"idle_timeout":"-5m"}`, 400, "invalid_request"},
+		{"/v1/transactions", `{"operations":[{"id":"a","operation":"nope"}]}`, 400, "unknown_operation"},
+		{"/v1/transactions", `{"operations":[{"id":"a","operation":"ticket.close","input":{"id":"${x}"}}]}`, 400, "invalid_input"},
+		{"/v1/transactions", `{"key":"` + strings.Repeat("x", 256) + `"}`, 400, "invalid_request"},
+		{"/v1/transactions", `{"metadata":{"a":"` + strings.Repeat("x", 2<<20) + `"}}`, 413, "too_large"},
+		{ops, `{"operation":"ticket.create","input":{}}`, 400, "invalid_input"},
+		{ops, `{"operation":"ticket.create","input":{"title":5}}`, 400, "invalid_input"},
+		{ops, `{"operation":"ticket.create","input":"x"}`, 400, "invalid_input"},
+		{ops, `{"operation":"ticket.create","depends_on":["a"],"input":{"title":"t"}}`, 400, "invalid_operation"},
+		{"/v1/transactions/nope/commit", ``, 404, "transaction_not_found"},
+	} {
+		s.want(s.do("tok-a", "POST", tc.path, tc.body), tc.status, tc.code)
+	}
+	s.want(s.do("tok-a", "GET", "/v1/nope", ""), 404, "not_found")
+	s.want(s.do("tok-a", "GET", "/v1/events?after=x", ""), 400, "invalid_request")
+	s.want(s.do("tok-a", "GET", "/v1/transactions?state=nope", ""), 400, "invalid_request")
+	if s.calls.Load() != 0 {
+		t.Fatal("a refused request made a call")
+	}
+}
+
+func TestListAndEventPages(t *testing.T) {
+	s := newServer(t)
+	first := s.begin("tok-a", `{}`)
+	time.Sleep(2 * time.Millisecond)
+	second := s.begin("tok-a", `{}`)
+	r := s.do("tok-a", "GET", "/v1/transactions?limit=1", "")
+	if r.get("transactions.0.id") != second {
+		t.Fatal(r.Body)
+	}
+	if r = s.do("tok-a", "GET", "/v1/transactions?before="+second, ""); r.get("transactions.0.id") != first {
+		t.Fatal(r.Body)
+	}
+	r = s.do("tok-op", "GET", "/v1/events?limit=1", "")
+	if r.get("events.0.transaction_id") != first || r.get("next") != float64(1) {
+		t.Fatal(r.Body)
+	}
+	if r = s.do("tok-op", "GET", "/v1/events?after=1", ""); r.get("events.0.transaction_id") != second {
+		t.Fatal(r.Body)
+	}
+}
