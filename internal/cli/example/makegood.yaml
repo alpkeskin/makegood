@@ -1,0 +1,15 @@
+# makegood configuration. Paths are relative to this file.
+listen: 127.0.0.1:7979
+database: makegood.db
+catalog: catalog.yaml
+
+# Agents run operations and see only their own transactions. Operators see
+# everything and make the decisions meant for people. A token is read from a
+# file (file:NAME) or an environment variable (env:NAME).
+clients:
+  - name: agent
+    role: agent
+    token: file:agent.token
+  - name: operator
+    role: operator
+    token: file:operator.token

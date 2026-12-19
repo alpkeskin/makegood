@@ -276,6 +276,9 @@ func (s *Service) Events(who Identity, id string, after int64, limit int) ([]sto
 	return events, err
 }
 
+// Intact reports whether a transaction's history still matches its hashes.
+func (s *Service) Intact(id string) bool { return s.store.Verify(id) == nil }
+
 // change applies a rule to a transaction the client may see.
 func (s *Service) change(who Identity, id string, f func(*engine.Transaction) error) (*engine.Transaction, error) {
 	tx, err := s.runner.Do(id, func(tx *engine.Transaction) error {

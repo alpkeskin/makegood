@@ -133,7 +133,11 @@ func (a *api) events(w http.ResponseWriter, r *http.Request) {
 	if len(events) > 0 {
 		next = events[len(events)-1].Seq
 	}
-	a.reply(w, http.StatusOK, map[string]any{"events": events, "next": next}, err)
+	page := map[string]any{"events": events, "next": next}
+	if id := r.PathValue("id"); id != "" && err == nil {
+		page["intact"] = a.svc.Intact(id)
+	}
+	a.reply(w, http.StatusOK, page, err)
 }
 
 func number(r *http.Request, name string) (int64, error) {

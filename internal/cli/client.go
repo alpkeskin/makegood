@@ -1,0 +1,223 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"text/tabwriter"
+	"time"
+	"unicode"
+
+	"github.com/alpkeskin/makegood/internal/service"
+	"github.com/alpkeskin/makegood/internal/store"
+)
+
+// remote talks to a running server, which holds the database.
+type remote struct{ url, token string }
+
+func (r remote) do(method, path string, body, into any) error {
+	var b io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		b = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequest(method, r.url+path, b)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+r.token)
+	resp, err := (&http.Client{Timeout: time.Minute}).Do(req)
+	if err != nil {
+		return fmt.Errorf("no server answers at %s; start it with: makegood serve", r.url)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode >= 300 {
+		var e struct{ Error service.Error }
+		if json.Unmarshal(raw, &e) == nil && e.Error.Message != "" {
+			return &e.Error
+		}
+		return fmt.Errorf("%s answered %s", r.url, resp.Status)
+	}
+	return json.Unmarshal(raw, into)
+}
+
+func txPath(id string) string { return "/v1/transactions/" + url.PathEscape(id) }
+
+// clean keeps text that came from agents from controlling the terminal.
+func clean(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return '?'
+		}
+		return r
+	}, s)
+}
+
+func printJSON(out io.Writer, v any) error {
+	e := json.NewEncoder(out)
+	e.SetIndent("", "  ")
+	return e.Encode(v)
+}
+
+func stamp(t time.Time) string { return t.Local().Format("2006-01-02 15:04:05") }
+
+func (r remote) list(out io.Writer, state string, limit int, asJSON bool) error {
+	var page struct {
+		Transactions []service.Transaction `json:"transactions"`
+	}
+	q := url.Values{"limit": {fmt.Sprint(limit)}, "state": {state}}
+	if err := r.do("GET", "/v1/transactions?"+q.Encode(), nil, &page); err != nil {
+		return err
+	}
+	if asJSON {
+		return printJSON(out, page.Transactions)
+	}
+	if len(page.Transactions) == 0 {
+		fmt.Fprintln(out, "No transactions.")
+		return nil
+	}
+	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "TRANSACTION\tSTATE\tCLIENT\tCREATED\tKEY\tREASON")
+	for _, tx := range page.Transactions {
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", tx.ID, tx.State, clean(tx.Client), stamp(tx.CreatedAt), clean(tx.Key), clean(tx.Reason))
+	}
+	return w.Flush()
+}
+
+func (r remote) show(out io.Writer, id string, asJSON bool) error {
+	var tx service.Transaction
+	if err := r.do("GET", txPath(id), nil, &tx); err != nil {
+		return err
+	}
+	if asJSON {
+		return printJSON(out, tx)
+	}
+	printTx(out, &tx)
+	return nil
+}
+
+func printTx(out io.Writer, tx *service.Transaction) {
+	fmt.Fprintf(out, "%s  %s\n", tx.ID, tx.State)
+	line := func(name, value string) {
+		if value != "" {
+			fmt.Fprintf(out, "  %-9s %s\n", name, clean(value))
+		}
+	}
+	line("reason", tx.Reason)
+	line("client", tx.Client)
+	line("key", tx.Key)
+	line("parent", tx.ParentID)
+	keys := make([]string, 0, len(tx.Metadata))
+	for k := range tx.Metadata {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		line("metadata", k+"="+tx.Metadata[k])
+	}
+	line("created", stamp(tx.CreatedAt))
+	if !tx.CompletedAt.IsZero() {
+		line("finished", fmt.Sprintf("%s, after %v", stamp(tx.CompletedAt), time.Duration(tx.DurationMS)*time.Millisecond))
+	}
+	for _, op := range tx.Operations {
+		fmt.Fprintf(out, "\n  %s  %s  %s\n", op.ID, op.Operation, op.State)
+		detail := func(name, value string) {
+			if value != "" {
+				fmt.Fprintf(out, "    %-9s %s\n", name, clean(value))
+			}
+		}
+		detail("input", string(op.Input))
+		detail("output", string(op.Output))
+		detail("error", op.Error)
+		attempts := func(what string, list []service.Attempt) {
+			for _, a := range list {
+				kind, result := what, string(a.Outcome)
+				if a.Check {
+					kind = what + " check"
+					if a.Outcome == "applied" {
+						result = map[bool]string{true: "found", false: "not found"}[a.Found]
+					}
+				}
+				if result == "" {
+					result = "running"
+				}
+				if a.Error != "" {
+					result += ": " + a.Error
+				}
+				fmt.Fprintf(out, "    %s  %-18s %6dms  %s\n", stamp(a.StartedAt), kind, a.DurationMS, clean(result))
+			}
+		}
+		attempts("attempt", op.Attempts)
+		attempts("compensation", op.CompensationAttempts)
+	}
+}
+
+func (r remote) events(out io.Writer, id string, asJSON bool) error {
+	var all []store.Event
+	intact := true
+	for after := int64(0); ; {
+		var page struct {
+			Events []store.Event `json:"events"`
+			Next   int64         `json:"next"`
+			Intact bool          `json:"intact"`
+		}
+		if err := r.do("GET", fmt.Sprintf("%s/events?limit=500&after=%d", txPath(id), after), nil, &page); err != nil {
+			return err
+		}
+		if intact = intact && page.Intact; len(page.Events) == 0 {
+			break
+		}
+		all, after = append(all, page.Events...), page.Next
+	}
+	if asJSON {
+		if err := printJSON(out, all); err != nil {
+			return err
+		}
+	} else {
+		for _, e := range all {
+			fmt.Fprintf(out, "%6d  %s  %-30s %s", e.Seq, stamp(e.Time), e.Type, e.OperationID)
+			keys := make([]string, 0, len(e.Data))
+			for k := range e.Data {
+				keys = append(keys, k)
+			}
+			slices.Sort(keys)
+			for _, k := range keys {
+				fmt.Fprintf(out, "  %s=%s", k, clean(fmt.Sprint(e.Data[k])))
+			}
+			fmt.Fprintln(out)
+		}
+		if intact {
+			fmt.Fprintln(out, "The history is intact.")
+		}
+	}
+	if !intact {
+		return errors.New("the history does not match its hashes; someone or something changed it")
+	}
+	return nil
+}
+
+// act sends a decision and shows where the transaction stands.
+func (r remote) act(out io.Writer, path string, body any, asJSON bool) error {
+	var tx service.Transaction
+	if err := r.do("POST", path, body, &tx); err != nil {
+		return err
+	}
+	if asJSON {
+		return printJSON(out, tx)
+	}
+	printTx(out, &tx)
+	return nil
+}

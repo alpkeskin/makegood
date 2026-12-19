@@ -1,0 +1,66 @@
+# The operations agents may run. Nothing outside this file can be called.
+#
+# These use the practice API: start it with "makegood demo --api". Replace them
+# with your own. For a real service, add a credential to the request, such as
+#   bearer: env:PAYMENT_TOKEN
+operations:
+  payment.refund:
+    description: Refund a payment to the customer.
+    effect: irreversible
+    input:
+      type: object
+      required: [payment, amount]
+      properties:
+        payment: { type: string }
+        amount: { type: number, exclusiveMinimum: 0 }
+    request:
+      method: POST
+      url: http://127.0.0.1:7980/refunds
+      json: { payment: "${input.payment}", amount: "${input.amount}" }
+    output: { id: "${response.id}" }
+    # If the reply is lost, look whether the refund exists. "Not found" counts
+    # once settle has passed, because the request may still be on its way.
+    check:
+      operation: payment.find_refund
+      input: { payment: "${input.payment}" }
+      found: output.id
+      settle: 5s
+    # One refund per payment, across all transactions.
+    unique: "${input.payment}"
+    # A person approves larger amounts.
+    approval_above: { input.amount: 500 }
+
+  payment.find_refund:
+    effect: none
+    input: { type: object, required: [payment], properties: { payment: { type: string } } }
+    request:
+      method: GET
+      url: http://127.0.0.1:7980/refunds?payment=${input.payment}
+    output: { id: "${response.items.0.id}" }
+
+  ticket.create:
+    description: Open a support ticket.
+    effect: compensatable
+    input:
+      type: object
+      required: [title]
+      properties: { title: { type: string } }
+    request:
+      method: POST
+      url: http://127.0.0.1:7980/tickets
+      json: { title: "${input.title}" }
+    output: { id: "${response.id}" }
+    # This service remembers keys, so a lost request can simply be sent again.
+    idempotency: { header: Idempotency-Key, ttl: 24h }
+    compensate:
+      operation: ticket.close
+      input: { id: "${output.id}" }
+
+  ticket.close:
+    effect: irreversible
+    # Closing a closed ticket changes nothing.
+    safe_to_repeat: true
+    input: { type: object, required: [id], properties: { id: { type: string } } }
+    request:
+      method: POST
+      url: http://127.0.0.1:7980/tickets/${input.id}/close

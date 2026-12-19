@@ -17,6 +17,10 @@ import (
 	"github.com/alpkeskin/makegood/internal/store"
 )
 
+// crashPoint marks the moments a crash matters most. It does nothing, except in
+// builds for the crash tests.
+var crashPoint = func() {}
+
 type Store interface {
 	Create(tx *engine.Transaction, events []engine.Event, due time.Time) error
 	Save(tx *engine.Transaction, events []engine.Event, due time.Time) error
@@ -206,7 +210,9 @@ func (r *Runner) advance(tx *engine.Transaction, save saveFunc) error {
 			if err != nil {
 				res.Error = "request not sent: " + err.Error()
 			} else {
+				crashPoint()
 				res = r.exec.Do(context.Background(), call)
+				crashPoint()
 			}
 			r.record(id, start, res)
 		})
@@ -216,9 +222,11 @@ func (r *Runner) advance(tx *engine.Transaction, save saveFunc) error {
 
 func (r *Runner) save(tx *engine.Transaction, due time.Time, save saveFunc) error {
 	events := tx.TakeEvents()
+	crashPoint()
 	if err := save(tx, events, due); err != nil {
 		return err
 	}
+	crashPoint()
 	for _, e := range events {
 		attrs := []any{"transaction_id", tx.ID}
 		if e.OperationID != "" {

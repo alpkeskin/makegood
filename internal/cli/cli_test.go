@@ -1,0 +1,304 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+type buffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (b *buffer) Write(p []byte) (int, error) { b.mu.Lock(); defer b.mu.Unlock(); return b.b.Write(p) }
+func (b *buffer) String() string              { b.mu.Lock(); defer b.mu.Unlock(); return b.b.String() }
+
+func run(t *testing.T, args ...string) (code int, out, errs string) {
+	t.Helper()
+	var o, e buffer
+	code = Run(context.Background(), args, &o, &e)
+	return code, o.String(), e.String()
+}
+
+func write(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInit(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "new")
+	if code, _, errs := run(t, "init", dir); code != 0 {
+		t.Fatal(errs)
+	}
+	tokens := map[string]bool{}
+	for _, f := range []string{"agent.token", "operator.token"} {
+		info, err := os.Stat(filepath.Join(dir, f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+			t.Errorf("%s has mode %v", f, info.Mode())
+		}
+		b, _ := os.ReadFile(filepath.Join(dir, f))
+		tokens[strings.TrimSpace(string(b))] = true
+	}
+	if len(tokens) != 2 || tokens[""] {
+		t.Fatal("tokens are not distinct")
+	}
+	if code, out, errs := run(t, "validate", "--config", filepath.Join(dir, "makegood.yaml")); code != 0 || !strings.Contains(out, "payment.refund") {
+		t.Fatalf("the example does not validate: %s%s", out, errs)
+	}
+
+	before, _ := os.ReadFile(filepath.Join(dir, "agent.token"))
+	os.Remove(filepath.Join(dir, "makegood.yaml"))
+	if code, _, errs := run(t, "init", dir); code == 0 || !strings.Contains(errs, "already exists") {
+		t.Fatalf("init over existing files: %d %s", code, errs)
+	}
+	after, _ := os.ReadFile(filepath.Join(dir, "agent.token"))
+	if !bytes.Equal(before, after) {
+		t.Fatal("init overwrote a file")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "makegood.yaml")); err == nil {
+		t.Fatal("init wrote some files although others existed")
+	}
+}
+
+func TestUsage(t *testing.T) {
+	if code, _, errs := run(t); code != 2 || !strings.Contains(errs, "makegood demo") {
+		t.Fatalf("%d %s", code, errs)
+	}
+	if code, _, errs := run(t, "explode"); code != 2 || !strings.Contains(errs, "explode") {
+		t.Fatalf("%d %s", code, errs)
+	}
+	if code, out, _ := run(t, "help"); code != 0 || !strings.Contains(out, "makegood demo") {
+		t.Fatalf("%d %s", code, out)
+	}
+	if code, _, errs := run(t, "show"); code != 2 || !strings.Contains(errs, "TRANSACTION") {
+		t.Fatalf("%d %s", code, errs)
+	}
+	if code, _, errs := run(t, "serve", "--config", "/nope/makegood.yaml"); code != 1 || !strings.Contains(errs, "makegood init") {
+		t.Fatalf("%d %s", code, errs)
+	}
+}
+
+func TestBadConfig(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "makegood.yaml")
+	write(t, filepath.Join(dir, "catalog.yaml"), "operations:\n  a:\n    request: { method: POST, url: https://x.test, bearer: env:MG_TEST_MISSING }\n")
+	write(t, filepath.Join(dir, "a.token"), "aaaaaaaaaaaaaaaaaaaa\n")
+	write(t, filepath.Join(dir, "short.token"), "x\n")
+	const head = "listen: 127.0.0.1:0\ndatabase: x.db\ncatalog: catalog.yaml\nclients:\n"
+	for name, tc := range map[string]struct{ yaml, want string }{
+		"unknown field": {"listne: x\n", "listne"},
+		"no clients":    {"catalog: catalog.yaml\n", "clients"},
+		"bad role":      {head + "  - { name: a, role: boss, token: \"file:a.token\" }\n", "role"},
+		"raw token":     {head + "  - { name: a, role: agent, token: supersecretvalue1234 }\n", "file: or env:"},
+		"short token":   {head + "  - { name: a, role: agent, token: \"file:short.token\" }\n", "16"},
+		"same token":    {head + "  - { name: a, role: agent, token: \"file:a.token\" }\n  - { name: b, role: operator, token: \"file:a.token\" }\n", "same token"},
+		"same name":     {head + "  - { name: a, role: agent, token: \"file:a.token\" }\n  - { name: a, role: operator, token: \"file:a.token\" }\n", "twice"},
+		"credential":    {head + "  - { name: a, role: agent, token: \"file:a.token\" }\n", "MG_TEST_MISSING"},
+	} {
+		write(t, cfg, tc.yaml)
+		code, _, errs := run(t, "serve", "--config", cfg)
+		if code != 1 || !strings.Contains(errs, tc.want) || strings.Contains(errs, "supersecretvalue1234") {
+			t.Errorf("%s: %d %s", name, code, errs)
+		}
+	}
+}
+
+// live starts a server on a free port and returns the config path and a stop.
+func live(t *testing.T, catalog string) (cfg string, logs *buffer, stop func() int) {
+	t.Helper()
+	dir := t.TempDir()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := l.Addr().String()
+	l.Close()
+	cfg = filepath.Join(dir, "makegood.yaml")
+	write(t, cfg, "listen: "+addr+"\ndatabase: x.db\ncatalog: catalog.yaml\nclients:\n  - { name: bot, role: agent, token: \"file:a.token\" }\n  - { name: ops, role: operator, token: \"file:o.token\" }\n")
+	write(t, filepath.Join(dir, "catalog.yaml"), catalog)
+	write(t, filepath.Join(dir, "a.token"), "agent-agent-agent-agent\n")
+	write(t, filepath.Join(dir, "o.token"), "operator-operator-operator\n")
+	ctx, cancel := context.WithCancel(context.Background())
+	logs = &buffer{}
+	done := make(chan int, 1)
+	go func() { done <- Run(ctx, []string{"serve", "--config", cfg}, io.Discard, logs) }()
+	for range 200 {
+		if c, err := net.Dial("tcp", addr); err == nil {
+			c.Close()
+			var once sync.Once
+			code := 0
+			stop = func() int { once.Do(func() { cancel(); code = <-done }); return code }
+			t.Cleanup(func() { stop() })
+			return cfg, logs, stop
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	t.Fatalf("the server did not start: %s", logs)
+	return
+}
+
+func post(t *testing.T, cfg, path, body string) map[string]any {
+	t.Helper()
+	raw, _ := os.ReadFile(cfg)
+	_, rest, _ := strings.Cut(string(raw), "listen: ")
+	addr, _, _ := strings.Cut(rest, "\n")
+	req, _ := http.NewRequest("POST", "http://"+addr+path, strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer agent-agent-agent-agent")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var v map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&v); err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+func TestInspectAndDecideWhileServing(t *testing.T) {
+	status := http.StatusOK
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+		fmt.Fprint(w, `{"id":"R1"}`)
+	}))
+	defer api.Close()
+	t.Setenv("MG_TEST_SECRET", "top-secret-value")
+	cfg, logs, stop := live(t, `
+operations:
+  pay:
+    effect: irreversible
+    input: { required: [amount], properties: { amount: { type: number } } }
+    request: { method: POST, url: "`+api.URL+`/pay", bearer: env:MG_TEST_SECRET }
+    output: { id: "${response.id}" }
+    approval_above: { input.amount: 10 }
+`)
+	id := post(t, cfg, "/v1/transactions", `{"metadata":{"note":"evil\u001b[2J"},"operations":[{"id":"p","operation":"pay","input":{"amount":50}}]}`)["id"].(string)
+
+	code, out, errs := run(t, "list", "--config", cfg)
+	if code != 0 || !strings.Contains(out, id) || !strings.Contains(out, "WAITING") {
+		t.Fatalf("%s%s", out, errs)
+	}
+	if code, out, _ = run(t, "list", "--state", "completed", "--config", cfg); code != 0 || strings.Contains(out, id) {
+		t.Fatal(out)
+	}
+	if code, out, errs = run(t, "show", id, "--config", cfg); code != 0 || !strings.Contains(out, "AWAITING_APPROVAL") || !strings.Contains(out, "bot") {
+		t.Fatalf("%s%s", out, errs)
+	}
+	if strings.Contains(out, "\x1b") {
+		t.Fatal("control characters reach the terminal")
+	}
+	// A wrong decision is refused with the server's reason.
+	if code, _, errs = run(t, "resolve", id, "p", "applied", "--config", cfg); code != 1 || !strings.Contains(errs, "cannot be resolved") {
+		t.Fatalf("%d %s", code, errs)
+	}
+	if code, out, errs = run(t, "approve", id, "p", "--config", cfg); code != 0 {
+		t.Fatalf("%s%s", out, errs)
+	}
+	for range 200 {
+		if _, out, _ = run(t, "show", id, "--config", cfg); strings.Contains(out, "COMPLETED") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !strings.Contains(out, "R1") || !strings.Contains(out, "applied") {
+		t.Fatal(out)
+	}
+	if code, out, _ = run(t, "events", id, "--config", cfg); code != 0 || !strings.Contains(out, "operation.approved") || !strings.Contains(out, "by=ops") || !strings.Contains(out, "intact") {
+		t.Fatal(out)
+	}
+	if code, out, _ = run(t, "show", id, "--json", "--config", cfg); code != 0 || !json.Valid([]byte(out)) {
+		t.Fatal(out)
+	}
+	if code, _, errs = run(t, "serve", "--config", cfg); code != 1 || !strings.Contains(errs, "in use") {
+		t.Fatalf("second server: %d %s", code, errs)
+	}
+	if code := stop(); code != 0 {
+		t.Fatalf("serve ended with %d", code)
+	}
+	if code, _, errs = run(t, "list", "--config", cfg); code != 1 || !strings.Contains(errs, "makegood serve") {
+		t.Fatalf("%d %s", code, errs)
+	}
+	for line := range strings.Lines(logs.String()) {
+		if !json.Valid([]byte(line)) {
+			t.Errorf("log line is not JSON: %s", line)
+		}
+	}
+	if strings.Contains(logs.String(), "top-secret-value") || !strings.Contains(logs.String(), `"transaction_id":"`+id) {
+		t.Fatal(logs)
+	}
+}
+
+// The demo starts makegood as a child process. Under test that is this binary.
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "serve" {
+		os.Exit(Run(context.Background(), os.Args[1:], os.Stdout, os.Stderr))
+	}
+	os.Exit(m.Run())
+}
+
+func TestDemo(t *testing.T) {
+	began := time.Now()
+	code, out, errs := run(t, "demo")
+	if code != 0 {
+		t.Fatalf("%s%s", out, errs)
+	}
+	for _, want := range []string{"killed", "COMPLETED", "Refunds made with makegood: 1", "Refunds made with a plain retry: 2"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in\n%s", want, out)
+		}
+	}
+	if d := time.Since(began); d > 30*time.Second {
+		t.Errorf("took %v", d)
+	}
+}
+
+// The example made by init works against the practice API as it is.
+func TestExampleCatalogWorksWithThePracticeAPI(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	var out buffer
+	done := make(chan int, 1)
+	go func() { done <- Run(ctx, []string{"demo", "--api"}, &out, &out) }()
+	defer func() { cancel(); <-done }()
+	for range 200 {
+		if strings.Contains(out.String(), "7980") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if strings.Contains(out.String(), "in use") {
+		t.Skip("port 7980 is taken on this machine")
+	}
+	body, _ := example.ReadFile("example/catalog.yaml")
+	cfg, _, _ := live(t, string(body))
+	id := post(t, cfg, "/v1/transactions", `{"operations":[
+		{"id":"t","operation":"ticket.create","input":{"title":"late parcel"}},
+		{"id":"r","operation":"payment.refund","input":{"payment":"pay_1","amount":20},"depends_on":["t"]}]}`)["id"].(string)
+	var show string
+	for range 300 {
+		if _, show, _ = run(t, "show", id, "--config", cfg); strings.Contains(show, "COMPLETED") {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal(show)
+}

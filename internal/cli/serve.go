@@ -1,0 +1,168 @@
+package cli
+
+import (
+	"context"
+	"embed"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"crypto/rand"
+
+	"github.com/alpkeskin/makegood/internal/api"
+	"github.com/alpkeskin/makegood/internal/catalog"
+	"github.com/alpkeskin/makegood/internal/executor"
+	"github.com/alpkeskin/makegood/internal/mcp"
+	"github.com/alpkeskin/makegood/internal/runner"
+	"github.com/alpkeskin/makegood/internal/service"
+	"github.com/alpkeskin/makegood/internal/store"
+)
+
+//go:embed example
+var example embed.FS
+
+func initDir(dir string, out io.Writer) error {
+	files := map[string][]byte{}
+	order := []string{"makegood.yaml", "catalog.yaml", "agent.token", "operator.token"}
+	for _, name := range order[:2] {
+		files[name], _ = example.ReadFile("example/" + name)
+	}
+	for _, name := range order[2:] {
+		files[name] = []byte(rand.Text() + rand.Text() + "\n")
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	for _, name := range order {
+		if _, err := os.Lstat(filepath.Join(dir, name)); err == nil {
+			return fmt.Errorf("%s already exists; nothing was written", filepath.Join(dir, name))
+		}
+	}
+	for _, name := range order {
+		f, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err != nil {
+			return err
+		}
+		_, err = f.Write(files[name])
+		if err = errors.Join(err, f.Close()); err != nil {
+			return err
+		}
+		fmt.Fprintln(out, "created", filepath.Join(dir, name))
+	}
+	fmt.Fprintln(out, "\nKeep the .token files and the database out of version control.")
+	return nil
+}
+
+func validate(path string, out io.Writer) error {
+	cfg, err := loadConfig(path)
+	if err != nil {
+		return err
+	}
+	c, err := catalog.Load(cfg.Catalog)
+	if err != nil {
+		return err
+	}
+	for _, name := range c.Names() {
+		d, _ := c.Get(name)
+		note := ""
+		if c.Hidden(name) {
+			note = "  (hidden from agents over MCP)"
+		}
+		fmt.Fprintf(out, "%-32s %s%s\n", name, d.Effect, note)
+	}
+	if _, err := cfg.identities(); err != nil {
+		return err
+	}
+	if err := checkEnv(c); err != nil {
+		return err
+	}
+	fmt.Fprintln(out, "The configuration is valid.")
+	return nil
+}
+
+func checkEnv(c *catalog.Catalog) error {
+	var missing []string
+	for _, name := range c.EnvVars() {
+		if os.Getenv(name) == "" {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) > 0 {
+		return errors.New("the catalog needs environment variables that are not set: " + strings.Join(missing, ", "))
+	}
+	return nil
+}
+
+func serve(ctx context.Context, path string, errOut io.Writer) error {
+	cfg, err := loadConfig(path)
+	if err != nil {
+		return err
+	}
+	c, err := catalog.Load(cfg.Catalog)
+	if err != nil {
+		return err
+	}
+	clients, err := cfg.identities()
+	if err != nil {
+		return err
+	}
+	if err := checkEnv(c); err != nil {
+		return err
+	}
+	st, err := store.Open(cfg.Database)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	// Take the port before recovery, so a wrong address changes nothing.
+	l, err := net.Listen("tcp", cfg.Listen)
+	if err != nil {
+		return err
+	}
+	defer l.Close()
+
+	log := slog.New(slog.NewJSONHandler(errOut, nil))
+	run, err := runner.New(st, executor.NewHTTP(), time.Now, log)
+	if err != nil {
+		return err
+	}
+	svc := service.New(st, run, c, time.Now)
+	mux := http.NewServeMux()
+	mux.Handle("/mcp", mcp.New(svc, version(), log))
+	mux.Handle("/", api.New(svc, log))
+	srv := &http.Server{
+		Handler:           service.NewAuth(clients).Require(mux),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
+		BaseContext:       func(net.Listener) context.Context { return ctx }, // ends waiting requests at shutdown
+	}
+	if tcp, ok := l.Addr().(*net.TCPAddr); ok && !tcp.IP.IsLoopback() {
+		log.Warn("listening beyond this machine without TLS; put a TLS proxy in front", "address", l.Addr().String())
+	}
+
+	runCtx, stopRunner := context.WithCancel(context.Background())
+	defer stopRunner()
+	runDone, served := make(chan error, 1), make(chan error, 1)
+	go func() { runDone <- run.Run(runCtx) }()
+	go func() { served <- srv.Serve(l) }()
+	log.Info("makegood is ready", "address", l.Addr().String(), "version", version())
+
+	select {
+	case err = <-served:
+	case <-ctx.Done():
+		log.Info("stopping; waiting for calls in progress")
+		limit, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(limit)
+	}
+	stopRunner()
+	return errors.Join(err, <-runDone)
+}

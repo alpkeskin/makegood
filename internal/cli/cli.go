@@ -1,0 +1,180 @@
+// Package cli is the makegood command.
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/url"
+	"runtime/debug"
+	"strings"
+)
+
+const usage = `makegood finishes what AI agents start, or undoes it.
+
+See it work
+  makegood demo                    crash in the middle of a refund, and recover
+
+Run it
+  makegood init [DIRECTORY]        create a configuration with an example catalog
+  makegood validate                check the configuration and the catalog
+  makegood serve                   start the server
+
+Look inside
+  makegood list [--state STATE] [--limit N]
+  makegood show TRANSACTION
+  makegood events TRANSACTION
+
+Decide
+  makegood approve TRANSACTION OPERATION
+  makegood reject TRANSACTION OPERATION [--reason TEXT]
+  makegood retry TRANSACTION OPERATION
+  makegood resolve TRANSACTION OPERATION OUTCOME [--output JSON]
+                                   OUTCOME is what you found out: applied,
+                                   not_applied, compensated or kept
+  makegood compensate TRANSACTION
+  makegood pause TRANSACTION
+  makegood resume TRANSACTION
+
+Every command takes --config FILE (default makegood.yaml). Commands that show
+something take --json. Looking and deciding need a running server.
+`
+
+// Version is set when a release is built.
+var Version string
+
+func version() string {
+	if Version != "" {
+		return Version
+	}
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
+		return info.Main.Version
+	}
+	return "(devel)"
+}
+
+// wrongUse is an error in how the command was typed.
+type wrongUse struct{ error }
+
+// Run executes one command and returns the exit code: 0 when it worked, 1 when
+// it failed, 2 when it was typed wrong.
+func Run(ctx context.Context, args []string, out, errOut io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprint(errOut, usage)
+		return 2
+	}
+	err := command(ctx, args[0], args[1:], out, errOut)
+	var wrong wrongUse
+	switch {
+	case err == nil:
+		return 0
+	case errors.As(err, &wrong):
+		fmt.Fprintf(errOut, "makegood: %v\nSee: makegood help\n", err)
+		return 2
+	}
+	fmt.Fprintf(errOut, "makegood: %v\n", err)
+	return 1
+}
+
+func command(ctx context.Context, name string, args []string, out, errOut io.Writer) error {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	cfgPath := fs.String("config", "makegood.yaml", "")
+	asJSON := fs.Bool("json", false, "")
+	state, limit, reason, output, apiOnly := new(string), new(int), new(string), new(string), new(bool)
+
+	var want []string // names of the arguments
+	switch name {
+	case "help", "-h", "--help":
+		fmt.Fprint(out, usage)
+		return nil
+	case "version", "--version":
+		fmt.Fprintln(out, version())
+		return nil
+	case "init":
+		want = []string{"[DIRECTORY]"}
+	case "validate", "serve":
+	case "demo":
+		apiOnly = fs.Bool("api", false, "")
+	case "list":
+		state, limit = fs.String("state", "", ""), fs.Int("limit", 20, "")
+	case "show", "events", "compensate", "pause", "resume":
+		want = []string{"TRANSACTION"}
+	case "approve", "retry":
+		want = []string{"TRANSACTION", "OPERATION"}
+	case "reject":
+		want = []string{"TRANSACTION", "OPERATION"}
+		reason = fs.String("reason", "", "")
+	case "resolve":
+		want = []string{"TRANSACTION", "OPERATION", "OUTCOME"}
+		output = fs.String("output", "", "")
+	default:
+		return wrongUse{fmt.Errorf("there is no command %q", name)}
+	}
+
+	// The flag package stops at the first argument; allow flags after it too.
+	var given []string
+	for rest := args; ; {
+		if err := fs.Parse(rest); errors.Is(err, flag.ErrHelp) {
+			fmt.Fprint(out, usage)
+			return nil
+		} else if err != nil {
+			return wrongUse{err}
+		}
+		if rest = fs.Args(); len(rest) == 0 {
+			break
+		}
+		given, rest = append(given, rest[0]), rest[1:]
+	}
+	optional := len(want) == 1 && strings.HasPrefix(want[0], "[")
+	if len(given) > len(want) || len(given) < len(want) && !optional {
+		return wrongUse{fmt.Errorf("usage: makegood %s", strings.Join(append([]string{name}, want...), " "))}
+	}
+
+	switch name {
+	case "init":
+		return initDir(append(given, ".")[0], out)
+	case "validate":
+		return validate(*cfgPath, out)
+	case "serve":
+		return serve(ctx, *cfgPath, errOut)
+	case "demo":
+		return demo(ctx, *apiOnly, out)
+	}
+
+	cfg, err := loadConfig(*cfgPath)
+	if err != nil {
+		return err
+	}
+	var r remote
+	if r.url, r.token, err = cfg.operator(); err != nil {
+		return err
+	}
+	switch name {
+	case "list":
+		return r.list(out, *state, *limit, *asJSON)
+	case "show":
+		return r.show(out, given[0], *asJSON)
+	case "events":
+		return r.events(out, given[0], *asJSON)
+	case "compensate", "pause", "resume":
+		return r.act(out, txPath(given[0])+"/"+name, nil, *asJSON)
+	}
+	body := map[string]any{}
+	switch name {
+	case "reject":
+		body["reason"] = *reason
+	case "resolve":
+		body["outcome"] = given[2]
+		if *output != "" {
+			if !json.Valid([]byte(*output)) {
+				return wrongUse{errors.New("--output must be JSON, such as '{\"id\":\"re_1\"}'")}
+			}
+			body["output"] = json.RawMessage(*output)
+		}
+	}
+	return r.act(out, txPath(given[0])+"/operations/"+url.PathEscape(given[1])+"/"+name, body, *asJSON)
+}
