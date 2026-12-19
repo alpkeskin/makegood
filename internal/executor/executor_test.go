@@ -1,0 +1,223 @@
+package executor
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/alpkeskin/makegood/internal/catalog"
+	"github.com/alpkeskin/makegood/internal/engine"
+)
+
+func def(url string) *catalog.Definition {
+	return &catalog.Definition{Name: "x", Effect: engine.Unspecified, Timeout: catalog.Duration(2 * time.Second),
+		Request: catalog.Request{Method: "POST", URL: url}, Output: map[string]string{"id": "${response.id}"}}
+}
+
+func do(d *catalog.Definition, input string) engine.Result {
+	return NewHTTP().Do(context.Background(), catalog.Call{Def: d, Input: json.RawMessage(input), Key: "tx.op"})
+}
+
+func serve(t *testing.T, h http.HandlerFunc) string {
+	t.Helper()
+	s := httptest.NewServer(h)
+	t.Cleanup(s.Close)
+	return s.URL
+}
+
+func TestStatusCodes(t *testing.T) {
+	for code, want := range map[int]engine.Outcome{
+		200: engine.Applied, 201: engine.Applied, 204: engine.Applied,
+		302: engine.Unknown,
+		400: engine.Rejected, 401: engine.Rejected, 404: engine.Rejected, 422: engine.Rejected,
+		408: engine.Unknown, 409: engine.Unknown, 429: engine.NotApplied,
+		500: engine.Unknown, 502: engine.Unknown, 503: engine.Unknown,
+	} {
+		url := serve(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) })
+		r := do(def(url), `{}`)
+		if r.Outcome != want || r.Status != code {
+			t.Errorf("%d: got %+v, want %s", code, r, want)
+		}
+		if want != engine.Applied && !strings.Contains(r.Error, "HTTP") {
+			t.Errorf("%d: error %q", code, r.Error)
+		}
+	}
+}
+
+func TestStatusOverride(t *testing.T) {
+	url := serve(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(409) })
+	d := def(url)
+	d.Status = map[int]engine.Outcome{409: engine.Applied}
+	if r := do(d, `{}`); r.Outcome != engine.Applied || !r.OutputMissing {
+		t.Fatalf("%+v", r)
+	}
+}
+
+func TestNeverConnected(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := l.Addr().String()
+	l.Close()
+	d := def("http://" + addr + "/${input.card}")
+	r := do(d, `{"card":"4242"}`)
+	if r.Outcome != engine.NotApplied {
+		t.Fatalf("%+v", r)
+	}
+	if strings.Contains(r.Error, "4242") {
+		t.Fatalf("input leaked into the error: %s", r.Error)
+	}
+}
+
+func TestDroppedAfterTheRequestArrived(t *testing.T) {
+	var hits atomic.Int32
+	url := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		io.ReadAll(r.Body)
+		hits.Add(1)
+		panic(http.ErrAbortHandler)
+	})
+	d := def(url)
+	d.Request.JSON = map[string]any{"a": 1}
+	if r := do(d, `{}`); r.Outcome != engine.Unknown || hits.Load() != 1 {
+		t.Fatalf("%+v after %d hits", r, hits.Load())
+	}
+}
+
+func TestTimeout(t *testing.T) {
+	url := serve(t, func(_ http.ResponseWriter, r *http.Request) { io.ReadAll(r.Body); <-r.Context().Done() })
+	d := def(url)
+	d.Timeout = catalog.Duration(50 * time.Millisecond)
+	if r := do(d, `{}`); r.Outcome != engine.Unknown || !strings.Contains(r.Error, "no reply within 50ms") {
+		t.Fatalf("%+v", r)
+	}
+}
+
+// Go resends some requests by itself when a reused connection dies. That would
+// be a repeat makegood does not know about.
+func TestNoHiddenResend(t *testing.T) {
+	var hits atomic.Int32
+	url := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		io.ReadAll(r.Body)
+		if hits.Add(1) > 1 {
+			panic(http.ErrAbortHandler)
+		}
+		io.WriteString(w, `{"id":"1"}`)
+	})
+	d := def(url)
+	d.Idempotency = &catalog.Idempotency{Header: "Idempotency-Key", TTL: catalog.Duration(time.Hour)}
+	h := NewHTTP()
+	call := catalog.Call{Def: d, Input: json.RawMessage(`{}`), Key: "k"}
+	if r := h.Do(context.Background(), call); r.Outcome != engine.Applied {
+		t.Fatalf("%+v", r)
+	}
+	if r := h.Do(context.Background(), call); r.Outcome != engine.Unknown || hits.Load() != 2 {
+		t.Fatalf("%+v after %d hits, want 2", r, hits.Load())
+	}
+}
+
+func TestRedirectIsNotFollowed(t *testing.T) {
+	var followed atomic.Bool
+	url := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/other" {
+			followed.Store(true)
+		}
+		http.Redirect(w, r, "/other", http.StatusTemporaryRedirect)
+	})
+	if r := do(def(url), `{}`); r.Outcome != engine.Unknown || followed.Load() {
+		t.Fatalf("%+v followed=%v", r, followed.Load())
+	}
+}
+
+func TestReplies(t *testing.T) {
+	big := `{"id":"1","pad":"` + strings.Repeat("x", maxResponse) + `"}`
+	for name, tc := range map[string]struct {
+		body    string
+		missing bool
+	}{
+		"ok": {`{"id":"1"}`, false}, "not json": {`<html>`, true}, "empty": {``, true},
+		"null": {`{"id":null}`, true}, "absent": {`{}`, true}, "too big": {big, true},
+	} {
+		url := serve(t, func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, tc.body) })
+		if r := do(def(url), `{}`); r.Outcome != engine.Applied || r.OutputMissing != tc.missing {
+			t.Errorf("%s: %+v", name, r)
+		}
+	}
+	url := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, `{"id":9007199254740993,"secret":"s"}`)
+	})
+	if r := do(def(url), `{}`); string(r.Output) != `{"id":9007199254740993}` {
+		t.Errorf("output %s", r.Output)
+	}
+}
+
+func TestRequestIsBuiltFromTheCatalog(t *testing.T) {
+	t.Setenv("MG_TOKEN", "tok")
+	var got *http.Request
+	var body string
+	url := serve(t, func(_ http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got, body = r, string(b)
+	})
+	d := def(url + "/t/${input.id}")
+	d.Output = nil
+	d.Request.Bearer = "env:MG_TOKEN"
+	d.Request.Headers = map[string]string{"X-Api-Key": "env:MG_TOKEN", "X-Ref": "r-${input.id}"}
+	d.Request.JSON = map[string]any{"n": "${input.n}"}
+	d.Idempotency = &catalog.Idempotency{Header: "Idempotency-Key"}
+	if r := do(d, `{"id":"a/b","n":5}`); r.Outcome != engine.Applied || r.OutputMissing {
+		t.Fatalf("%+v", r)
+	}
+	if got.RequestURI != "/t/a%2Fb" || body != `{"n":5}` || got.Header.Get("Authorization") != "Bearer tok" ||
+		got.Header.Get("X-Api-Key") != "tok" || got.Header.Get("X-Ref") != "r-a/b" ||
+		got.Header.Get("Idempotency-Key") != "tx.op" || got.Header.Get("Content-Type") != "application/json" {
+		t.Fatalf("%s %s %v", got.RequestURI, body, got.Header)
+	}
+
+	d.Request.JSON, d.Request.Form = nil, map[string]any{"amount": "${input.n}", "metadata[id]": "${input.id}", "expand[]": []any{"a", "b"}}
+	do(d, `{"id":"a&b","n":5}`)
+	if body != "amount=5&expand%5B%5D=a&expand%5B%5D=b&metadata%5Bid%5D=a%26b" || got.Header.Get("Content-Type") != "application/x-www-form-urlencoded" {
+		t.Fatalf("form %s", body)
+	}
+}
+
+func TestNothingIsSentWhenTheRequestCannotBeBuilt(t *testing.T) {
+	var hits atomic.Int32
+	url := serve(t, func(http.ResponseWriter, *http.Request) { hits.Add(1) })
+	for name, change := range map[string]func(*catalog.Definition){
+		"no credential":  func(d *catalog.Definition) { d.Request.Bearer = "env:MG_NOT_SET" },
+		"missing value":  func(d *catalog.Definition) { d.Request.JSON = "${input.zz}" },
+		"path traversal": func(d *catalog.Definition) { d.Request.URL += "/${input.up}" },
+		"header break":   func(d *catalog.Definition) { d.Request.Headers = map[string]string{"X-A": "${input.nl}"} },
+	} {
+		d := def(url)
+		change(d)
+		if r := do(d, `{"up":"..","nl":"a\r\nX-B: c"}`); r.Outcome != engine.Rejected || hits.Load() != 0 {
+			t.Errorf("%s: %+v, %d hits", name, r, hits.Load())
+		}
+	}
+}
+
+func TestCheckFound(t *testing.T) {
+	for body, want := range map[string]bool{`{"items":[{"id":"1"}]}`: true, `{"items":[]}`: false, `{"items":[{"id":null}]}`: false} {
+		url := serve(t, func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, body) })
+		d := def(url)
+		d.Effect, d.Output = engine.None, map[string]string{"id": "${response.items.0.id}"}
+		r := NewHTTP().Do(context.Background(), catalog.Call{Def: d, Input: json.RawMessage(`{}`), Found: "output.id"})
+		if r.Outcome != engine.Applied || r.Found != want {
+			t.Errorf("%s: %+v", body, r)
+		}
+	}
+	// A page that is not the expected API proves nothing.
+	url := serve(t, func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, `<html>login`) })
+	if r := NewHTTP().Do(context.Background(), catalog.Call{Def: def(url), Input: json.RawMessage(`{}`), Found: "output.id"}); r.Outcome != engine.Unknown {
+		t.Errorf("unreadable check: %+v", r)
+	}
+}
