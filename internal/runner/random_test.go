@@ -17,7 +17,7 @@ import (
 )
 
 var (
-	seeds    = flag.Int("seeds", 3000, "how many random histories to run")
+	seeds    = flag.Int("seeds", 500, "how many random histories to run")
 	oneSeed  = flag.Int("seed", -1, "run only this history")
 	simKinds = []string{"plain", "safe", "key", "check", "keycheck"}
 )

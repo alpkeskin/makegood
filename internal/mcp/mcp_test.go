@@ -1,0 +1,175 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/alpkeskin/makegood/internal/catalog"
+	"github.com/alpkeskin/makegood/internal/engine"
+	"github.com/alpkeskin/makegood/internal/executor"
+	"github.com/alpkeskin/makegood/internal/runner"
+	"github.com/alpkeskin/makegood/internal/service"
+	"github.com/alpkeskin/makegood/internal/store"
+)
+
+type bearer string
+
+func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set("Authorization", "Bearer "+string(b))
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+func setup(t *testing.T, reply engine.Result) func(token string) (*sdk.ClientSession, error) {
+	t.Helper()
+	c, err := catalog.Load("../api/testdata/catalog.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(t.TempDir(), "x.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	run, err := runner.New(st, executor.Func(func(context.Context, catalog.Call) engine.Result { return reply }), time.Now, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { run.Run(ctx); close(done) }()
+	auth := service.NewAuth(map[string]service.Identity{"a": {Name: "agent-a"}, "b": {Name: "agent-b"}, "op": {Name: "ops", Operator: true}})
+	h := httptest.NewServer(auth.Require(New(service.New(st, run, c, time.Now), "test", log)))
+	t.Cleanup(func() { h.Close(); cancel(); <-done; st.Close() })
+	return func(token string) (*sdk.ClientSession, error) {
+		client := sdk.NewClient(&sdk.Implementation{Name: "test", Version: "1"}, nil)
+		s, err := client.Connect(ctx, &sdk.StreamableClientTransport{Endpoint: h.URL, HTTPClient: &http.Client{Transport: bearer(token)}, MaxRetries: -1}, nil)
+		if err == nil {
+			t.Cleanup(func() { s.Close() })
+		}
+		return s, err
+	}
+}
+
+func call(t *testing.T, s *sdk.ClientSession, tool string, args map[string]any) (map[string]any, string, bool) {
+	t.Helper()
+	r, err := s.CallTool(context.Background(), &sdk.CallToolParams{Name: tool, Arguments: args})
+	if err != nil {
+		t.Fatalf("%s: %v", tool, err)
+	}
+	var text strings.Builder
+	for _, c := range r.Content {
+		text.WriteString(c.(*sdk.TextContent).Text + "\n")
+	}
+	b, _ := json.Marshal(r.StructuredContent)
+	var v map[string]any
+	_ = json.Unmarshal(b, &v)
+	return v, text.String(), r.IsError
+}
+
+var worked = engine.Result{Outcome: engine.Applied, Output: json.RawMessage(`{"id":"T1","secret":"hunter2"}`)}
+
+func TestBeginRunCommit(t *testing.T) {
+	connect := setup(t, worked)
+	s, err := connect("a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, _, _ := call(t, s, "makegood_begin", map[string]any{"key": "case-7"})
+	id, _ := tx["id"].(string)
+	input := map[string]any{"title": "t", "email": "a@b.test"}
+	r, text, isErr := call(t, s, "ticket_create", map[string]any{"transaction_id": id, "input": input})
+	if isErr || r["operation"].(map[string]any)["state"] != "SUCCEEDED" || !strings.Contains(text, "T1") {
+		t.Fatalf("%v %s", r, text)
+	}
+	if strings.Contains(text, "hunter2") || strings.Contains(text, "a@b.test") {
+		t.Fatalf("sensitive value shown: %s", text)
+	}
+	if _, text, isErr = call(t, s, "ticket_create", map[string]any{"transaction_id": id, "operation_id": "again", "input": input}); !isErr || !strings.Contains(text, "duplicate_operation") {
+		t.Fatal(text)
+	}
+
+	// An agent that lost its context finds its way back with the key.
+	s2, _ := connect("a")
+	if back, _, _ := call(t, s2, "makegood_begin", map[string]any{"key": "case-7"}); back["id"] != id || len(back["operations"].([]any)) != 1 {
+		t.Fatalf("%v", back)
+	}
+	// Another client does not.
+	s3, _ := connect("b")
+	if _, text, isErr := call(t, s3, "makegood_status", map[string]any{"transaction_id": id}); !isErr || !strings.Contains(text, "transaction_not_found") {
+		t.Fatal(text)
+	}
+	if tx, text, isErr := call(t, s, "makegood_commit", map[string]any{"transaction_id": id}); isErr || tx["state"] != "COMPLETED" {
+		t.Fatal(text)
+	}
+}
+
+func TestUnknownOutcomeAndRollback(t *testing.T) {
+	s, err := setup(t, engine.Result{Outcome: engine.Unknown, Error: "timeout"})("a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, _, _ := call(t, s, "makegood_begin", nil)
+	_, text, _ := call(t, s, "ticket_create", map[string]any{"transaction_id": tx["id"], "input": map[string]any{"title": "t"}})
+	if !strings.HasPrefix(text, "It is not known whether this took effect. Do not retry") {
+		t.Fatal(text)
+	}
+	if _, text, isErr := call(t, s, "makegood_rollback", map[string]any{"transaction_id": tx["id"]}); isErr {
+		t.Fatal(text)
+	}
+}
+
+func TestFailureIsAnError(t *testing.T) {
+	s, _ := setup(t, engine.Result{Outcome: engine.Rejected, Error: "HTTP 400"})("a")
+	tx, _, _ := call(t, s, "makegood_begin", nil)
+	if _, text, isErr := call(t, s, "ticket_create", map[string]any{"transaction_id": tx["id"], "input": map[string]any{"title": "t"}}); !isErr || !strings.Contains(text, "HTTP 400") {
+		t.Fatal(text)
+	}
+	if _, text, isErr := call(t, s, "ticket_create", map[string]any{"transaction_id": tx["id"], "inptu": 1}); !isErr || !strings.Contains(text, "inptu") {
+		t.Fatal(text)
+	}
+}
+
+func TestToolList(t *testing.T) {
+	s, err := setup(t, worked)("op")
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := s.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, tool := range list.Tools {
+		names = append(names, tool.Name)
+		if tool.Name == "ticket_create" {
+			b, _ := json.Marshal(tool.InputSchema)
+			if !strings.HasPrefix(tool.Description, "Open a support ticket.") || !strings.Contains(string(b), `"title":{"type":"string"}`) {
+				t.Errorf("%s %s", tool.Description, b)
+			}
+		}
+	}
+	slices.Sort(names)
+	// Even an operator token gets no tool for decisions that belong to people.
+	want := []string{"makegood_begin", "makegood_commit", "makegood_rollback", "makegood_status", "payment_refund", "ticket_create"}
+	if !slices.Equal(names, want) {
+		t.Fatalf("%v", names)
+	}
+}
+
+func TestTokenIsRequired(t *testing.T) {
+	if _, err := setup(t, worked)("wrong"); err == nil {
+		t.Fatal("connected without a valid token")
+	}
+}
