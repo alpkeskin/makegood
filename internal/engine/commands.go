@@ -341,10 +341,6 @@ func Resolve(tx *Transaction, opID, found string, output json.RawMessage, by str
 		return tx.open()
 	}
 	nothing := &Error{"nothing_to_resolve", fmt.Sprintf("operation %s is %s and cannot be resolved as %q", opID, op.State, found), opID}
-	// Undone by hand or kept: only when undoing has reached what it can do.
-	leftover := tx.undoing() && !tx.forwardActive() && op.hasEffect() &&
-		(op.State == OpCompensationFailed || op.Undo.Stuck || op.State == OpSucceeded && !op.Policy.HasCompensate)
-
 	switch found {
 	case ResolvedApplied, ResolvedNotApplied:
 		yes := found == ResolvedApplied
@@ -372,7 +368,7 @@ func Resolve(tx *Transaction, opID, found string, output json.RawMessage, by str
 			return nothing
 		}
 	case ResolvedCompensated:
-		if !leftover {
+		if !tx.leftover(op) {
 			return nothing
 		}
 		op.Undo.Stuck, op.Undo.Uncertain = false, false
@@ -381,7 +377,7 @@ func Resolve(tx *Transaction, opID, found string, output json.RawMessage, by str
 		}
 		tx.undone(op, now)
 	case ResolvedKept:
-		if !leftover {
+		if !tx.leftover(op) {
 			return nothing
 		}
 		op.Kept = true
@@ -393,6 +389,54 @@ func Resolve(tx *Transaction, opID, found string, output json.RawMessage, by str
 		return &Error{"invalid_resolution", "resolution must be applied, not_applied, compensated or kept", opID}
 	}
 	tx.emit(now, opID, "operation.resolved", map[string]any{"by": by, "found": found})
+	return nil
+}
+
+// leftover reports whether an effect can be resolved as undone by hand or kept:
+// only when undoing has reached what it can do.
+func (tx *Transaction) leftover(op *Operation) bool {
+	return tx.undoing() && !tx.forwardActive() && op.hasEffect() &&
+		(op.State == OpCompensationFailed || op.Undo.Stuck || op.State == OpSucceeded && !op.Policy.HasCompensate)
+}
+
+// Decisions lists what a person can sensibly do with the transaction now.
+// Commit is offered only when the agent left approved work behind; until then
+// it is up to the agent.
+func (tx *Transaction) Decisions() (out []string) {
+	if tx.State.Final() || tx.Stop != "" {
+		return nil
+	}
+	switch {
+	case tx.Paused && !tx.PausedOnFailed:
+		out = append(out, "resume")
+	case tx.State == RequiresAttention && !tx.needsPerson():
+		out = append(out, "commit")
+	case !tx.Paused:
+		out = append(out, "pause")
+	}
+	return append(out, "compensate")
+}
+
+// OpDecisions lists what a person can do about one operation now.
+func (tx *Transaction) OpDecisions(op *Operation) []string {
+	switch {
+	case tx.State.Final() || op.Kept:
+		return nil
+	case op.State == OpAwaitingApproval:
+		return []string{"approve", "reject"}
+	case op.Forward.Stuck:
+		return []string{ResolvedApplied, ResolvedNotApplied}
+	case op.Undo.Stuck:
+		return []string{ResolvedApplied, ResolvedNotApplied, ResolvedKept}
+	case op.OutputMissing && tx.Stop == "":
+		return []string{ResolvedApplied}
+	case op.State == OpCompensationFailed:
+		return []string{"retry", ResolvedCompensated, ResolvedKept}
+	case tx.leftover(op):
+		return []string{ResolvedCompensated, ResolvedKept}
+	case op.State == OpFailed && tx.PausedOnFailed:
+		return []string{"retry"}
+	}
 	return nil
 }
 

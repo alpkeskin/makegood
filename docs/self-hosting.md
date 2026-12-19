@@ -19,9 +19,21 @@ Give each agent and each person their own client. Names appear in the history, s
 
 Credentials for your APIs come from environment variables named in the catalog. makegood refuses to start when one is missing. Unfinished transactions keep the definitions they were accepted with, so after renaming a variable, keep the old name set as well until they are finished. It never stores, logs or returns their values.
 
+## Web UI
+
+Releases include a page for people at the address in `listen`. Operators sign in with their own token and see what waits for them, what agents did, and where it broke. The session is kept in memory for 12 hours, so a restart signs everyone out. The token itself is not kept in the browser.
+
+Programs built with `go install` do not have the page. From a copy of the repository, build it in with Node 22 or newer:
+
+```sh
+npm --prefix ui ci
+npm --prefix ui run build
+go build -tags ui ./cmd/makegood
+```
+
 ## Security
 
-- makegood listens on localhost by default and has no TLS. To reach it from other machines, put a TLS proxy in front and allow requests to take more than 30 seconds.
+- makegood listens on localhost by default and has no TLS. To reach it from other machines, put a TLS proxy in front and allow requests to take more than 30 seconds. Let it set `X-Forwarded-Proto: https` and pass the `Host` header on, so that the session cookie only travels over TLS and the web UI can tell its own requests from those of other sites.
 - Do not give agents the API credentials as well. They could go around makegood.
 - Agents must not be able to read the operator token or `makegood.db`.
 - Inputs are stored in the database in plain form, including fields marked `sensitive`. Protect the file and its backups. makegood creates it readable only by its owner.
@@ -56,7 +68,7 @@ Logs are JSON lines on standard error. Each line about a transaction has `transa
 
 ## Watching
 
-`makegood list --state requires_attention` and `--state waiting` show what needs a person. For alerts, read `GET /v1/events` and look for `transaction.requires_attention` and `operation.approval_required`.
+`makegood list --state requires_attention` and `--state waiting` show what needs a person, like the first page of the web UI. For alerts, read `GET /v1/events` and look for `transaction.requires_attention` and `operation.approval_required`.
 
 ## Backup
 

@@ -342,6 +342,15 @@ func (d *Definition) ReadOutput(response any) (out json.RawMessage, missing bool
 	return out, missing
 }
 
+// Description is what the catalog said about an operation when it was accepted.
+func Description(op *engine.Operation) string {
+	s, err := read(op)
+	if err != nil {
+		return ""
+	}
+	return s.Main.Description
+}
+
 // Masked returns input and output with sensitive fields hidden.
 func Masked(op *engine.Operation) (input, output json.RawMessage) {
 	s, err := read(op)

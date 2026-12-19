@@ -155,7 +155,7 @@ func (s *Service) Begin(who Identity, r BeginRequest) (*Transaction, bool, error
 	}
 	if r.Key != "" {
 		if id, err := s.store.FindKey(who.Name, r.Key); err == nil {
-			return s.existing(id, opt)
+			return s.existing(who, id, opt)
 		} else if !errors.Is(err, store.ErrNotFound) {
 			return nil, false, err
 		}
@@ -182,15 +182,15 @@ func (s *Service) Begin(who Identity, r BeginRequest) (*Transaction, bool, error
 	err = s.runner.Create(tx)
 	var taken *store.KeyTaken
 	if errors.As(err, &taken) {
-		return s.existing(taken.ID, opt)
+		return s.existing(who, taken.ID, opt)
 	}
 	if err != nil {
 		return nil, false, s.explain(err, tx)
 	}
-	return viewTx(tx), true, nil
+	return viewTx(who, tx), true, nil
 }
 
-func (s *Service) existing(id string, opt engine.Options) (*Transaction, bool, error) {
+func (s *Service) existing(who Identity, id string, opt engine.Options) (*Transaction, bool, error) {
 	tx, err := s.store.Load(id)
 	if err != nil {
 		return nil, false, err
@@ -198,7 +198,7 @@ func (s *Service) existing(id string, opt engine.Options) (*Transaction, bool, e
 	if tx.Fingerprint != opt.Fingerprint {
 		return nil, false, refuse("key_conflict", "the key was already used for transaction %s with different content", id)
 	}
-	return viewTx(tx), false, nil
+	return viewTx(who, tx), false, nil
 }
 
 // explain turns errors from below into ones that are safe to show.
@@ -240,7 +240,7 @@ func (s *Service) Get(who Identity, id string) (*Transaction, error) {
 	if err := allowed(who, tx); err != nil {
 		return nil, err
 	}
-	return viewTx(tx), nil
+	return viewTx(who, tx), nil
 }
 
 func page(limit int) int {
@@ -250,15 +250,36 @@ func page(limit int) int {
 	return min(limit, maxPage)
 }
 
-func (s *Service) List(who Identity, state engine.TxState, before string, limit int) ([]*Transaction, error) {
-	f := store.ListFilter{State: state, Before: before, Limit: page(limit)}
+// ListRequest chooses transactions. Client is for operators; agents always see
+// only their own.
+type ListRequest struct {
+	State      engine.TxState
+	Client     string
+	Before     string
+	Limit      int
+	Operations bool // include the operations
+}
+
+func (s *Service) List(who Identity, r ListRequest) ([]*Transaction, error) {
+	f := store.ListFilter{State: r.State, Owner: r.Client, Before: r.Before, Limit: page(r.Limit)}
 	if !who.Operator {
 		f.Owner = who.Name
 	}
 	rows, err := s.store.List(f)
 	out := make([]*Transaction, 0, len(rows))
 	for i := range rows {
-		out = append(out, viewTx(&rows[i]))
+		tx := &rows[i]
+		if r.Operations && err == nil {
+			tx, err = s.store.Load(tx.ID)
+		}
+		if err != nil {
+			return nil, err
+		}
+		v := viewTx(who, tx)
+		if !r.Operations {
+			v.Decisions = nil // they depend on the operations, which were not loaded
+		}
+		out = append(out, v)
 	}
 	return out, err
 }
@@ -376,7 +397,7 @@ func (s *Service) control(who Identity, id string, f func(*engine.Transaction) e
 	if err != nil {
 		return nil, err
 	}
-	return viewTx(tx), nil
+	return viewTx(who, tx), nil
 }
 
 func (s *Service) Commit(who Identity, id string, acceptFailed []string) (*Transaction, error) {

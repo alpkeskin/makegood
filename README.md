@@ -121,6 +121,8 @@ operations:
 makegood serve
 ```
 
+With a [release](https://github.com/alpkeskin/makegood/releases), <http://127.0.0.1:7979> shows what agents did and what is waiting for a person. Sign in with the token in `operator.token`. `go install` builds the program without this page; `makegood list` and `makegood approve` do the same in a terminal.
+
 **3. Connect your agent.** Each operation becomes an MCP tool:
 
 ```sh
@@ -144,7 +146,7 @@ An agent that never comes back counts as a failure after 15 quiet minutes. Three
 | When this happens | makegood does this |
 |---|---|
 | makegood itself is killed | Treats calls in progress as unknown and settles them at the next start |
-| The amount is above your limit | Waits for a person, who approves it with one command |
+| The amount is above your limit | Waits for a person, who approves it in the browser or with one command |
 | Undoing a step fails | Says so. It never reports a half-undone transaction as undone |
 
 Agents never see your API credentials and cannot call anything outside the catalog.

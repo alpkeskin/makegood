@@ -1,6 +1,6 @@
 # HTTP API and MCP
 
-Every request needs `Authorization: Bearer TOKEN`. **Agent** tokens run operations and see only their own transactions. **Operator** tokens see everything and make the decisions meant for people.
+Every request needs `Authorization: Bearer TOKEN`. (The web UI uses a session cookie instead, which only `/v1/` accepts.) **Agent** tokens run operations and see only their own transactions. **Operator** tokens see everything and make the decisions meant for people.
 
 ## HTTP
 
@@ -9,7 +9,7 @@ Bodies are JSON, up to 1 MiB. Unknown fields are refused.
 | Request | Who | Purpose |
 |---|---|---|
 | `POST /v1/transactions` | all | Begin, or submit with `operations` |
-| `GET /v1/transactions?state=&before=&limit=` | all | List, newest first, without their operations |
+| `GET /v1/transactions?state=&client=&before=&limit=` | all | List, newest first. `operations=true` includes their operations. `client` is for operators |
 | `GET /v1/transactions/{id}` | all | Show one |
 | `POST /v1/transactions/{id}/operations` | all | Run an operation in an interactive transaction |
 | `POST /v1/transactions/{id}/commit` | all | Finish. Body: `{"accept_failed": ["op2"]}` if needed |
@@ -48,6 +48,10 @@ Everything is optional. Without `operations` the transaction is interactive. The
 ```
 
 The answer comes when the operation is finished, needs a person, or after 30 seconds. Check `operation.state`. When `operation.guidance` is present, it says what to do, and above all what not to do.
+
+### Decisions
+
+For operators, a transaction and its operations carry `decisions`: what a person can do at this moment. On a transaction they are `commit`, `compensate`, `pause` and `resume`. On an operation they are `approve`, `reject` and `retry`, or an `outcome` for `resolve`. `outputs` names the values that `applied` needs. A list has them only with `operations=true`. They can be out of date by the time you answer; makegood then refuses with `409`.
 
 ### Errors
 

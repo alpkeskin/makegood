@@ -117,7 +117,9 @@ func (a *api) list(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, &service.Error{Code: "invalid_request", Message: "there is no transaction state " + string(state)})
 		return
 	}
-	txs, err := a.svc.List(identity(r), state, r.URL.Query().Get("before"), int(limit))
+	q := r.URL.Query()
+	txs, err := a.svc.List(identity(r), service.ListRequest{State: state, Client: q.Get("client"), Before: q.Get("before"),
+		Limit: int(limit), Operations: q.Get("operations") == "true"})
 	a.reply(w, http.StatusOK, map[string]any{"transactions": txs}, err)
 }
 

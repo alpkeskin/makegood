@@ -735,3 +735,39 @@ func TestExpiredKeyIsReplacedAfterAnAnswer(t *testing.T) {
 		t.Errorf("key from attempt %d, want 1", got)
 	}
 }
+
+func TestDecisionsOfferedToAPerson(t *testing.T) {
+	check := func(name string, s *sim, id string, wantOp, wantTx []string) {
+		t.Helper()
+		if got := s.tx.OpDecisions(s.tx.Op(id)); !slices.Equal(got, wantOp) {
+			t.Errorf("%s: operation offers %v, want %v", name, got, wantOp)
+		}
+		if got := s.tx.Decisions(); !slices.Equal(got, wantTx) {
+			t.Errorf("%s: transaction offers %v, want %v", name, got, wantTx)
+		}
+	}
+	open := []string{"pause", "compensate"}
+	check("running", submit(t, Options{}, op("a", plain())), "a", nil, open)
+	check("unknown", submit(t, Options{}, op("a", plain())).reply("a", unknown), "a", []string{"applied", "not_applied"}, open)
+	check("no output", submit(t, Options{}, op("a", plain())).reply("a", Result{Outcome: Applied, OutputMissing: true}), "a", []string{"applied"}, open)
+	check("paused on failure", submit(t, Options{OnFailure: PauseOnFailure}, op("a", plain())).reply("a", rejected), "a", []string{"retry"}, []string{"compensate"})
+	check("done", submit(t, Options{}, op("a", plain())).reply("a", applied), "a", nil, nil)
+
+	needs := op("a", plain())
+	needs.Prepared, needs.NeedsApproval = true, true
+	check("approval", submit(t, Options{}, needs), "a", []string{"approve", "reject"}, open)
+
+	s := submit(t, Options{}, op("a", plain()))
+	check("paused", s.do(Pause(s.tx, "op", s.now)), "a", nil, []string{"resume", "compensate"})
+
+	undoing := func() *sim {
+		return submit(t, Options{}, op("a", plain()), op("b", plain(), "a")).reply("a", applied).reply("b", rejected).wantKind("a", true, false)
+	}
+	check("undoing", undoing(), "a", nil, nil)
+	check("undo unknown", undoing().reply("a", unknown), "a", []string{"applied", "not_applied", "kept"}, nil)
+	check("undo failed", undoing().reply("a", rejected), "a", []string{"retry", "compensated", "kept"}, nil)
+
+	final := plain()
+	final.HasCompensate = false
+	check("cannot be undone", submit(t, Options{}, op("a", final), op("b", plain(), "a")).reply("a", applied).reply("b", rejected), "a", []string{"compensated", "kept"}, nil)
+}

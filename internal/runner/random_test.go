@@ -205,6 +205,51 @@ func (h *history) randomName() string {
 	return name
 }
 
+// offered takes every decision shown to people on a copy. None may be refused.
+func (h *history) offered() {
+	now := time.Now().UTC()
+	take := func(what, id string) {
+		tx := h.tx()
+		var err error
+		switch what {
+		case "approve":
+			err = engine.Approve(tx, id, "op", now)
+		case "reject":
+			err = engine.Reject(tx, id, "", "op", now)
+		case "retry":
+			err = engine.RetryOperation(tx, id, "op", now)
+		case "commit":
+			err = engine.Commit(tx, nil, "op", now)
+		case "compensate":
+			err = engine.Compensate(tx, "op", now)
+		case "pause":
+			err = engine.Pause(tx, "op", now)
+		case "resume":
+			err = engine.Resume(tx, "op", now)
+		default:
+			err = engine.Resolve(tx, id, what, json.RawMessage(`{"id":"1"}`), "op", now)
+		}
+		if err != nil {
+			h.fatal("%s %s was offered, but refused: %v", what, id, err)
+		}
+		engine.Decide(tx, now, catalog.Prepare) // panics if this leads nowhere
+	}
+	tx := h.tx()
+	for _, d := range tx.Decisions() {
+		take(d, "")
+	}
+	offers := len(tx.Decisions())
+	for i := range tx.Operations {
+		for _, d := range tx.OpDecisions(&tx.Operations[i]) {
+			take(d, tx.Operations[i].ID)
+			offers++
+		}
+	}
+	if tx.State == engine.RequiresAttention && offers == 0 {
+		h.fatal("a person is needed, but nothing is offered")
+	}
+}
+
 // person does what a careful operator would: find out the truth, then say so.
 func (h *history) person() {
 	time.Sleep(3 * time.Minute)
@@ -311,6 +356,7 @@ func (h *history) run() engine.TxState {
 
 	for range 2000 {
 		h.w.settle()
+		h.offered()
 		if tx := h.tx(); tx.State.Final() && len(h.queue) == 0 {
 			return tx.State
 		}

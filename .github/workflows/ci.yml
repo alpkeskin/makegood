@@ -19,3 +19,20 @@ jobs:
       - run: go test -count=1 -race ./... # the crash tests build the program, which the test cache cannot see
       - run: go test ./internal/runner -run Random -seeds 10000
       - run: GOOS=windows go build ./...
+  ui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: { go-version-file: go.mod }
+      - uses: actions/setup-node@v5
+        with: { node-version: 22, cache: npm, cache-dependency-path: ui/package-lock.json }
+      - run: npm ci
+        working-directory: ui
+      - run: npm run build # also writes the route types that the check needs
+        working-directory: ui
+      - run: npm run check
+        working-directory: ui
+      - run: npm test
+        working-directory: ui
+      - run: go vet -tags ui ./... && go test -tags ui ./ui

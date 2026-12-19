@@ -2,6 +2,8 @@ module github.com/alpkeskin/makegood
 
 go 1.26.0
 
+ignore ./ui/node_modules // some npm packages contain Go files
+
 require (
 	github.com/google/jsonschema-go v0.4.4
 	github.com/modelcontextprotocol/go-sdk v1.9.1

@@ -22,6 +22,7 @@ type Transaction struct {
 	CompletedAt time.Time         `json:"completed_at,omitzero"`
 	DurationMS  int64             `json:"duration_ms,omitempty"`
 	Operations  []Operation       `json:"operations,omitempty"`
+	Decisions   []string          `json:"decisions,omitempty"` // for operators: what a person can do now
 }
 
 type Operation struct {
@@ -30,6 +31,9 @@ type Operation struct {
 	State                engine.OpState  `json:"state"`
 	Guidance             string          `json:"guidance,omitempty"`
 	Effect               engine.Effect   `json:"effect"`
+	Description          string          `json:"description,omitempty"` // for operators, like the two below
+	Decisions            []string        `json:"decisions,omitempty"`
+	Outputs              []string        `json:"outputs,omitempty"` // names a person gives when resolving as applied
 	DependsOn            []string        `json:"depends_on,omitempty"`
 	Input                json.RawMessage `json:"input,omitempty"`
 	Output               json.RawMessage `json:"output,omitempty"`
@@ -44,14 +48,22 @@ type Attempt struct {
 	DurationMS int64 `json:"duration_ms"`
 }
 
-func viewTx(tx *engine.Transaction) *Transaction {
+func viewTx(who Identity, tx *engine.Transaction) *Transaction {
 	v := &Transaction{ID: tx.ID, Key: tx.Key, ParentID: tx.ParentID, Client: tx.Owner, State: tx.State, Reason: tx.Reason,
 		Metadata: tx.Metadata, CreatedAt: tx.CreatedAt, CompletedAt: tx.CompletedAt}
 	if !tx.CompletedAt.IsZero() {
 		v.DurationMS = tx.CompletedAt.Sub(tx.CreatedAt).Milliseconds()
 	}
 	for i := range tx.Operations {
-		v.Operations = append(v.Operations, *viewOp(&tx.Operations[i]))
+		op := &tx.Operations[i]
+		o := viewOp(op)
+		if who.Operator {
+			o.Description, o.Decisions, o.Outputs = catalog.Description(op), tx.OpDecisions(op), op.Outputs
+		}
+		v.Operations = append(v.Operations, *o)
+	}
+	if who.Operator {
+		v.Decisions = tx.Decisions()
 	}
 	return v
 }

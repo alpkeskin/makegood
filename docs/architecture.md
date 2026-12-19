@@ -17,6 +17,8 @@ programs ─ HTTP ┘                │
 | `runner` | Takes due work, saves, calls, saves the result. |
 | `service` | Roles, ownership and duplicate rules, shared by HTTP and MCP. |
 | `api`, `mcp`, `cli` | Thin layers on top. |
+| `web` | Sign-in and the files of the web UI. |
+| `ui/` | The web UI, its own package in TypeScript. It only uses the HTTP API. The build tag `ui` puts its built files into the program. |
 
 ## One step
 

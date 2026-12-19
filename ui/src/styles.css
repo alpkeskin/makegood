@@ -1,0 +1,129 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/archivo/wdth.css";
+@import "@fontsource-variable/martian-mono";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --font-heading: var(--font-sans);
+  --font-sans: "Archivo Variable", sans-serif;
+  --font-mono: "Martian Mono Variable", monospace;
+  --color-mortar: var(--mortar);
+  --color-repair: var(--repair);
+  --color-on-repair: var(--on-repair);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-foreground: var(--foreground);
+  --color-background: var(--background);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+:root {
+  --background: #ffffff;
+  --foreground: #16181d;
+  --card: #ffffff;
+  --card-foreground: #16181d;
+  --popover: #ffffff;
+  --popover-foreground: #16181d;
+  --primary: #ffc61a;
+  --primary-foreground: #16181d;
+  --secondary: #f1f2f5;
+  --secondary-foreground: #16181d;
+  --muted: #f1f2f5;
+  --muted-foreground: #565d6b;
+  --accent: #f1f2f5;
+  --accent-foreground: #16181d;
+  --destructive: #b3261e;
+  --border: #d5d9e0;
+  --input: #7d8594;
+  --ring: #16181d;
+  --radius: 0.125rem;
+  --mortar: #7d8594;
+  --repair: #ffc61a;
+  --on-repair: #16181d;
+}
+
+.dark {
+  --background: #0d1117;
+  --foreground: #e8ebf0;
+  --card: #0d1117;
+  --card-foreground: #e8ebf0;
+  --popover: #161b23;
+  --popover-foreground: #e8ebf0;
+  --primary: #ffc61a;
+  --primary-foreground: #16181d;
+  --secondary: #1c222c;
+  --secondary-foreground: #e8ebf0;
+  --muted: #1c222c;
+  --muted-foreground: #9aa4b2;
+  --accent: #1c222c;
+  --accent-foreground: #e8ebf0;
+  --destructive: #ff8f85;
+  --border: #2b323d;
+  --input: #76808f;
+  --ring: #e8ebf0;
+  --mortar: #76808f;
+  --repair: #ffc61a;
+  --on-repair: #16181d;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html {
+    @apply font-sans;
+    color-scheme: light;
+  }
+  html.dark {
+    color-scheme: dark;
+  }
+  body {
+    @apply bg-background text-foreground;
+  }
+  h1,
+  h2 {
+    font-stretch: 108%;
+    text-wrap: balance;
+  }
+  a:focus-visible,
+  summary:focus-visible {
+    @apply outline-2 outline-offset-2 outline-ring;
+  }
+  button:not(:disabled),
+  summary,
+  select {
+    cursor: pointer;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

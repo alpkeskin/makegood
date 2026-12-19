@@ -24,6 +24,8 @@ import (
 	"github.com/alpkeskin/makegood/internal/runner"
 	"github.com/alpkeskin/makegood/internal/service"
 	"github.com/alpkeskin/makegood/internal/store"
+	"github.com/alpkeskin/makegood/internal/web"
+	"github.com/alpkeskin/makegood/ui"
 )
 
 //go:embed example
@@ -163,10 +165,12 @@ func serve(ctx context.Context, path string, errOut io.Writer) error {
 	}
 	svc := service.New(st, run, c, time.Now)
 	mux := http.NewServeMux()
-	mux.Handle("/mcp", mcp.New(svc, version(), log))
-	mux.Handle("/", api.New(svc, log))
+	auth := service.NewAuth(clients)
+	mux.Handle("/mcp", auth.Require(mcp.New(svc, version(), log)))
+	mux.Handle("/v1/", auth.RequireAny(api.New(svc, log)))
+	mux.Handle("/", web.New(auth, ui.Files))
 	srv := &http.Server{
-		Handler:           service.NewAuth(clients).Require(mux),
+		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),

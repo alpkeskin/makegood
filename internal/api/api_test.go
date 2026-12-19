@@ -374,3 +374,26 @@ func TestListAndEventPages(t *testing.T) {
 		t.Fatal(r.Body)
 	}
 }
+
+func TestDecisionsAreForOperators(t *testing.T) {
+	s := newServer(t)
+	id := s.begin("tok-a", `{"operations":[{"id":"r","operation":"payment.refund","input":{"payment":"p1","amount":900}}]}`)
+	s.until(id, engine.Waiting)
+	const path = "/v1/transactions?state=waiting&operations=true"
+	r := s.do("tok-op", "GET", path, "")
+	if r.get("transactions.0.operations.0.decisions.0") != "approve" || r.get("transactions.0.decisions.0") != "pause" {
+		t.Errorf("an operator sees %s", r.Body)
+	}
+	if r := s.do("tok-a", "GET", path, ""); r.get("transactions.0.operations.0.id") != "r" || strings.Contains(r.Body, "decisions") {
+		t.Errorf("an agent sees %s", r.Body)
+	}
+	if r := s.do("tok-op", "GET", "/v1/transactions?state=waiting", ""); r.get("transactions.0.id") != id || strings.Contains(r.Body, "decisions") {
+		t.Errorf("without operations: %s", r.Body)
+	}
+	if r := s.do("tok-op", "GET", path+"&client=agent-b", ""); r.get("transactions.0") != nil {
+		t.Errorf("another client: %s", r.Body)
+	}
+	if r := s.do("tok-b", "GET", path+"&client=agent-a", ""); r.get("transactions.0") != nil {
+		t.Errorf("an agent reached another: %s", r.Body)
+	}
+}

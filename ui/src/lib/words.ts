@@ -1,0 +1,279 @@
+import type {
+  Attempt,
+  OpDecision,
+  OpState,
+  Operation,
+  Transaction,
+  TxDecision,
+  TxState,
+} from "./api"
+
+export const txWords: Record<TxState, string> = {
+  CREATED: "Open, nothing run yet",
+  RUNNING: "In progress",
+  WAITING: "Waiting for a person",
+  COMPENSATING: "Being undone",
+  REQUIRES_ATTENTION: "Needs a decision",
+  COMPLETED: "Completed",
+  COMPENSATED: "Undone",
+  FAILED: "Failed, nothing left behind",
+  PARTIALLY_FAILED: "Failed, some effects kept",
+  CANCELLED: "Cancelled before any effect",
+}
+
+export const opWords: Record<OpState, string> = {
+  PENDING: "Not started",
+  AWAITING_APPROVAL: "Waiting for approval",
+  RUNNING: "Running",
+  RETRY_WAIT: "Will be tried again",
+  UNKNOWN: "Outcome unknown",
+  SUCCEEDED: "Done",
+  FAILED: "Failed, no effect",
+  SKIPPED: "Never run",
+  COMPENSATING: "Being undone",
+  COMPENSATED: "Undone",
+  COMPENSATION_FAILED: "Could not be undone",
+}
+
+export type Choice = {
+  label: string
+  /** What happens next, in the words of someone who has to answer for it. */
+  consequence: string
+  /** The normal way forward. Left out where a push would be a nudge. */
+  main?: boolean
+}
+
+export type Question = { title: string; body: string }
+
+export function ask(op: Operation): Question {
+  const name = op.operation
+  if (op.state === "AWAITING_APPROVAL")
+    return {
+      title: `Run ${name}?`,
+      body: op.description ?? "An agent asks for permission to run this.",
+    }
+  if (op.state === "COMPENSATING")
+    return {
+      title: `Was ${name} undone?`,
+      body: "makegood asked for it to be undone, but no usable reply came back. Look in the other system, then say what you found.",
+    }
+  if (op.state === "COMPENSATION_FAILED")
+    return {
+      title: `${name} could not be undone`,
+      body: "Its effect is still there. Try again, or undo it by hand in the other system.",
+    }
+  if (op.state === "FAILED")
+    return {
+      title: `${name} failed`,
+      body: "It had no effect. The transaction is on hold until you try it again or undo the other steps.",
+    }
+  if (op.state === "SUCCEEDED" && op.decisions?.includes("applied"))
+    return {
+      title: `What did ${name} return?`,
+      body: "It was done, but the reply lacked a value that later steps need. Look it up in the other system.",
+    }
+  if (op.state === "SUCCEEDED")
+    return {
+      title: `${name} has no automatic undo`,
+      body: "The rest was undone, but this effect is still there. Undo it by hand in the other system, or leave it.",
+    }
+  return {
+    title: `Did ${name} happen?`,
+    body: "The request went out, but no usable reply came back. Look in the other system, then say what you found.",
+  }
+}
+
+export function opChoice(op: Operation, decision: OpDecision): Choice {
+  const undoing = op.state === "COMPENSATING"
+  switch (decision) {
+    case "approve":
+      return {
+        label: "Approve",
+        main: true,
+        consequence:
+          op.effect === "compensatable" || op.effect === "reversible"
+            ? "makegood runs it right away. If the transaction is undone later, this step is undone too."
+            : "makegood runs it right away. It has no automatic undo.",
+      }
+    case "reject":
+      return {
+        label: "Reject",
+        consequence:
+          "It will not run. The agent, or the rule the transaction was started with, decides what happens to the other steps.",
+      }
+    case "retry":
+      return {
+        label: "Try again",
+        main: true,
+        consequence:
+          op.state === "COMPENSATION_FAILED"
+            ? "makegood tries to undo it again."
+            : "makegood sends it again, with a fresh set of attempts.",
+      }
+    case "applied":
+      if (op.state === "SUCCEEDED")
+        return {
+          label: "Enter the value",
+          main: true,
+          consequence: "makegood stores what you enter and continues.",
+        }
+      return undoing
+        ? {
+            label: "Yes, it was undone",
+            consequence:
+              "makegood records it as undone and does not ask again.",
+          }
+        : {
+            label: "Yes, it happened",
+            consequence:
+              "makegood records it as done and does not send it again.",
+          }
+    case "not_applied":
+      return undoing
+        ? {
+            label: "No, it was not",
+            consequence: "makegood may try to undo it again.",
+          }
+        : {
+            label: "No, it did not",
+            consequence:
+              "makegood may send it again. If it did happen after all, it will happen twice.",
+          }
+    case "compensated":
+      return {
+        label: "I undid it by hand",
+        consequence:
+          "makegood records the effect as gone. It does not check this.",
+      }
+    case "kept":
+      return {
+        label: "Leave it as it is",
+        consequence:
+          "The effect stays, and the transaction ends as failed with some effects kept.",
+      }
+  }
+}
+
+export function txChoice(decision: TxDecision): Choice {
+  switch (decision) {
+    case "commit":
+      return {
+        label: "Keep everything",
+        main: true,
+        consequence:
+          "All steps stay as they are, and the transaction is completed.",
+      }
+    case "compensate":
+      return {
+        label: "Undo everything",
+        consequence:
+          "makegood undoes the completed steps, the latest first. A step without an automatic undo comes back to you.",
+      }
+    case "pause":
+      return {
+        label: "Pause",
+        consequence:
+          "makegood starts nothing new in this transaction until someone resumes it. Calls already on their way still finish.",
+      }
+    case "resume":
+      return {
+        label: "Resume",
+        main: true,
+        consequence: "makegood continues where it stopped.",
+      }
+  }
+}
+
+/** Everything in a transaction that waits for an answer. */
+export type Waiting = {
+  tx: Transaction
+  op?: Operation
+  question: Question
+  decisions: TxDecision[]
+}
+
+export function waitingIn(tx: Transaction): Waiting[] {
+  const has = (d: TxDecision) => tx.decisions?.includes(d) ?? false
+  const items = (tx.operations ?? [])
+    .filter((op) => op.decisions?.length)
+    .map<Waiting>((op) => ({
+      tx,
+      op,
+      question: ask(op),
+      decisions:
+        op.state === "FAILED" && has("compensate") ? ["compensate"] : [],
+    }))
+  if (has("commit"))
+    items.push({
+      tx,
+      question: {
+        title: "Keep what was done?",
+        body: "A person approved a step and it succeeded, but the agent did not continue.",
+      },
+      decisions: ["commit", "compensate"],
+    })
+  if (has("resume"))
+    items.push({
+      tx,
+      question: {
+        title: "Resume this transaction?",
+        body: "Someone put it on hold. Nothing new starts until it is resumed.",
+      },
+      decisions: ["resume", "compensate"],
+    })
+  return items
+}
+
+export function attemptWords(a: Attempt): string {
+  if (!a.outcome) return a.check ? "looking" : "waiting for a reply"
+  if (a.check && a.outcome === "applied")
+    return a.found ? "found it" : "not there"
+  const result = {
+    applied: "succeeded",
+    not_applied: "had no effect",
+    rejected: "refused",
+    unknown: "no usable reply",
+  }[a.outcome]
+  return a.error ? `${result}: ${a.error}` : result
+}
+
+const eventNames: Record<string, string> = {
+  "transaction.created": "Transaction created",
+  "transaction.started": "Started",
+  "transaction.resumed": "Continued",
+  "transaction.waiting": "Waiting for a person",
+  "transaction.compensating": "Undoing completed steps",
+  "transaction.requires_attention": "A person has to decide",
+  "transaction.completed": "Completed",
+  "transaction.compensated": "Everything was undone",
+  "transaction.failed": "Failed, nothing left behind",
+  "transaction.partially_failed": "Failed, some effects kept",
+  "transaction.cancelled": "Cancelled before any effect",
+  "transaction.committed": "Committed",
+  "transaction.stop_requested": "Undo requested",
+  "transaction.paused": "Paused",
+  "transaction.resume_requested": "Resumed",
+  "operation.added": "Added",
+  "operation.approval_required": "Asked for approval",
+  "operation.approved": "Approved",
+  "operation.rejected": "Rejected",
+  "operation.started": "Sent",
+  "operation.check_started": "Looking whether it happened",
+  "operation.check_inconclusive": "Could not tell yet",
+  "operation.completed": "Done",
+  "operation.failed": "Failed",
+  "operation.skipped": "Never run",
+  "operation.outcome_unknown": "No usable reply, outcome unknown",
+  "operation.retry_scheduled": "Will be tried again",
+  "operation.retry_requested": "Retry requested",
+  "operation.resolved": "Outcome settled by a person",
+  "compensation.started": "Undo sent",
+  "compensation.check_started": "Looking whether the undo happened",
+  "compensation.check_inconclusive": "Could not tell yet",
+  "compensation.completed": "Undone",
+  "compensation.failed": "Could not be undone",
+  "compensation.outcome_unknown": "No usable reply to the undo",
+  "compensation.retry_scheduled": "Undo will be tried again",
+}
+
+export const eventWords = (type: string) => eventNames[type] ?? type
