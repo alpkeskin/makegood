@@ -1,0 +1,92 @@
+# Concepts
+
+**Transaction:** one piece of business made of several operations, such as "refund the customer and tell them".
+
+**Operation:** one action on another system, such as a single API call. Agents can only run operations from your [catalog](catalog.md).
+
+**Compensation:** the action you define to counteract a completed operation. It is a new action, not a rollback. Closing a ticket does not unsend the e-mail it caused.
+
+**Unknown outcome:** the request may have reached the other system, but no usable reply came back. A timeout does not prove that an action failed.
+
+## Two ways to use a transaction
+
+**Interactive.** Begin, run operations one at a time while reading the results, then commit or cancel. This suits agents. If nothing happens for 15 minutes (`idle_timeout`), makegood treats the transaction as abandoned and compensates it. Waiting for an approval does not count.
+
+**Submitted.** Send all operations in one request. makegood runs them by itself, independent ones in parallel. `depends_on` sets the order, and inputs can use earlier outputs: `"${operations.ticket.output.id}"`.
+
+## What a reply means
+
+| What happened | Meaning |
+|---|---|
+| 2xx | Succeeded |
+| No connection was made, or 429 | Not applied. Tried again by the retry policy |
+| Other 4xx, except 408 and 409 | Failed, not applied |
+| 3xx, 408, 409, 5xx, a timeout or a lost connection | Unknown |
+| makegood stopped during the attempt | Unknown |
+| 2xx without a declared output | Succeeded, but a person has to supply the output |
+
+`status` in the catalog changes the meaning of a code for one operation. An operation with `effect: none` can always be tried again, and its missing outputs are simply `null`.
+
+## How an unknown outcome is settled
+
+In this order:
+
+1. An idempotency key is declared and its `ttl` has not passed: send again with the same key.
+2. `safe_to_repeat: true`: send again.
+3. A `check` is declared: look. If the effect is there, the operation succeeded. If it is not, that counts only after `settle`, because the request may still be on its way.
+4. Otherwise the transaction becomes `REQUIRES_ATTENTION` and a person decides.
+
+While a transaction is being undone, step 3 comes first. Sending a request again could cause the very effect that is about to be undone.
+
+## Failure
+
+A submitted transaction follows `on_failure`:
+
+- `compensate` (default): undo what was done.
+- `pause`: stop and wait for a person, who can retry or compensate.
+- `keep`: stop and leave what was done. The transaction ends `PARTIALLY_FAILED`.
+
+In an interactive transaction the agent sees the failure and decides. It cannot commit past a failed operation by accident: the failure has to be named in `accept_failed`.
+
+## Compensation
+
+- Unknown outcomes are settled first.
+- Compensations run one at a time, in reverse order of dependency, latest first. They follow the same rules for retries and unknown outcomes.
+- If one fails, the others still run. Set `on_compensation_failure: stop` to stop instead.
+- A failed or missing compensation always ends in `REQUIRES_ATTENTION`, never in `COMPENSATED`.
+
+## Duplicates
+
+- The same transaction `key` with the same content returns the existing transaction. With different content it is refused. An agent that lost its context uses this to find its way back.
+- The same operation ID returns the recorded result.
+- The same operation with the same input under a new ID is refused, with the earlier result attached, unless `allow_repeat` is set.
+- `unique` in the catalog allows one live or successful run per value across all transactions.
+
+## Transaction states
+
+| State | Meaning |
+|---|---|
+| `CREATED` | Saved, nothing started |
+| `RUNNING` | Open or working |
+| `WAITING` | Needs an approval, or is paused |
+| `COMPENSATING` | Undoing completed operations |
+| `REQUIRES_ATTENTION` | A person must decide |
+| `COMPLETED` | Committed. All operations succeeded or their failure was accepted |
+| `COMPENSATED` | Every effect was compensated |
+| `FAILED` | Failed, and no effect is left |
+| `PARTIALLY_FAILED` | Failed, and effects were knowingly kept |
+| `CANCELLED` | Stopped before any effect |
+
+The last five are final.
+
+## When a person is needed
+
+`makegood list --state requires_attention` shows what is waiting, and `makegood show` says why.
+
+| Situation | What to do |
+|---|---|
+| An outcome is unknown | Find out, then `makegood resolve TX OP applied` or `not_applied` |
+| A reply lacked an output | `makegood resolve TX OP applied --output '{"id":"..."}'` |
+| A compensation failed | `makegood retry TX OP`, or undo it by hand and `makegood resolve TX OP compensated` |
+| An effect has no compensation | Undo it by hand and resolve it as `compensated`, or leave it with `kept` |
+| An approval is waiting | `makegood approve TX OP` or `makegood reject TX OP` |

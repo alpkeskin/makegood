@@ -1,0 +1,16 @@
+name: Release
+on:
+  push: { tags: ["v*"] }
+permissions: { contents: write }
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: { go-version-file: go.mod }
+      - run: go test ./...
+      - run: ./scripts/build.sh "$GITHUB_REF_NAME"
+      # A draft, so a person looks at it before anyone can download it.
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag --generate-notes
+        env: { GH_TOKEN: "${{ github.token }}" }

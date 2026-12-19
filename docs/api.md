@@ -1,0 +1,81 @@
+# HTTP API and MCP
+
+Every request needs `Authorization: Bearer TOKEN`. **Agent** tokens run operations and see only their own transactions. **Operator** tokens see everything and make the decisions meant for people.
+
+## HTTP
+
+Bodies are JSON, up to 1 MiB. Unknown fields are refused.
+
+| Request | Who | Purpose |
+|---|---|---|
+| `POST /v1/transactions` | all | Begin, or submit with `operations` |
+| `GET /v1/transactions?state=&before=&limit=` | all | List, newest first |
+| `GET /v1/transactions/{id}` | all | Show one |
+| `POST /v1/transactions/{id}/operations` | all | Run an operation in an interactive transaction |
+| `POST /v1/transactions/{id}/commit` | all | Finish. Body: `{"accept_failed": ["op2"]}` if needed |
+| `POST /v1/transactions/{id}/cancel`, `/compensate` | all | Stop and undo |
+| `POST /v1/transactions/{id}/pause`, `/resume` | operator | Hold and continue |
+| `POST /v1/transactions/{id}/operations/{op}/approve` | operator | |
+| `POST /v1/transactions/{id}/operations/{op}/reject` | operator | Body: `{"reason": "..."}` |
+| `POST /v1/transactions/{id}/operations/{op}/retry` | operator | Try a failed operation or compensation again |
+| `POST /v1/transactions/{id}/operations/{op}/resolve` | operator | Body: `{"outcome": "applied", "output": {...}}`. Outcomes: `applied`, `not_applied`, `compensated`, `kept` |
+| `GET /v1/transactions/{id}/events` | all | History. `intact` is false if it was changed afterwards |
+| `GET /v1/events?after=&limit=` | all | Events of all transactions. Pass `next` as `after` to continue |
+
+### Begin
+
+```json
+{
+  "key": "refund-order-123",
+  "metadata": {"case": "7"},
+  "parent_id": "tx_...",
+  "idle_timeout": "15m",
+  "on_failure": "compensate",
+  "on_compensation_failure": "continue",
+  "operations": [
+    {"id": "ticket", "operation": "ticket.create", "input": {"title": "x"}},
+    {"id": "note", "operation": "ticket.note", "input": {"ticket": "${operations.ticket.output.id}"}, "depends_on": ["ticket"]}
+  ]
+}
+```
+
+Everything is optional. Without `operations` the transaction is interactive. The answer is `201` for a new transaction and `200` for an existing one with the same key. In a submitted transaction `${` in an input always starts a template.
+
+### Run an operation
+
+```json
+{"id": "step-1", "operation": "ticket.create", "input": {"title": "x"}, "allow_repeat": false}
+```
+
+The answer comes when the operation is finished, needs a person, or after 30 seconds. Check `operation.state`. When `operation.guidance` is present, it says what to do, and above all what not to do.
+
+### Errors
+
+```json
+{"error": {"code": "duplicate_operation", "message": "...", "operation_id": "op1", "operation": {"...": "the earlier result"}}}
+```
+
+| Status | Codes |
+|---|---|
+| 400 | `invalid_request`, `invalid_input`, `invalid_operation`, `invalid_resolution`, `unknown_operation` |
+| 401, 403 | `unauthorized`, `forbidden` |
+| 404 | `not_found`, `transaction_not_found`, `operation_not_found` |
+| 409 | `key_conflict`, `operation_conflict`, `duplicate_operation`, `unique_conflict`, `operation_failed`, `operation_unfinished`, `not_failed`, `nothing_to_commit`, `outcome_unknown`, `not_awaiting_approval`, `not_retryable`, `nothing_to_resolve`, `requires_attention`, `transaction_paused`, `transaction_committed`, `transaction_stopping`, `transaction_finished`, `too_many_operations` |
+| 413 | `too_large` |
+| 500 | `internal` |
+
+## MCP
+
+The endpoint is `/mcp`, over streamable HTTP, with the same tokens.
+
+| Tool | Purpose |
+|---|---|
+| `makegood_begin` | Start a transaction, or find it again by `key` |
+| `makegood_status` | Show it |
+| `makegood_commit` | Finish it |
+| `makegood_rollback` | Stop and undo it |
+| one per operation | Takes `transaction_id` and `input`, and optionally `operation_id` and `allow_repeat` |
+
+Approvals and other human decisions are never offered as tools, whatever the token.
+
+Give the client a timeout above 30 seconds, because an operation can take that long to answer.

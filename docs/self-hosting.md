@@ -1,0 +1,62 @@
+# Self-hosting
+
+makegood is one program and one database file. Run one process per database, on a disk that persists. There is no automatic failover in this version.
+
+## Configuration
+
+`makegood init` writes `makegood.yaml`:
+
+```yaml
+listen: 127.0.0.1:7979
+database: makegood.db
+catalog: catalog.yaml
+clients:
+  - { name: support-bot, role: agent, token: "file:agent.token" }
+  - { name: alice, role: operator, token: "env:ALICE_TOKEN" }
+```
+
+Give each agent and each person their own client. Names appear in the history, so you can see who approved what. Transaction keys belong to a client, so two clients can use the same key.
+
+Credentials for your APIs come from environment variables named in the catalog. makegood refuses to start when one is missing. It never stores, logs or returns their values.
+
+## Security
+
+- makegood listens on localhost by default and has no TLS. To reach it from other machines, put a TLS proxy in front and allow requests to take more than 30 seconds.
+- Do not give agents the API credentials as well. They could go around makegood.
+- Agents must not be able to read the operator token or `makegood.db`.
+- Inputs are stored in the database in plain form, including fields marked `sensitive`. Protect the file and its backups. makegood creates it readable only by its owner.
+- The history reveals edits, but not a rewrite by someone who can recompute all of it.
+
+## Running it
+
+A systemd unit:
+
+```ini
+[Service]
+ExecStart=/usr/local/bin/makegood serve --config /etc/makegood/makegood.yaml
+EnvironmentFile=/etc/makegood/credentials
+User=makegood
+Restart=always
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target
+```
+
+On `SIGTERM` makegood starts nothing new and waits for calls in progress, up to their timeout. Set `TimeoutStopSec` above your longest one. If it is killed anyway, those calls are unknown at the next start and are settled by the usual rules.
+
+Logs are JSON lines on standard error. Each line about a transaction has `transaction_id`, and `operation_id` where it applies.
+
+## Watching
+
+`makegood list --state requires_attention` and `--state waiting` show what needs a person. For alerts, read `GET /v1/events` and look for `transaction.requires_attention` and `operation.approval_required`.
+
+## Backup
+
+Stop makegood and copy `makegood.db` together with `makegood.db-wal` if it exists, or take a snapshot of the disk. While makegood runs, other programs cannot open the database.
+
+After restoring an old backup, makegood does not know about calls made since then and could repeat them. Review unfinished transactions on a copy before you start it.
+
+## Upgrading
+
+Stop, replace the program, start. Until version 1.0, read the release notes first.
