@@ -259,3 +259,13 @@ func TestCheckWithADeclaredStatus(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 }
+
+func TestNumbersInAForm(t *testing.T) {
+	var body string
+	url := serve(t, func(_ http.ResponseWriter, r *http.Request) { b, _ := io.ReadAll(r.Body); body = string(b) })
+	d := def(url)
+	d.Request.Form = map[string]any{"limit": json.Number("1000000")}
+	if do(d, `{}`); body != "limit=1000000" {
+		t.Fatal(body)
+	}
+}

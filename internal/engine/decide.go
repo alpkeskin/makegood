@@ -95,7 +95,7 @@ func (tx *Transaction) idle(now time.Time) bool {
 func settled(s OpState) bool { return s == OpSucceeded || s == OpFailed || s == OpSkipped }
 
 func (tx *Transaction) stop(why, reason string) {
-	tx.Stop, tx.Reason = why, reason
+	tx.Stop, tx.HeldReason = why, reason
 	tx.Paused, tx.PausedOnFailed = false, false
 }
 
@@ -119,7 +119,7 @@ func (tx *Transaction) reactToFailure(now time.Time) bool {
 	reason := "operation " + op.ID + " failed"
 	switch tx.OnFailure {
 	case PauseOnFailure:
-		tx.Paused, tx.PausedOnFailed, tx.Reason = true, true, reason
+		tx.Paused, tx.PausedOnFailed, tx.HeldReason = true, true, reason
 	case Keep:
 		tx.stop(stopKeep, reason)
 	default:
@@ -194,7 +194,6 @@ func (tx *Transaction) forward(op *Operation, now time.Time, prepare Prepare, p 
 		return true
 	case stepStuck:
 		op.Forward.Stuck = true
-		tx.Reason = "the outcome of operation " + op.ID + " is unknown"
 		return true
 	}
 	return false
@@ -311,12 +310,18 @@ func (tx *Transaction) failUndo(op *Operation, reason string, now time.Time) {
 func (tx *Transaction) settle(now time.Time) {
 	if tx.needsPerson() {
 		for i := range tx.Operations {
-			if op := &tx.Operations[i]; op.OutputMissing && tx.Stop == "" {
+			switch op := &tx.Operations[i]; {
+			case op.Forward.Stuck:
+				tx.Reason = "the outcome of operation " + op.ID + " is unknown"
+			case op.OutputMissing && tx.Stop == "":
 				tx.Reason = "operation " + op.ID + " succeeded but its reply lacked a declared output"
 			}
 		}
 		tx.move(RequiresAttention, now)
 		return
+	}
+	if tx.Stop != "" || tx.Paused {
+		tx.Reason = tx.HeldReason
 	}
 	switch {
 	case tx.Stop == "":

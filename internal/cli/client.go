@@ -56,10 +56,11 @@ func (r remote) do(method, path string, body, into any) error {
 
 func txPath(id string) string { return "/v1/transactions/" + url.PathEscape(id) }
 
-// clean keeps text that came from agents from controlling the terminal.
+// clean keeps text that came from agents from controlling the terminal, and from
+// reading differently than it is, such as by turning its direction around.
 func clean(s string) string {
 	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
+		if unicode.In(r, unicode.C, unicode.Zl, unicode.Zp) {
 			return '?'
 		}
 		return r

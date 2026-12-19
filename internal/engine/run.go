@@ -55,6 +55,9 @@ func (r *Run) next(p Policy, stopping bool, now time.Time) (stepKind, time.Time)
 		if now.Before(r.NextAt) {
 			return stepWait, r.NextAt
 		}
+		if p.Idempotent && first != nil && !now.Before(first.StartedAt.Add(p.KeyTTL)) {
+			r.KeyFrom = len(r.Attempts) // nothing is in doubt, and the old key has expired
+		}
 		return stepSend, time.Time{}
 	}
 

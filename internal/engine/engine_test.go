@@ -690,3 +690,48 @@ func TestWorkApprovedWhileTheAgentIsAwayIsLeftToAPerson(t *testing.T) {
 	// Nothing was achieved by the approval, so there is nothing to keep.
 	approvedLate(rejected).after(time.Hour).want(Compensating)
 }
+
+func (s *sim) wantReason(want string) *sim {
+	s.t.Helper()
+	if s.tx.Reason != want {
+		s.t.Fatalf("%s because %q, want %q", s.tx.State, s.tx.Reason, want)
+	}
+	return s
+}
+
+func TestReasonSaysWhatIsNeededNow(t *testing.T) {
+	const doubt = "the outcome of operation a is unknown"
+	stuck := func() *sim {
+		return submit(t, Options{}, op("a", plain())).reply("a", unknown).want(RequiresAttention).wantReason(doubt)
+	}
+	s := stuck()
+	s.do(Pause(s.tx, "op", s.now)).wantReason(doubt)
+	s.do(Resume(s.tx, "op", s.now)).want(RequiresAttention).wantReason(doubt)
+
+	s = stuck()
+	s.do(Pause(s.tx, "op", s.now))
+	s.do(Resolve(s.tx, "a", ResolvedApplied, nil, "op", s.now)).want(Waiting).wantReason("paused by op")
+
+	s = stuck()
+	s.do(Cancel(s.tx, "agent", s.now)).want(RequiresAttention).wantReason(doubt)
+	s.do(Resolve(s.tx, "a", ResolvedNotApplied, nil, "op", s.now)).want(Cancelled).wantReason("cancelled by agent")
+}
+
+func TestExpiredKeyIsReplacedAfterAnAnswer(t *testing.T) {
+	p := plain()
+	p.Idempotent, p.KeyTTL = true, time.Hour
+	for wait, want := range map[time.Duration]int{time.Minute: 0, 2 * time.Hour: 1} {
+		s := submit(t, Options{}, op("a", p))
+		s.reply("a", notApplied)
+		s.after(wait).wantOpen("a")
+		if got := s.tx.Op("a").Forward.KeyFrom; got != want {
+			t.Errorf("sent again after %v: key from attempt %d, want %d", wait, got, want)
+		}
+	}
+	// The same after a person found out that nothing happened.
+	s := submit(t, Options{}, op("a", p)).reply("a", unknown).after(2 * time.Hour).want(RequiresAttention)
+	s.do(Resolve(s.tx, "a", ResolvedNotApplied, nil, "op", s.now)).after(time.Minute).wantOpen("a")
+	if got := s.tx.Op("a").Forward.KeyFrom; got != 1 {
+		t.Errorf("key from attempt %d, want 1", got)
+	}
+}

@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -365,5 +366,85 @@ func TestUniqueIgnoresHowANumberIsWritten(t *testing.T) {
 	}
 	if value("10") != value("10.0") || value("10") != value("1e1") || value("10") == value("1") || value("9007199254740993") == value("9007199254740992") {
 		t.Fatalf("%s %s %s", value("10"), value("10.0"), value("1e1"))
+	}
+}
+
+// Constants are saved as JSON with the operation and read again for the call.
+func TestConstantsSurviveBeingSaved(t *testing.T) {
+	c, err := load(t, `operations:
+  a:
+    effect: irreversible
+    input: { properties: { account: { type: integer, default: 9007199254740993 } } }
+    request: { method: POST, url: https://x.test, json: { big: 9007199254740993, limit: 1000000, share: 0.5, day: "2024-06-01", to: "${input.account}" } }
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op, err := c.Operation("o", "a", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Prepare(&engine.Transaction{}, &op); err != nil {
+		t.Fatal(err)
+	}
+	if string(op.Input) != `{"account":9007199254740993}` {
+		t.Errorf("default became %s", op.Input)
+	}
+	call, err := CallFor("tx", &op, engine.Start{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"big": "9007199254740993", "limit": "1000000", "share": "0.5", "day": "2024-06-01"} {
+		if got := fmt.Sprint(call.Def.Request.JSON.(map[string]any)[name]); got != want {
+			t.Errorf("%s became %s, want %s", name, got, want)
+		}
+	}
+}
+
+func TestLoadRejectsValuesThatWouldChange(t *testing.T) {
+	const a = "operations:\n  a:\n    request: { method: POST, url: https://x.test, "
+	for name, tc := range map[string]struct{ yaml, want string }{
+		"date":          {a + "json: { v: [2024-06-01] } }\n", "quotes"},
+		"date in form":  {a + "form: { v: 2024-06-01 } }\n", "quotes"},
+		"huge number":   {a + "json: { v: 123456789012345678901234567890 } }\n", "quotes"},
+		"not a number":  {a + "json: { v: .nan } }\n", "quotes"},
+		"number as key": {a + "json: { 1: x } }\n", "key 1"},
+		"default":       {"operations:\n  a:\n    input: { properties: { d: { default: 2024-06-01 } } }\n    request: { method: POST, url: https://x.test }\n", "quotes"},
+		"link input":    {"operations:\n  a:\n    request: { method: POST, url: https://x.test }\n    compensate: { operation: a, input: { d: 2024-06-01 } }\n", "quotes"},
+	} {
+		if _, err := load(t, tc.yaml); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v, want %q", name, err, tc.want)
+		}
+	}
+}
+
+func TestApprovalLooksInsideLists(t *testing.T) {
+	c, err := load(t, `operations:
+  a:
+    input: { properties: { items: { type: array, items: { type: object, properties: { amount: {} } } } } }
+    request: { method: POST, url: https://x.test }
+    approval_above: { input.items.amount: 500 }
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for input, want := range map[string]bool{
+		`{"items":[{"amount":1},{"amount":500}]}`: false,
+		`{"items":[{"amount":1},{"amount":501}]}`: true,
+		`{"items":[{"amount":1},{}]}`:             true,
+		`{"items":[{"amount":"9"}]}`:              true,
+		`{"items":[]}`:                            true,
+		`{}`:                                      true,
+	} {
+		op, err := c.Operation("o", "a", json.RawMessage(input))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := Prepare(&engine.Transaction{}, &op); err != nil {
+			t.Fatal(err)
+		}
+		if op.NeedsApproval != want {
+			t.Errorf("%s: approval %v, want %v", input, op.NeedsApproval, want)
+		}
 	}
 }

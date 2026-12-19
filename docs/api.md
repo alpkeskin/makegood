@@ -9,7 +9,7 @@ Bodies are JSON, up to 1 MiB. Unknown fields are refused.
 | Request | Who | Purpose |
 |---|---|---|
 | `POST /v1/transactions` | all | Begin, or submit with `operations` |
-| `GET /v1/transactions?state=&before=&limit=` | all | List, newest first |
+| `GET /v1/transactions?state=&before=&limit=` | all | List, newest first, without their operations |
 | `GET /v1/transactions/{id}` | all | Show one |
 | `POST /v1/transactions/{id}/operations` | all | Run an operation in an interactive transaction |
 | `POST /v1/transactions/{id}/commit` | all | Finish. Body: `{"accept_failed": ["op2"]}` if needed |

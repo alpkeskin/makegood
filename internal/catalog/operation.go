@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -82,7 +83,9 @@ func EnvVars(op *engine.Operation) ([]string, error) {
 
 func read(op *engine.Operation) (snapshot, error) {
 	var s snapshot
-	err := json.Unmarshal(op.Definition, &s)
+	d := json.NewDecoder(bytes.NewReader(op.Definition))
+	d.UseNumber() // constants must reach the service as they were written
+	err := d.Decode(&s)
 	return s, err
 }
 
@@ -121,7 +124,6 @@ func Prepare(tx *engine.Transaction, op *engine.Operation) error {
 		return err
 	}
 	input, _ := decode(raw)
-	scope := map[string]any{"input": input}
 	if s.Main.Unique != "" {
 		seg, _ := segments(s.Main.Unique)
 		// 1 and 1.0 are the same target.
@@ -133,15 +135,27 @@ func Prepare(tx *engine.Transaction, op *engine.Operation) error {
 	op.Input = raw
 	op.NeedsApproval = false
 	for path, limit := range s.Main.ApprovalAbove {
-		// An amount that is absent or not a number may mean "everything".
-		v, err := lookup(path, scope)
-		n, isNumber := v.(json.Number)
-		amount, convErr := n.Float64()
-		if err != nil || !isNumber || convErr != nil || amount > limit {
+		if above(input, strings.Split(path, ".")[1:], limit) {
 			op.NeedsApproval = true
 		}
 	}
 	return nil
+}
+
+// above reports whether an amount, or any of them in a list, is over the limit.
+// One that is absent or not a number may mean "everything", so it counts.
+func above(v any, path []string, limit float64) bool {
+	if list, ok := v.([]any); ok {
+		return len(list) == 0 || slices.ContainsFunc(list, func(x any) bool { return above(x, path, limit) })
+	}
+	if len(path) == 0 {
+		n, isNumber := v.(json.Number)
+		amount, err := n.Float64()
+		return !isNumber || err != nil || amount > limit
+	}
+	m, _ := v.(map[string]any)
+	child, ok := m[path[0]]
+	return !ok || above(child, path[1:], limit)
 }
 
 // secretFields lists the input fields whose template uses a sensitive output of

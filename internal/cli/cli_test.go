@@ -377,3 +377,11 @@ operations:
 		t.Fatalf("%d %s%s", code, out, errs)
 	}
 }
+
+func TestCleanShowsHiddenCharacters(t *testing.T) {
+	for in, want := range map[string]string{"pay \u202e005": "pay ?005", "a\u200bb": "a?b", "a\x1b[2J": "a?[2J", "çığ 東京": "çığ 東京"} {
+		if got := clean(in); got != want {
+			t.Errorf("%q became %q, want %q", in, got, want)
+		}
+	}
+}

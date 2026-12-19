@@ -20,6 +20,8 @@ var (
 	seeds    = flag.Int("seeds", 500, "how many random histories to run")
 	oneSeed  = flag.Int("seed", -1, "run only this history")
 	simKinds = []string{"plain", "safe", "key", "check", "keycheck"}
+
+	approvals, away int // how often a person was asked, and found approved work left behind
 )
 
 // world is the outside: it knows what really happened.
@@ -224,11 +226,27 @@ func (h *history) person() {
 		h.do(func(tx *engine.Transaction) error { return engine.Resume(tx, "op", now) })
 		return
 	}
+	if strings.Contains(tx.Reason, "was approved, but") {
+		away++
+		h.do(func(tx *engine.Transaction) error {
+			if h.rng.IntN(2) == 0 {
+				return engine.Commit(tx, nil, "op", now)
+			}
+			return engine.Compensate(tx, "op", now)
+		})
+		return
+	}
 	for i := range tx.Operations {
 		op := tx.Operations[i]
 		key := "t." + op.ID
 		h.do(func(tx *engine.Transaction) error {
 			switch {
+			case op.State == engine.OpAwaitingApproval:
+				approvals++
+				if h.rng.IntN(4) == 0 {
+					return engine.Reject(tx, op.ID, "no", "op", now)
+				}
+				return engine.Approve(tx, op.ID, "op", now)
 			case op.Forward.Stuck:
 				return engine.Resolve(tx, op.ID, truth(key), out, "op", now)
 			case op.Undo.Stuck:
@@ -263,7 +281,13 @@ func (h *history) run() engine.TxState {
 	next := func() engine.Operation {
 		id := fmt.Sprintf("o%d", left)
 		left--
-		return build(h.t, c, id, h.randomName(), ref("t."+id))
+		name := h.randomName()
+		def, _ := c.Get(name)
+		def.ApprovalAbove = nil
+		if h.rng.IntN(4) == 0 {
+			def.ApprovalAbove = map[string]float64{"input.ref": 0} // not a number, so a person decides
+		}
+		return build(h.t, c, id, name, ref("t."+id))
 	}
 	var ops []engine.Operation
 	for !interactive && left > 0 {
@@ -399,8 +423,11 @@ func TestRandomHistories(t *testing.T) {
 			finals[final]++
 		})
 	}
-	t.Logf("%v", finals)
+	t.Logf("%v approvals=%d away=%d", finals, approvals, away)
 	if *oneSeed < 0 {
+		if approvals == 0 {
+			t.Error("no history needed an approval; the test is not covering enough")
+		}
 		for _, s := range []engine.TxState{engine.Completed, engine.Compensated, engine.Failed, engine.PartiallyFailed, engine.Cancelled} {
 			if finals[s] == 0 {
 				t.Errorf("no history ended %s; the test is not covering enough", s)

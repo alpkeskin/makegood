@@ -109,8 +109,8 @@ type Attempt struct {
 // Run is one effectful call with its retries and checks. An operation has one
 // for going forward and one for compensating, and both follow the same rules.
 type Run struct {
-	// KeyFrom is the number of attempts made before a person last asked for a
-	// retry. Later attempts use a new idempotency key.
+	// KeyFrom is the number of attempts made before the idempotency key last
+	// changed, because a person asked for a retry or the key had expired.
 	KeyFrom int `json:"key_from,omitempty"`
 
 	Attempts  []Attempt `json:"attempts,omitempty"`
@@ -208,6 +208,7 @@ type Transaction struct {
 	PausedOnFailed bool        `json:"paused_on_failed,omitempty"`
 	AcceptFailed   []string    `json:"accept_failed,omitempty"`
 	Reason         string      `json:"reason,omitempty"`
+	HeldReason     string      `json:"held_reason,omitempty"` // why it was stopped or paused
 	CreatedAt      time.Time   `json:"created_at"`
 	CompletedAt    time.Time   `json:"completed_at,omitzero"`
 	LastActivity   time.Time   `json:"last_activity"`

@@ -29,13 +29,20 @@ Credentials for your APIs come from environment variables named in the catalog. 
 
 ## Running it
 
-A systemd unit:
+Paths in `makegood.yaml` are relative to that file. The service user must be able to write to the folder of the database, so keep it apart from the configuration:
+
+```yaml
+database: /var/lib/makegood/makegood.db
+```
+
+A systemd unit, which creates that folder:
 
 ```ini
 [Service]
 ExecStart=/usr/local/bin/makegood serve --config /etc/makegood/makegood.yaml
 EnvironmentFile=/etc/makegood/credentials
 User=makegood
+StateDirectory=makegood
 Restart=always
 TimeoutStopSec=60
 

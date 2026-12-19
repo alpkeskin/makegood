@@ -238,7 +238,7 @@ func Pause(tx *Transaction, by string, now time.Time) error {
 		return err
 	}
 	if !tx.Paused {
-		tx.Paused, tx.Reason = true, "paused by "+by
+		tx.Paused, tx.HeldReason = true, "paused by "+by
 		tx.emit(now, "", "transaction.paused", map[string]any{"by": by})
 	}
 	return nil

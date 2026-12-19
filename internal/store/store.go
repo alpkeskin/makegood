@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -103,6 +104,9 @@ func (s *Store) Close() error { return s.db.Close() }
 func dueValue(t time.Time) any {
 	if t.IsZero() {
 		return nil
+	}
+	if last := time.Unix(0, math.MaxInt64); t.After(last) {
+		t = last // in the year 2262; a later time would wrap around into the past
 	}
 	return t.UnixNano()
 }

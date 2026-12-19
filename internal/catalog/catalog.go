@@ -9,6 +9,7 @@ import (
 	"io"
 	"iter"
 	"maps"
+	"math"
 	"net/url"
 	"os"
 	"regexp"
@@ -242,6 +243,15 @@ func (d *Definition) validate() error {
 			return fmt.Errorf("status %d: %q is not one of applied, not_applied, rejected, unknown", code, o)
 		}
 	}
+	constants := []any{d.Input, d.Request.JSON, d.Request.Form}
+	for _, l := range []*Link{d.Check, d.Compensate} {
+		if l != nil {
+			constants = append(constants, l.Input)
+		}
+	}
+	if err := checkConstants(constants); err != nil {
+		return err
+	}
 	if _, err := d.schema(); err != nil {
 		return fmt.Errorf("input: %w", err)
 	}
@@ -283,6 +293,38 @@ func (d *Definition) validate() error {
 		_, isOutput := d.Output[parts[1]]
 		if parts[0] == "output" && !isOutput || parts[0] == "input" && !declares(d.Input, parts[1:]) {
 			return fmt.Errorf("sensitive: %s is not declared", p)
+		}
+	}
+	return nil
+}
+
+// checkConstants refuses what YAML reads as something JSON cannot repeat
+// exactly. It would reach the service changed, without anyone noticing.
+func checkConstants(v any) error {
+	switch v := v.(type) {
+	case map[string]any:
+		for k, x := range v {
+			if err := checkConstants(x); err != nil {
+				return fmt.Errorf("%s: %w", k, err)
+			}
+		}
+	case []any:
+		for _, x := range v {
+			if err := checkConstants(x); err != nil {
+				return err
+			}
+		}
+	case map[any]any:
+		for k := range v {
+			if _, ok := k.(string); !ok {
+				return fmt.Errorf("key %v must be text; write it in quotes", k)
+			}
+		}
+	case time.Time:
+		return errors.New("YAML reads this as a date; write it in quotes")
+	case float64:
+		if !(math.Abs(v) < 1<<63) {
+			return errors.New("this number cannot be kept exactly; write it in quotes")
 		}
 	}
 	return nil
@@ -477,7 +519,11 @@ func (d *Definition) completeInput(raw json.RawMessage, secret bool) (json.RawMe
 		}
 		return nil, fmt.Errorf("input does not match the schema: %w", err)
 	}
+	props, _ := d.Input["properties"].(map[string]any)
 	for k, v := range plain {
+		if p, _ := props[k].(map[string]any); p["default"] != nil {
+			v = p["default"] // plain has rounded large numbers
+		}
 		if _, given := exact[k]; !given {
 			exact[k] = v
 		}

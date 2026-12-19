@@ -243,3 +243,15 @@ func TestFailedWriteChangesNothing(t *testing.T) {
 		t.Fatal("a failed save moved the version")
 	}
 }
+
+// Such a time does not fit the column. It must not turn into one in the past.
+func TestDueInTheFarFuture(t *testing.T) {
+	s, _ := open(t)
+	tx := newTx(t, "t1", "", "")
+	must(t, s.Create(tx, tx.TakeEvents(), t0.AddDate(285, 0, 0)))
+	ids, next, err := s.Due(t0)
+	must(t, err)
+	if len(ids) != 0 || !next.After(t0.AddDate(200, 0, 0)) {
+		t.Fatalf("due now %v, next %v", ids, next)
+	}
+}
