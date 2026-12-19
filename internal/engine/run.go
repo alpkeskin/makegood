@@ -28,10 +28,11 @@ func (r *Run) start(check bool, prefix string, now time.Time) Attempt {
 	return a
 }
 
+// sends counts the requests made. first is the first one with the current key.
 func (r *Run) sends() (n int, first, last *Attempt) {
 	for i := range r.Attempts {
 		if a := &r.Attempts[i]; !a.Check {
-			if n++; first == nil {
+			if n++; first == nil && i >= r.KeyFrom {
 				first = a
 			}
 			last = a
@@ -89,6 +90,13 @@ func (r *Run) failedChecks() int {
 		n++
 	}
 	return n
+}
+
+// retry allows a new round of requests after a failure that is certain. The key
+// changes, because a service may answer the old one with its stored failure.
+func (r *Run) retry(p Policy, now time.Time) {
+	n, _, _ := r.sends()
+	r.Allowed, r.NextAt, r.KeyFrom = n+p.Retry.MaxAttempts, now, len(r.Attempts)
 }
 
 // record closes an attempt. It returns the outcome of the whole run when that

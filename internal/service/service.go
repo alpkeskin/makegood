@@ -329,23 +329,29 @@ func (s *Service) Run(ctx context.Context, who Identity, id string, r OperationR
 	}
 	limit := time.NewTimer(s.MaxWait)
 	defer limit.Stop()
-	for !restful(tx, op.ID) {
-		changed := s.runner.Changed(id)
-		if tx, err = s.store.Load(id); err != nil {
+	for again := true; again && !restful(tx, op.ID); {
+		if tx, again, err = s.await(ctx, id, op.ID, limit.C); err != nil {
 			return nil, err
 		}
-		if restful(tx, op.ID) {
-			break
-		}
-		select {
-		case <-changed:
-			continue
-		case <-limit.C:
-		case <-ctx.Done():
-		}
-		break
 	}
 	return &RunResult{TransactionID: id, State: tx.State, Operation: viewOp(tx.Op(op.ID))}, nil
+}
+
+// await loads the transaction and, if there is more to come, waits for its next
+// change. again is false when the time is up.
+func (s *Service) await(ctx context.Context, id, opID string, limit <-chan time.Time) (tx *engine.Transaction, again bool, err error) {
+	changed, done := s.runner.Changed(id)
+	defer done()
+	if tx, err = s.store.Load(id); err != nil || restful(tx, opID) {
+		return tx, false, err
+	}
+	select {
+	case <-changed:
+		return tx, true, nil
+	case <-limit:
+	case <-ctx.Done():
+	}
+	return tx, false, nil
 }
 
 // restful reports whether waiting longer would not tell the caller more.

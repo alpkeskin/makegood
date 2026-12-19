@@ -37,7 +37,7 @@ type Runner struct {
 
 	mu       sync.Mutex // one change at a time; the database has one writer anyway
 	stopping bool
-	waiting  map[string]chan struct{}
+	waiting  map[string]*waiter
 
 	calls  sync.WaitGroup
 	spawn  func(func()) // runs a call in the background
@@ -45,11 +45,16 @@ type Runner struct {
 	closed chan struct{} // closed when Run has been told to stop
 }
 
+type waiter struct {
+	saved chan struct{}
+	count int
+}
+
 // New takes over the store. Attempts that were running when the last process
 // ended become unknown here, before any new work can begin.
 func New(s Store, e executor.Executor, now func() time.Time, log *slog.Logger) (*Runner, error) {
 	r := &Runner{store: s, exec: e, now: func() time.Time { return now().UTC().Round(0) }, log: log,
-		waiting: map[string]chan struct{}{}, nudge: make(chan struct{}, 1), closed: make(chan struct{})}
+		waiting: map[string]*waiter{}, nudge: make(chan struct{}, 1), closed: make(chan struct{})}
 	r.spawn = func(f func()) { r.calls.Go(f) }
 	ids, err := s.Active()
 	if err != nil {
@@ -120,15 +125,23 @@ func (r *Runner) wake() {
 }
 
 // Changed returns a channel that closes the next time the transaction is saved.
-func (r *Runner) Changed(id string) <-chan struct{} {
+// Call done when no longer waiting.
+func (r *Runner) Changed(id string) (saved <-chan struct{}, done func()) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	ch := r.waiting[id]
-	if ch == nil {
-		ch = make(chan struct{})
-		r.waiting[id] = ch
+	w := r.waiting[id]
+	if w == nil {
+		w = &waiter{saved: make(chan struct{})}
+		r.waiting[id] = w
 	}
-	return ch
+	w.count++
+	return w.saved, func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if w.count--; w.count == 0 && r.waiting[id] == w {
+			delete(r.waiting, id)
+		}
+	}
 }
 
 // Create saves a new transaction and starts it.
@@ -237,8 +250,8 @@ func (r *Runner) save(tx *engine.Transaction, due time.Time, save saveFunc) erro
 		}
 		r.log.Info(e.Type, attrs...)
 	}
-	if ch := r.waiting[tx.ID]; ch != nil {
-		close(ch)
+	if w := r.waiting[tx.ID]; w != nil {
+		close(w.saved)
 		delete(r.waiting, tx.ID)
 	}
 	r.wake()

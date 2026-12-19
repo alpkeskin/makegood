@@ -109,6 +109,10 @@ type Attempt struct {
 // Run is one effectful call with its retries and checks. An operation has one
 // for going forward and one for compensating, and both follow the same rules.
 type Run struct {
+	// KeyFrom is the number of attempts made before a person last asked for a
+	// retry. Later attempts use a new idempotency key.
+	KeyFrom int `json:"key_from,omitempty"`
+
 	Attempts  []Attempt `json:"attempts,omitempty"`
 	Allowed   int       `json:"allowed,omitempty"`   // sends permitted so far; a manual retry raises it
 	Uncertain bool      `json:"uncertain,omitempty"` // a request was sent and its effect is not known

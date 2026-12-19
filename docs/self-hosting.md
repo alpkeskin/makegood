@@ -17,7 +17,7 @@ clients:
 
 Give each agent and each person their own client. Names appear in the history, so you can see who approved what. The command line acts as the first operator whose token it can read; `--client alice` picks one. Transaction keys belong to a client, so two clients can use the same key.
 
-Credentials for your APIs come from environment variables named in the catalog. makegood refuses to start when one is missing. It never stores, logs or returns their values.
+Credentials for your APIs come from environment variables named in the catalog. makegood refuses to start when one is missing. Unfinished transactions keep the definitions they were accepted with, so after renaming a variable, keep the old name set as well until they are finished. It never stores, logs or returns their values.
 
 ## Security
 

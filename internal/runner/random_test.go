@@ -44,6 +44,14 @@ func kindOf(name string) string {
 	return parts[1]
 }
 
+// effectOf drops the number that a retry adds to the key.
+func effectOf(key string) string {
+	if i := strings.LastIndexByte(key, '.'); key[i+1] >= '0' && key[i+1] <= '9' {
+		return key[:i]
+	}
+	return key
+}
+
 func (w *world) land(key, kind string) {
 	if strings.Contains(kind, "key") {
 		if at, seen := w.keys[key]; seen && time.Since(at) < 24*time.Hour {
@@ -51,7 +59,7 @@ func (w *world) land(key, kind string) {
 		}
 		w.keys[key] = time.Now()
 	}
-	w.effects[key]++
+	w.effects[effectOf(key)]++
 }
 
 func (w *world) settle() {

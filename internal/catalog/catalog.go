@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"maps"
 	"net/url"
 	"os"
@@ -105,9 +106,11 @@ func (c *Catalog) Hidden(name string) bool {
 }
 
 // EnvVars lists the environment variables that hold credentials.
-func (c *Catalog) EnvVars() []string {
+func (c *Catalog) EnvVars() []string { return envVars(maps.Values(c.ops)) }
+
+func envVars(defs iter.Seq[*Definition]) []string {
 	set := map[string]bool{}
-	for _, d := range c.ops {
+	for d := range defs {
 		for _, v := range append(slices.Collect(maps.Values(d.Request.Headers)), d.Request.Bearer) {
 			if name, ok := strings.CutPrefix(v, "env:"); ok {
 				set[name] = true

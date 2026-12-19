@@ -326,7 +326,7 @@ func (tx *Transaction) settleForward(now time.Time) {
 	switch {
 	case tx.Paused:
 		tx.move(Waiting, now)
-	case len(tx.Operations) == 0:
+	case len(tx.Operations) == 0 && tx.State != Waiting:
 	case tx.forwardActive():
 		tx.move(Running, now)
 	case tx.any(func(o *Operation) bool { return o.State == OpAwaitingApproval }):

@@ -34,7 +34,7 @@ Changes take effect after a restart. Work in progress keeps the definition it wa
 | `input` | A JSON Schema (draft 2020-12) for the input. Defaults at the top level are filled in. |
 | `request` | See below. |
 | `output` | The fields to keep from the response. Nothing else of it is stored. |
-| `idempotency` | `header` names the header for the key, `ttl` is how long the service remembers it. makegood makes the key and never uses it after `ttl`. |
+| `idempotency` | `header` names the header for the key, `ttl` is how long the service remembers it. makegood makes the key and never uses it after `ttl`. A retry that a person asks for after a definite failure gets a new key. |
 | `safe_to_repeat` | `true` if doing it twice is the same as doing it once. |
 | `check` | How to find out whether it happened. `operation` must have `effect: none`. `found` names the output that proves it; null, `false`, `0` and anything empty mean "not there". The check must declare every output of the operation it checks. `settle` is the longest time a lost request can still take effect. **If it is too short, a duplicate is possible.** |
 | `compensate` | The operation that counteracts this one. Its input can use `input` and `output`. |

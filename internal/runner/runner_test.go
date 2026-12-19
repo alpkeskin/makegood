@@ -195,11 +195,11 @@ func TestRunsToCompletionOnSQLite(t *testing.T) {
 	defer s.Close()
 	r, stop := start(t, s, executor.Func(ok))
 	defer stop()
-	changed := r.Changed("t1")
+	changed, _ := r.Changed("t1")
 	if err := r.Create(submitted(t, "t1", build(t, c, "a", "do.plain", ref("1")), build(t, c, "b", "do.plain", ref("2"), "a"))); err != nil {
 		t.Fatal(err)
 	}
-	for deadline := time.After(10 * time.Second); state(t, s, "t1") != engine.Completed; changed = r.Changed("t1") {
+	for deadline := time.After(10 * time.Second); state(t, s, "t1") != engine.Completed; changed, _ = r.Changed("t1") {
 		if state(t, s, "t1") == engine.Completed {
 			break
 		}
@@ -363,4 +363,92 @@ func TestUniqueValueTakenMidway(t *testing.T) {
 			t.Fatalf("%s, b %+v", tx.State, tx.Op("b"))
 		}
 	})
+}
+
+// A service may answer a known key with its stored first reply. After a definite
+// failure a person's retry must be a new request, with a key lifetime of its own.
+func TestManualRetryUsesANewKey(t *testing.T) {
+	for _, undo := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			c, s := simCatalog(t), newMem()
+			var keys []string
+			var outcomes []engine.Outcome
+			r, stop := start(t, s, executor.Func(func(ctx context.Context, call catalog.Call) engine.Result {
+				if undo && call.Def.Name == "do.key.key" {
+					return ok(ctx, call)
+				}
+				keys = append(keys, call.Key)
+				if n := len(keys) - 1; n < len(outcomes) {
+					return engine.Result{Outcome: outcomes[n]}
+				}
+				return ok(ctx, call)
+			}))
+			defer stop()
+			outcomes = []engine.Outcome{engine.Rejected, engine.Unknown}
+			tx, err := engine.New("t1", engine.Options{OnFailure: engine.PauseOnFailure, IdleTimeout: time.Hour}, nil, time.Now().UTC())
+			if !undo {
+				tx, err = engine.New("t1", engine.Options{OnFailure: engine.PauseOnFailure}, []engine.Operation{build(t, c, "a", "do.key.key", ref("1"))}, time.Now().UTC())
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := r.Create(tx); err != nil {
+				t.Fatal(err)
+			}
+			do := func(change func(*engine.Transaction) error) {
+				t.Helper()
+				if _, err := r.Do("t1", change); err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+			}
+			want := engine.Completed
+			if undo {
+				want = engine.Compensated
+				do(func(tx *engine.Transaction) error {
+					op := build(t, c, "a", "do.key.key", ref("1"))
+					if err := catalog.Prepare(tx, &op); err != nil {
+						return err
+					}
+					op.Prepared = true
+					_, _, err := engine.AddOperation(tx, op, time.Now().UTC())
+					return err
+				})
+				do(func(tx *engine.Transaction) error { return engine.Cancel(tx, "op", time.Now().UTC()) })
+			}
+			time.Sleep(30 * time.Hour) // longer than the first key lives
+			do(func(tx *engine.Transaction) error { return engine.RetryOperation(tx, "a", "op", time.Now().UTC()) })
+			time.Sleep(time.Minute)
+			synctest.Wait()
+			if got := state(t, s, "t1"); got != want || len(keys) != 3 || keys[0] == keys[1] || keys[1] != keys[2] {
+				t.Fatalf("undo=%v: %s with keys %q", undo, got, keys)
+			}
+		})
+	}
+}
+
+func TestWaitersAreForgotten(t *testing.T) {
+	c, s := simCatalog(t), newMem()
+	r, err := New(s, executor.Func(ok), time.Now, quiet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, done1 := r.Changed("t1")
+	ch, done2 := r.Changed("t1")
+	done1()
+	if err := r.Create(submitted(t, "t1", build(t, c, "a", "do.plain", ref("1")))); err != nil {
+		t.Fatal(err)
+	}
+	<-ch // the second waiter still hears about it
+	_, done3 := r.Changed("t1")
+	done2() // must not disturb the newer waiter
+	r.calls.Wait()
+	_, done4 := r.Changed("t1")
+	done3()
+	done4()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.waiting) != 0 {
+		t.Fatalf("%d left", len(r.waiting))
+	}
 }

@@ -320,3 +320,37 @@ func TestEachPersonActsAsThemselves(t *testing.T) {
 		}
 	}
 }
+
+// Unfinished work keeps its old definition, so it still needs the old variable.
+func TestServeNeedsTheCredentialsOfUnfinishedWork(t *testing.T) {
+	def := func(env string) string {
+		return `
+operations:
+  pay:
+    input: { required: [amount], properties: { amount: { type: number } } }
+    request: { method: POST, url: "http://127.0.0.1:1/pay", bearer: env:` + env + ` }
+    approval_above: { input.amount: 10 }
+`
+	}
+	t.Setenv("MG_OLD_NAME", "old-secret-value")
+	t.Setenv("MG_NEW_NAME", "new-secret-value")
+	cfg, _, stop := live(t, def("MG_OLD_NAME"))
+	id := post(t, cfg, "/v1/transactions", `{"operations":[{"id":"p","operation":"pay","input":{"amount":50}}]}`)["id"].(string)
+	stop()
+	write(t, filepath.Join(filepath.Dir(cfg), "catalog.yaml"), def("MG_NEW_NAME"))
+
+	serve := func() (int, string) {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		logs := &buffer{}
+		return Run(ctx, []string{"serve", "--config", cfg}, io.Discard, logs), logs.String()
+	}
+	t.Setenv("MG_OLD_NAME", "")
+	if code, errs := serve(); code != 1 || !strings.Contains(errs, "MG_OLD_NAME") || !strings.Contains(errs, id) || strings.Contains(errs, "secret-value") {
+		t.Fatalf("%d %s", code, errs)
+	}
+	t.Setenv("MG_OLD_NAME", "new-secret-value")
+	if code, errs := serve(); code != 0 {
+		t.Fatalf("%d %s", code, errs)
+	}
+}

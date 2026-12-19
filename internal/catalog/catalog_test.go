@@ -253,7 +253,7 @@ func TestCallFor(t *testing.T) {
 	ref, _ := c.Operation("r", "payment.refund", json.RawMessage(`{"payment_id":"p","amount":1}`))
 	a, _ := CallFor("tx", &ref, engine.Start{AttemptID: "r/f1"})
 	b, _ := CallFor("tx", &ref, engine.Start{AttemptID: "r/f2"})
-	if a.Key == "" || a.Key != b.Key || a.Key == idempotencyKey("tx", "r", true) || a.Key == idempotencyKey("tx2", "r", false) {
+	if a.Key == "" || a.Key != b.Key || a.Key == idempotencyKey("tx", "r", true, 0) || a.Key == idempotencyKey("tx2", "r", false, 0) {
 		t.Fatalf("keys %q %q", a.Key, b.Key)
 	}
 }

@@ -648,3 +648,9 @@ func TestCompensationsNeverOverlap(t *testing.T) {
 	s.do(RetryOperation(s.tx, "a", "op", s.now)).wantOpen("b")
 	s.reply("b", applied).wantOpen("a").reply("a", applied).want(Compensated)
 }
+
+func TestResumeOfAnEmptyTransactionIsNotWaiting(t *testing.T) {
+	s := interactive(t)
+	s.do(Pause(s.tx, "op", s.now)).want(Waiting).do(Resume(s.tx, "op", s.now)).want(Running)
+	s.add(op("a", plain())).wantOpen("a")
+}

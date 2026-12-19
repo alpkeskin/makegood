@@ -9,7 +9,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
         with: { go-version-file: go.mod }
-      - run: go test ./...
+      - run: go test -count=1 ./...
       - run: ./scripts/build.sh "$GITHUB_REF_NAME"
       # A draft, so a person looks at it before anyone can download it.
       - run: gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag --generate-notes

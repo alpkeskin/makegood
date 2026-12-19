@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -88,14 +89,38 @@ func validate(path string, out io.Writer) error {
 }
 
 func checkEnv(c *catalog.Catalog) error {
-	var missing []string
-	for _, name := range c.EnvVars() {
-		if os.Getenv(name) == "" {
-			missing = append(missing, name)
-		}
-	}
-	if len(missing) > 0 {
+	if missing := notSet(c.EnvVars()); len(missing) > 0 {
 		return errors.New("the catalog needs environment variables that are not set: " + strings.Join(missing, ", "))
+	}
+	return nil
+}
+
+func notSet(names []string) []string {
+	return slices.DeleteFunc(names, func(name string) bool { return os.Getenv(name) != "" })
+}
+
+// checkUnfinished does the same for accepted work, which keeps the definition it
+// was accepted with even after the catalog has changed.
+func checkUnfinished(st *store.Store) error {
+	ids, err := st.Active()
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		tx, err := st.Load(id)
+		if err != nil {
+			return err
+		}
+		for i := range tx.Operations {
+			names, err := catalog.EnvVars(&tx.Operations[i])
+			if err != nil {
+				return fmt.Errorf("transaction %s: %w", id, err)
+			}
+			if missing := notSet(names); len(missing) > 0 {
+				return fmt.Errorf("the unfinished transaction %s was accepted with an earlier catalog and needs environment variables that are not set: %s; if a credential was renamed, set the old name as well until the transaction is finished",
+					id, strings.Join(missing, ", "))
+			}
+		}
 	}
 	return nil
 }
@@ -121,6 +146,9 @@ func serve(ctx context.Context, path string, errOut io.Writer) error {
 		return err
 	}
 	defer st.Close()
+	if err := checkUnfinished(st); err != nil {
+		return err
+	}
 	// Take the port before recovery, so a wrong address changes nothing.
 	l, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {

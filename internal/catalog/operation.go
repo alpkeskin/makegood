@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -64,14 +65,19 @@ func (c *Catalog) Operation(id, name string, input json.RawMessage) (engine.Oper
 	return op, err
 }
 
+func (s *snapshot) definitions() []*Definition {
+	return slices.DeleteFunc([]*Definition{s.Main, s.Check, s.Undo, s.UndoCheck}, func(d *Definition) bool { return d == nil })
+}
+
 // secret reports whether any definition involved has sensitive fields.
 func (s *snapshot) secret() bool {
-	for _, d := range []*Definition{s.Main, s.Check, s.Undo, s.UndoCheck} {
-		if d != nil && len(d.Sensitive) > 0 {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(s.definitions(), func(d *Definition) bool { return len(d.Sensitive) > 0 })
+}
+
+// EnvVars lists the environment variables an accepted operation still needs.
+func EnvVars(op *engine.Operation) ([]string, error) {
+	s, err := read(op)
+	return envVars(slices.Values(s.definitions())), err
 }
 
 func read(op *engine.Operation) (snapshot, error) {
@@ -239,11 +245,15 @@ type Call struct {
 }
 
 // idempotencyKey cannot collide, because IDs never contain a dot.
-func idempotencyKey(txID, opID string, compensation bool) string {
+func idempotencyKey(txID, opID string, compensation bool, from int) string {
+	key := txID + "." + opID
 	if compensation {
-		return txID + "." + opID + ".compensate"
+		key += ".compensate"
 	}
-	return txID + "." + opID
+	if from > 0 {
+		key += "." + strconv.Itoa(from)
+	}
+	return key
 }
 
 // CallFor builds the call for an attempt. An error means nothing can be sent.
@@ -252,15 +262,15 @@ func CallFor(txID string, op *engine.Operation, start engine.Start) (Call, error
 	if err != nil {
 		return Call{}, err
 	}
-	def, input := s.Main, op.Input
+	def, input, run := s.Main, op.Input, op.Forward
 	secret := s.secret() || len(op.MaskedInput) > 0
 	if start.Compensation {
 		if input, err = linkInput(s.Main.Compensate, s.Undo, op.Input, op.Output, secret); err != nil {
 			return Call{}, fmt.Errorf("compensation input: %w", err)
 		}
-		def = s.Undo
+		def, run = s.Undo, op.Undo
 	}
-	call := Call{Def: def, Input: input, Key: idempotencyKey(txID, op.ID, start.Compensation)}
+	call := Call{Def: def, Input: input, Key: idempotencyKey(txID, op.ID, start.Compensation, run.KeyFrom)}
 	if start.Check {
 		target := s.Check
 		if start.Compensation {

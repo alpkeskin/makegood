@@ -308,15 +308,13 @@ func RetryOperation(tx *Transaction, opID, by string, now time.Time) error {
 	case op.Forward.Stuck || op.Undo.Stuck:
 		return &Error{"outcome_unknown", "the outcome of " + opID + " is unknown; find out what happened and resolve it first", opID}
 	case op.State == OpFailed && tx.Stop == "":
-		n, _, _ := op.Forward.sends()
-		op.Forward.Allowed, op.Forward.NextAt = n+op.Policy.Retry.MaxAttempts, now
+		op.Forward.retry(op.Policy, now)
 		tx.moveOp(op, OpPending, now)
 		if tx.PausedOnFailed {
 			tx.Paused, tx.PausedOnFailed, tx.Reason = false, false, ""
 		}
 	case op.State == OpCompensationFailed && !op.Kept:
-		n, _, _ := op.Undo.sends()
-		op.Undo.Allowed, op.Undo.NextAt = n+op.Compensation.Retry.MaxAttempts, now
+		op.Undo.retry(op.Compensation, now)
 		tx.moveOp(op, OpCompensating, now)
 	default:
 		return &Error{"not_retryable", "operation " + opID + " is " + string(op.State) + " and cannot be retried", opID}
