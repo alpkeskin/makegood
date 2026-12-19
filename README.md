@@ -55,16 +55,19 @@ A request goes out, the other system does the work, and the connection drops bef
   <img alt="A plain retry after a lost reply makes two refunds. makegood writes the refund down first, looks it up after the lost reply, and ends with one." src=".github/assets/retry-light.svg" width="100%">
 </picture>
 
-## Watch it recover
+## Try it
 
-The demo uses the same refund. You need [Go](https://go.dev/dl/) 1.26 or newer.
+With [Go](https://go.dev/dl/) 1.26 or newer:
 
 ```sh
 go install github.com/alpkeskin/makegood/cmd/makegood@latest
 makegood demo
 ```
 
-It kills makegood in the middle of the refund, starts it again, and counts the refunds that were really made:
+The demo really kills makegood in the middle of that refund, starts it again and counts the refunds: one with makegood, two with a plain retry. It needs no account and no configuration.
+
+<details>
+<summary>What the demo prints</summary>
 
 ```text
 With makegood
@@ -81,6 +84,8 @@ With a plain retry
   The refund was made, but the reply was lost. The agent tries again.
   Refunds made with a plain retry: 2
 ```
+
+</details>
 
 ## Put it between your agent and your APIs
 
@@ -134,11 +139,11 @@ An agent begins a transaction, runs operations and commits. If it fails, gives u
   <img alt="Everything worked: COMPLETED. A step failed: COMPENSATED, undone in reverse order. Nobody can tell what happened: REQUIRES_ATTENTION, a person decides." src=".github/assets/endings-light.svg" width="100%">
 </picture>
 
+An agent that never comes back counts as a failure after 15 quiet minutes. Three more cases:
+
 | When this happens | makegood does this |
 |---|---|
-| The agent crashes or loses its context | Finds the transaction again by its key, or undoes it after 15 quiet minutes |
 | makegood itself is killed | Treats calls in progress as unknown and settles them at the next start |
-| The agent asks for the same thing twice | Returns the first result instead of doing it again |
 | The amount is above your limit | Waits for a person, who approves it with one command |
 | Undoing a step fails | Says so. It never reports a half-undone transaction as undone |
 
