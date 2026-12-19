@@ -63,12 +63,33 @@ func (tx *Transaction) checkIdle(now time.Time, p *Plan) {
 			return
 		}
 	}
-	at := tx.LastActivity.Add(tx.IdleTimeout)
-	if now.Before(at) {
-		p.wake(at)
+	if !tx.idle(now) {
+		p.wake(tx.LastActivity.Add(tx.IdleTimeout))
 		return
 	}
+	if tx.approvedWhileAway() != nil {
+		return // settle hands it to a person
+	}
 	tx.stop(stopAbandoned, "no activity for "+tx.IdleTimeout.String())
+}
+
+// approvedWhileAway finds work a person approved and the agent has not followed
+// up on. They did not ask for it to be undone, so an idle transaction waits for
+// a person instead.
+func (tx *Transaction) approvedWhileAway() *Operation {
+	var found *Operation
+	for i := range tx.Operations {
+		if op := &tx.Operations[i]; op.Approved && op.State == OpSucceeded && op.hasEffect() {
+			found = op
+		} else if found != nil && op.CreatedAt.After(found.FinishedAt) {
+			found = nil
+		}
+	}
+	return found
+}
+
+func (tx *Transaction) idle(now time.Time) bool {
+	return !tx.Committed && tx.IdleTimeout > 0 && !now.Before(tx.LastActivity.Add(tx.IdleTimeout))
 }
 
 func settled(s OpState) bool { return s == OpSucceeded || s == OpFailed || s == OpSkipped }
@@ -328,13 +349,18 @@ func (tx *Transaction) settleForward(now time.Time) {
 		tx.move(Waiting, now)
 	case len(tx.Operations) == 0 && tx.State != Waiting:
 	case tx.forwardActive():
+		tx.Reason = ""
 		tx.move(Running, now)
 	case tx.any(func(o *Operation) bool { return o.State == OpAwaitingApproval }):
 		tx.move(Waiting, now)
 	case tx.Committed:
 		tx.Reason = ""
 		tx.move(Completed, now)
+	case tx.idle(now) && tx.approvedWhileAway() != nil:
+		tx.Reason = "operation " + tx.approvedWhileAway().ID + " was approved, but the agent did not continue; commit or compensate"
+		tx.move(RequiresAttention, now)
 	default:
+		tx.Reason = ""
 		tx.move(Running, now)
 	}
 }

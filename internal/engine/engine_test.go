@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -653,4 +654,39 @@ func TestResumeOfAnEmptyTransactionIsNotWaiting(t *testing.T) {
 	s := interactive(t)
 	s.do(Pause(s.tx, "op", s.now)).want(Waiting).do(Resume(s.tx, "op", s.now)).want(Running)
 	s.add(op("a", plain())).wantOpen("a")
+}
+
+// A person said yes while the agent was away. Undoing that unasked would
+// surprise them, so they decide what happens next.
+func TestWorkApprovedWhileTheAgentIsAwayIsLeftToAPerson(t *testing.T) {
+	approvedLate := func(r Result) *sim {
+		s := interactive(t)
+		s.prep = func(_ *Transaction, o *Operation) error { o.NeedsApproval = o.ID == "pay"; return nil }
+		s.add(op("note", plain())).reply("note", applied).add(op("pay", plain())).want(Waiting)
+		s.after(3 * time.Hour).want(Waiting)
+		return s.do(Approve(s.tx, "pay", "boss", s.now)).reply("pay", r)
+	}
+	s := approvedLate(applied).after(15*time.Minute - time.Second).want(Running)
+	s.after(time.Second).want(RequiresAttention).wantOpen()
+	if !strings.Contains(s.tx.Reason, "pay") || !s.wake.IsZero() {
+		t.Fatalf("reason %q, wake %v", s.tx.Reason, s.wake)
+	}
+	s.after(100 * time.Hour).want(RequiresAttention)
+	s.do(Commit(s.tx, nil, "boss", s.now)).want(Completed)
+
+	s = approvedLate(applied).after(time.Hour).want(RequiresAttention)
+	s.do(Compensate(s.tx, "boss", s.now)).want(Compensating).reply("pay", applied).reply("note", applied).want(Compensated)
+
+	s = approvedLate(applied).after(time.Hour)
+	s.do(Pause(s.tx, "boss", s.now)).want(Waiting).do(Resume(s.tx, "boss", s.now)).want(Running).after(time.Hour).want(RequiresAttention)
+
+	// The agent comes back, continues and leaves again: now it is abandoned.
+	s = approvedLate(applied).after(time.Hour).add(op("more", plain())).want(Running)
+	if s.tx.Reason != "" {
+		t.Fatalf("stale reason %q", s.tx.Reason)
+	}
+	s.reply("more", applied).after(time.Hour).want(Compensating)
+
+	// Nothing was achieved by the approval, so there is nothing to keep.
+	approvedLate(rejected).after(time.Hour).want(Compensating)
 }

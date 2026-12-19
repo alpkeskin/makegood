@@ -35,6 +35,7 @@ Decide
   makegood resolve TRANSACTION OPERATION OUTCOME [--output JSON]
                                    OUTCOME is what you found out: applied,
                                    not_applied, compensated or kept
+  makegood commit TRANSACTION [--accept-failed OPERATION,...]
   makegood compensate TRANSACTION
   makegood pause TRANSACTION
   makegood resume TRANSACTION
@@ -86,7 +87,7 @@ func command(ctx context.Context, name string, args []string, out, errOut io.Wri
 	cfgPath := fs.String("config", "makegood.yaml", "")
 	asJSON := fs.Bool("json", false, "")
 	as := fs.String("client", "", "")
-	state, limit, reason, output, apiOnly := new(string), new(int), new(string), new(string), new(bool)
+	state, limit, reason, output, accept, apiOnly := new(string), new(int), new(string), new(string), new(string), new(bool)
 
 	var want []string // names of the arguments
 	switch name {
@@ -105,6 +106,9 @@ func command(ctx context.Context, name string, args []string, out, errOut io.Wri
 		state, limit = fs.String("state", "", ""), fs.Int("limit", 20, "")
 	case "show", "events", "compensate", "pause", "resume":
 		want = []string{"TRANSACTION"}
+	case "commit":
+		want = []string{"TRANSACTION"}
+		accept = fs.String("accept-failed", "", "")
 	case "approve", "retry":
 		want = []string{"TRANSACTION", "OPERATION"}
 	case "reject":
@@ -163,11 +167,15 @@ func command(ctx context.Context, name string, args []string, out, errOut io.Wri
 		return r.show(out, given[0], *asJSON)
 	case "events":
 		return r.events(out, given[0], *asJSON)
-	case "compensate", "pause", "resume":
-		fmt.Fprintf(errOut, "acting as %s\n", who)
-		return r.act(out, txPath(given[0])+"/"+name, nil, *asJSON)
 	}
 	body := map[string]any{}
+	if len(want) == 1 {
+		if *accept != "" {
+			body["accept_failed"] = strings.Split(*accept, ",")
+		}
+		fmt.Fprintf(errOut, "acting as %s\n", who)
+		return r.act(out, txPath(given[0])+"/"+name, body, *asJSON)
+	}
 	switch name {
 	case "reject":
 		body["reason"] = *reason

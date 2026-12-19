@@ -354,3 +354,26 @@ operations:
 		t.Fatalf("%d %s", code, errs)
 	}
 }
+
+func TestAPersonCanCommit(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/bad" {
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer api.Close()
+	cfg, _, _ := live(t, `
+operations:
+  good: { request: { method: POST, url: "`+api.URL+`/good" } }
+  bad: { request: { method: POST, url: "`+api.URL+`/bad" } }
+`)
+	id := post(t, cfg, "/v1/transactions", `{}`)["id"].(string)
+	post(t, cfg, "/v1/transactions/"+id+"/operations", `{"id":"g","operation":"good"}`)
+	post(t, cfg, "/v1/transactions/"+id+"/operations", `{"id":"b1","operation":"bad"}`)
+	if code, _, errs := run(t, "commit", id, "--config", cfg); code != 1 || !strings.Contains(errs, "b1") {
+		t.Fatalf("%d %s", code, errs)
+	}
+	if code, out, errs := run(t, "commit", id, "--accept-failed", "b1", "--config", cfg); code != 0 || !strings.Contains(out, "COMPLETED") || !strings.Contains(errs, "acting as ops") {
+		t.Fatalf("%d %s%s", code, out, errs)
+	}
+}

@@ -10,7 +10,7 @@
 
 ## Two ways to use a transaction
 
-**Interactive.** Begin, run operations one at a time while reading the results, then commit or cancel. This suits agents. If nothing happens for 15 minutes (`idle_timeout`), makegood treats the transaction as abandoned and compensates it. Waiting for an approval does not count.
+**Interactive.** Begin, run operations one at a time while reading the results, then commit or cancel. This suits agents. If nothing happens for 15 minutes (`idle_timeout`), makegood treats the transaction as abandoned and compensates it. Waiting for an approval does not count. If a person approved something and the agent did not continue after it succeeded, makegood does not undo it. The transaction becomes `REQUIRES_ATTENTION` and a person commits or compensates it.
 
 **Submitted.** Send all operations in one request. makegood runs them by itself, independent ones in parallel. `depends_on` sets the order, and inputs can use earlier outputs: `"${operations.ticket.output.id}"`.
 
@@ -89,4 +89,5 @@ The last five are final.
 | A reply lacked an output | `makegood resolve TX OP applied --output '{"id":"..."}'` |
 | A compensation failed | `makegood retry TX OP`, or undo it by hand and `makegood resolve TX OP compensated` |
 | An effect has no compensation | Undo it by hand and resolve it as `compensated`, or leave it with `kept` |
+| Approved work is done, but the agent is gone | `makegood commit TX` to keep everything, or `makegood compensate TX` to undo it |
 | An approval is waiting | `makegood approve TX OP` or `makegood reject TX OP` |
