@@ -176,6 +176,7 @@ type Options struct {
 	Key                   string            `json:"key,omitempty"`
 	ParentID              string            `json:"parent_id,omitempty"`
 	Owner                 string            `json:"owner,omitempty"`
+	Fingerprint           string            `json:"fingerprint,omitempty"` // of the request that created it
 	Metadata              map[string]string `json:"metadata,omitempty"`
 	OnFailure             string            `json:"on_failure,omitempty"`
 	OnCompensationFailure string            `json:"on_compensation_failure,omitempty"`

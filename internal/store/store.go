@@ -1,0 +1,468 @@
+// Package store keeps transactions and their events in SQLite.
+package store
+
+import (
+	"crypto/sha256"
+	"database/sql"
+	_ "embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	_ "modernc.org/sqlite"
+
+	"github.com/alpkeskin/makegood/internal/engine"
+)
+
+//go:embed schema.sql
+var schema string
+
+const schemaVersion = 1
+
+var (
+	ErrNotFound = errors.New("transaction not found")
+	ErrStale    = errors.New("the transaction changed since it was loaded")
+)
+
+// KeyTaken means the owner already has a transaction with this key.
+type KeyTaken struct{ ID string }
+
+func (e *KeyTaken) Error() string { return "the key belongs to transaction " + e.ID }
+
+// UniqueTaken means another operation holds the unique value.
+type UniqueTaken struct{ OperationID, Name, HolderTx, HolderOp string }
+
+func (e *UniqueTaken) Error() string {
+	return fmt.Sprintf("another %s for the same target already ran or is running", e.Name)
+}
+
+type Store struct{ db *sql.DB }
+
+// Open opens or creates the database and locks it for this process. The lock
+// disappears with the process, so a crash never leaves it behind.
+func Open(path string) (*Store, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(abs, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	f.Close()
+
+	slash := filepath.ToSlash(abs)
+	if !strings.HasPrefix(slash, "/") {
+		slash = "/" + slash // Windows drive letters
+	}
+	dsn := "file://" + (&url.URL{Path: slash}).EscapedPath() +
+		"?_pragma=locking_mode(EXCLUSIVE)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=fullfsync(1)&_pragma=foreign_keys(1)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	s := &Store{db: db}
+	if err := s.init(); err != nil {
+		db.Close()
+		if strings.Contains(err.Error(), "SQLITE_BUSY") || strings.Contains(err.Error(), "locked") {
+			return nil, fmt.Errorf("%s is already in use by another makegood process", path)
+		}
+		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
+	return s, nil
+}
+
+func (s *Store) init() error {
+	// A write takes the exclusive lock now instead of at the first transaction.
+	if _, err := s.db.Exec("BEGIN EXCLUSIVE; COMMIT"); err != nil {
+		return err
+	}
+	var v int
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&v); err != nil {
+		return err
+	}
+	switch v {
+	case schemaVersion:
+		return nil
+	case 0:
+		_, err := s.db.Exec("BEGIN;" + schema + "COMMIT;")
+		return err
+	}
+	return fmt.Errorf("the database has version %d, this makegood knows version %d", v, schemaVersion)
+}
+
+func (s *Store) Close() error { return s.db.Close() }
+
+func dueValue(t time.Time) any {
+	if t.IsZero() {
+		return nil
+	}
+	return t.UnixNano()
+}
+
+func txData(tx *engine.Transaction) (string, error) {
+	row := *tx
+	row.Operations = nil
+	b, err := json.Marshal(&row)
+	return string(b), err
+}
+
+// Create saves a new transaction with its events. due is when the runner
+// should look at it again.
+func (s *Store) Create(tx *engine.Transaction, events []engine.Event, due time.Time) error {
+	return s.write(tx, events, due, func(q *sql.Tx, data string) error {
+		res, err := q.Exec(`INSERT INTO transactions (id, owner, key, state, version, due_at, final, last_hash, data)
+			VALUES (?, ?, ?, ?, 1, ?, ?, '', ?) ON CONFLICT (owner, key) WHERE key <> '' DO NOTHING`,
+			tx.ID, tx.Owner, tx.Key, tx.State, dueValue(due), tx.State.Final(), data)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 1 {
+			return nil
+		}
+		taken := &KeyTaken{}
+		if err := q.QueryRow(`SELECT id FROM transactions WHERE owner = ? AND key = ?`, tx.Owner, tx.Key).Scan(&taken.ID); err != nil {
+			return err
+		}
+		return taken
+	})
+}
+
+// Save writes a changed transaction with its events, or nothing at all.
+func (s *Store) Save(tx *engine.Transaction, events []engine.Event, due time.Time) error {
+	return s.write(tx, events, due, func(q *sql.Tx, data string) error {
+		res, err := q.Exec(`UPDATE transactions SET state = ?, version = version + 1, due_at = ?, final = ?, data = ?
+			WHERE id = ? AND version = ?`, tx.State, dueValue(due), tx.State.Final(), data, tx.ID, tx.Version)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return ErrStale
+		}
+		return nil
+	})
+}
+
+func (s *Store) write(tx *engine.Transaction, events []engine.Event, due time.Time, head func(*sql.Tx, string) error) error {
+	data, err := txData(tx)
+	if err != nil {
+		return err
+	}
+	q, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer q.Rollback()
+	if err := head(q, data); err != nil {
+		return err
+	}
+	if err := writeOperations(q, tx); err != nil {
+		return err
+	}
+	if err := writeUnique(q, tx); err != nil {
+		return err
+	}
+	if err := writeEvents(q, tx.ID, events); err != nil {
+		return err
+	}
+	if err := q.Commit(); err != nil {
+		return err
+	}
+	tx.Version++
+	return nil
+}
+
+func writeOperations(q *sql.Tx, tx *engine.Transaction) error {
+	for i := range tx.Operations {
+		op := tx.Operations[i]
+		runs := [2][]engine.Attempt{op.Forward.Attempts, op.Undo.Attempts}
+		op.Forward.Attempts, op.Undo.Attempts = nil, nil
+		data, err := json.Marshal(&op)
+		if err != nil {
+			return err
+		}
+		if _, err := q.Exec(`INSERT INTO operations (transaction_id, id, position, name, state, data) VALUES (?, ?, ?, ?, ?, ?)
+			ON CONFLICT DO UPDATE SET state = excluded.state, data = excluded.data WHERE data <> excluded.data`,
+			tx.ID, op.ID, i, op.Name, op.State, string(data)); err != nil {
+			return err
+		}
+		for c, attempts := range runs {
+			for n, a := range attempts {
+				data, err := json.Marshal(&a)
+				if err != nil {
+					return err
+				}
+				if _, err := q.Exec(`INSERT INTO attempts (transaction_id, operation_id, compensation, number, data) VALUES (?, ?, ?, ?, ?)
+					ON CONFLICT DO UPDATE SET data = excluded.data WHERE data <> excluded.data`,
+					tx.ID, op.ID, c, n, string(data)); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func writeUnique(q *sql.Tx, tx *engine.Transaction) error {
+	for i := range tx.Operations {
+		if op := &tx.Operations[i]; op.UniqueValue != "" && !op.HoldsUnique() {
+			if _, err := q.Exec(`DELETE FROM unique_values WHERE name = ? AND value = ? AND transaction_id = ? AND operation_id = ?`,
+				op.Name, op.UniqueValue, tx.ID, op.ID); err != nil {
+				return err
+			}
+		}
+	}
+	for i := range tx.Operations {
+		op := &tx.Operations[i]
+		if !op.HoldsUnique() {
+			continue
+		}
+		if _, err := q.Exec(`INSERT INTO unique_values (name, value, transaction_id, operation_id) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+			op.Name, op.UniqueValue, tx.ID, op.ID); err != nil {
+			return err
+		}
+		taken := UniqueTaken{OperationID: op.ID, Name: op.Name}
+		if err := q.QueryRow(`SELECT transaction_id, operation_id FROM unique_values WHERE name = ? AND value = ?`,
+			op.Name, op.UniqueValue).Scan(&taken.HolderTx, &taken.HolderOp); err != nil {
+			return err
+		}
+		if taken.HolderTx != tx.ID || taken.HolderOp != op.ID {
+			return &taken
+		}
+	}
+	return nil
+}
+
+func writeEvents(q *sql.Tx, txID string, events []engine.Event) error {
+	if len(events) == 0 {
+		return nil
+	}
+	var last string
+	if err := q.QueryRow(`SELECT last_hash FROM transactions WHERE id = ?`, txID).Scan(&last); err != nil {
+		return err
+	}
+	for _, e := range events {
+		data := "{}"
+		if len(e.Data) > 0 {
+			b, err := json.Marshal(e.Data)
+			if err != nil {
+				return err
+			}
+			data = string(b)
+		}
+		at := e.Time.UTC().Format(time.RFC3339Nano)
+		last = eventHash(last, txID, e.OperationID, e.Type, at, data)
+		if _, err := q.Exec(`INSERT INTO events (transaction_id, operation_id, type, time, data, hash) VALUES (?, ?, ?, ?, ?, ?)`,
+			txID, e.OperationID, e.Type, at, data, last); err != nil {
+			return err
+		}
+	}
+	_, err := q.Exec(`UPDATE transactions SET last_hash = ? WHERE id = ?`, last, txID)
+	return err
+}
+
+func eventHash(fields ...string) string {
+	b, _ := json.Marshal(fields) // unambiguous separation of the fields
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func (s *Store) Load(id string) (*engine.Transaction, error) {
+	q, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer q.Rollback()
+	var data string
+	var version int64
+	err = q.QueryRow(`SELECT data, version FROM transactions WHERE id = ?`, id).Scan(&data, &version)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	tx := &engine.Transaction{}
+	if err := json.Unmarshal([]byte(data), tx); err != nil {
+		return nil, err
+	}
+	tx.Version = version
+	if err := scan(q, func(row *sql.Rows) error {
+		var op engine.Operation
+		if err := scanJSON(row, &op); err != nil {
+			return err
+		}
+		tx.Operations = append(tx.Operations, op)
+		return nil
+	}, `SELECT data FROM operations WHERE transaction_id = ? ORDER BY position`, id); err != nil {
+		return nil, err
+	}
+	return tx, scan(q, func(row *sql.Rows) error {
+		var opID, data string
+		var compensation bool
+		var a engine.Attempt
+		if err := row.Scan(&opID, &compensation, &data); err != nil {
+			return err
+		}
+		if err := json.Unmarshal([]byte(data), &a); err != nil {
+			return err
+		}
+		run := &tx.Op(opID).Forward
+		if compensation {
+			run = &tx.Op(opID).Undo
+		}
+		run.Attempts = append(run.Attempts, a)
+		return nil
+	}, `SELECT operation_id, compensation, data FROM attempts WHERE transaction_id = ? ORDER BY operation_id, compensation, number`, id)
+}
+
+type querier interface {
+	Query(string, ...any) (*sql.Rows, error)
+}
+
+func scan(q querier, each func(*sql.Rows) error, query string, args ...any) error {
+	rows, err := q.Query(query, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := each(rows); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+func scanJSON(row *sql.Rows, v any) error {
+	var data string
+	if err := row.Scan(&data); err != nil {
+		return err
+	}
+	return json.Unmarshal([]byte(data), v)
+}
+
+type ListFilter struct {
+	Owner  string
+	State  engine.TxState
+	Before string // an ID; IDs sort by creation time
+	Limit  int
+}
+
+// List returns the newest transactions first, without their operations.
+func (s *Store) List(f ListFilter) ([]engine.Transaction, error) {
+	var out []engine.Transaction
+	err := scan(s.db, func(row *sql.Rows) error {
+		var tx engine.Transaction
+		if err := scanJSON(row, &tx); err != nil {
+			return err
+		}
+		out = append(out, tx)
+		return nil
+	}, `SELECT data FROM transactions WHERE (?1 = '' OR owner = ?1) AND (?2 = '' OR state = ?2) AND (?3 = '' OR id < ?3)
+		ORDER BY id DESC LIMIT ?4`, f.Owner, f.State, f.Before, f.Limit)
+	return out, err
+}
+
+func (s *Store) ids(query string, args ...any) ([]string, error) {
+	var out []string
+	err := scan(s.db, func(row *sql.Rows) error {
+		var id string
+		if err := row.Scan(&id); err != nil {
+			return err
+		}
+		out = append(out, id)
+		return nil
+	}, query, args...)
+	return out, err
+}
+
+// Active lists every transaction that has not finished.
+func (s *Store) Active() ([]string, error) {
+	return s.ids(`SELECT id FROM transactions WHERE final = 0 ORDER BY id`)
+}
+
+// Due lists the transactions whose time has come, and when the next one is due.
+func (s *Store) Due(now time.Time) (ids []string, next time.Time, err error) {
+	ids, err = s.ids(`SELECT id FROM transactions WHERE due_at <= ? ORDER BY due_at`, now.UnixNano())
+	if err != nil {
+		return nil, next, err
+	}
+	var at sql.NullInt64
+	err = s.db.QueryRow(`SELECT min(due_at) FROM transactions WHERE due_at > ?`, now.UnixNano()).Scan(&at)
+	if at.Valid {
+		next = time.Unix(0, at.Int64).UTC()
+	}
+	return ids, next, err
+}
+
+type Event struct {
+	Seq           int64  `json:"id"`
+	TransactionID string `json:"transaction_id"`
+	engine.Event
+	Hash string `json:"hash"`
+}
+
+type EventFilter struct {
+	TransactionID string
+	Owner         string
+	After         int64
+	Limit         int
+}
+
+func (s *Store) Events(f EventFilter) ([]Event, error) {
+	var out []Event
+	err := s.events(f, func(e Event, _, _ string) error {
+		out = append(out, e)
+		return nil
+	})
+	return out, err
+}
+
+func (s *Store) events(f EventFilter, each func(e Event, at, data string) error) error {
+	return scan(s.db, func(row *sql.Rows) error {
+		var e Event
+		var at, data string
+		if err := row.Scan(&e.Seq, &e.TransactionID, &e.OperationID, &e.Type, &at, &data, &e.Hash); err != nil {
+			return err
+		}
+		var err error
+		if e.Time, err = time.Parse(time.RFC3339Nano, at); err != nil {
+			return err
+		}
+		if err := json.Unmarshal([]byte(data), &e.Data); err != nil {
+			return err
+		}
+		return each(e, at, data)
+	}, `SELECT e.seq, e.transaction_id, e.operation_id, e.type, e.time, e.data, e.hash FROM events e
+		WHERE e.seq > ?1 AND (?2 = '' OR e.transaction_id = ?2)
+		AND (?3 = '' OR e.transaction_id IN (SELECT id FROM transactions WHERE owner = ?3))
+		ORDER BY e.seq LIMIT ?4`, f.After, f.TransactionID, f.Owner, f.Limit)
+}
+
+// Verify recomputes the event chain of a transaction. It finds edits and
+// removals, but not a rewrite by someone who recomputed the whole chain.
+func (s *Store) Verify(txID string) error {
+	var want, last string
+	if err := s.db.QueryRow(`SELECT last_hash FROM transactions WHERE id = ?`, txID).Scan(&want); err != nil {
+		return err
+	}
+	err := s.events(EventFilter{TransactionID: txID, Limit: -1}, func(e Event, at, data string) error {
+		last = eventHash(last, txID, e.OperationID, e.Type, at, data)
+		if last != e.Hash {
+			return fmt.Errorf("event %d of transaction %s does not match its hash", e.Seq, txID)
+		}
+		return nil
+	})
+	if err == nil && last != want {
+		err = fmt.Errorf("the newest events of transaction %s are missing", txID)
+	}
+	return err
+}
