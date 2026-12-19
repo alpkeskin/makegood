@@ -119,7 +119,7 @@ func demoMakegood(ctx context.Context, out io.Writer, say func(string, ...any)) 
 		return 0, err
 	}
 	var r remote
-	if r.url, r.token, err = cfg.operator(); err != nil {
+	if r.url, _, r.token, err = cfg.operator(""); err != nil {
 		return 0, err
 	}
 

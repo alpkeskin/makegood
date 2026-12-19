@@ -126,8 +126,10 @@ type Operation struct {
 	Policy        Policy          `json:"policy"`
 	Compensation  Policy          `json:"compensation"`
 	Definition    json.RawMessage `json:"definition,omitempty"` // opaque to the engine
+	Outputs       []string        `json:"outputs,omitempty"`    // names of the declared outputs
 	State         OpState         `json:"state"`
-	Prepared      bool            `json:"prepared,omitempty"` // input is final
+	Prepared      bool            `json:"prepared,omitempty"`     // input is final
+	MaskedInput   [][]string      `json:"masked_input,omitempty"` // fields filled from sensitive outputs
 	UniqueValue   string          `json:"unique_value,omitempty"`
 	NeedsApproval bool            `json:"needs_approval,omitempty"`
 	Approved      bool            `json:"approved,omitempty"`

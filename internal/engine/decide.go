@@ -210,13 +210,14 @@ func (tx *Transaction) forwardActive() bool {
 // compensateNext keeps at most one compensation going, in reverse dependency
 // order with the latest completion first.
 func (tx *Transaction) compensateNext(now time.Time, p *Plan) {
+	if tx.any(func(o *Operation) bool { return o.Undo.open() != nil }) {
+		return
+	}
 	blocked := false
 	for i := range tx.Operations {
 		op := &tx.Operations[i]
-		if op.State == OpCompensating && !op.Undo.Stuck {
-			if op.Undo.open() != nil || tx.undo(op, now, p) {
-				return
-			}
+		if op.State == OpCompensating && !op.Undo.Stuck && tx.undo(op, now, p) {
+			return
 		}
 		blocked = blocked || op.State == OpCompensationFailed && !op.Kept || op.State == OpCompensating
 	}

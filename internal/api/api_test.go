@@ -297,7 +297,7 @@ func TestUnknownOutcomeGivesGuidanceThenAPersonResolves(t *testing.T) {
 	p := "/v1/transactions/" + id + "/operations/op1/"
 	s.want(s.do("tok-op", "POST", p+"retry", ""), 409, "outcome_unknown")
 	s.want(s.do("tok-op", "POST", p+"resolve", `{"outcome":"maybe"}`), 400, "invalid_resolution")
-	s.want(s.do("tok-op", "POST", p+"resolve", `{"outcome":"applied","output":{"id":"T7"}}`), 200, "")
+	s.want(s.do("tok-op", "POST", p+"resolve", `{"outcome":"applied","output":{"id":"T7","secret":null}}`), 200, "")
 	if r := s.do("tok-a", "GET", "/v1/transactions/"+id, ""); r.get("operations.0.output.id") != "T7" || r.get("state") != "RUNNING" {
 		t.Fatal(r.Body)
 	}

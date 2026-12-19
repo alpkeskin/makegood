@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -84,8 +85,8 @@ func (tx *Transaction) checkGraph() error {
 
 func sameCall(a, b *Operation) bool { return a.Name == b.Name && SameJSON(a.Input, b.Input) }
 
-// SameJSON compares two documents, ignoring key order and white space. Numbers
-// are compared as written, so large ones are never rounded.
+// SameJSON compares two documents by value. Key order, white space and the way a
+// number is written do not matter.
 func SameJSON(a, b json.RawMessage) bool { return bytes.Equal(CanonicalJSON(a), CanonicalJSON(b)) }
 
 // CanonicalJSON writes a document in one fixed way. Invalid JSON is returned as is.
@@ -96,8 +97,52 @@ func CanonicalJSON(raw json.RawMessage) []byte {
 	if d.Decode(&v) != nil {
 		return raw
 	}
-	out, _ := json.Marshal(v)
+	out, _ := json.Marshal(sameNumbers(v))
 	return out
+}
+
+// sameNumbers rewrites every number so that equal ones look equal. It works on
+// the digits, because converting could round large numbers.
+func sameNumbers(v any) any {
+	switch v := v.(type) {
+	case map[string]any:
+		for k := range v {
+			v[k] = sameNumbers(v[k])
+		}
+	case []any:
+		for i := range v {
+			v[i] = sameNumbers(v[i])
+		}
+	case json.Number:
+		return canonicalNumber(string(v))
+	}
+	return v
+}
+
+func canonicalNumber(s string) json.Number {
+	digits, negative := strings.CutPrefix(s, "-")
+	exp := 0
+	if i := strings.IndexAny(digits, "eE"); i >= 0 {
+		n, err := strconv.Atoi(digits[i+1:])
+		if err != nil || n > 1e9 || n < -1e9 {
+			return json.Number(s)
+		}
+		digits, exp = digits[:i], n
+	}
+	whole, fraction, _ := strings.Cut(digits, ".")
+	digits = strings.TrimLeft(whole+fraction, "0")
+	if digits == "" {
+		return "0"
+	}
+	trimmed := strings.TrimRight(digits, "0")
+	exp += len(digits) - len(trimmed) - len(fraction)
+	if exp != 0 {
+		trimmed += "e" + strconv.Itoa(exp)
+	}
+	if negative {
+		trimmed = "-" + trimmed
+	}
+	return json.Number(trimmed)
 }
 
 // AddOperation adds work to an interactive transaction. If the same operation
@@ -305,6 +350,11 @@ func Resolve(tx *Transaction, opID, found string, output json.RawMessage, by str
 	switch found {
 	case ResolvedApplied, ResolvedNotApplied:
 		yes := found == ResolvedApplied
+		if yes && (op.Forward.Stuck || !op.Undo.Stuck && op.OutputMissing) {
+			if err := needOutputs(op, output); err != nil {
+				return err
+			}
+		}
 		switch {
 		case op.Forward.Stuck && yes:
 			op.Forward.Stuck, op.Forward.Uncertain = false, false
@@ -337,10 +387,27 @@ func Resolve(tx *Transaction, opID, found string, output json.RawMessage, by str
 			return nothing
 		}
 		op.Kept = true
+		if op.State == OpCompensating {
+			op.Undo.Stuck, op.Undo.Uncertain = false, false
+			tx.failUndo(op, "the outcome of the compensation is unknown", now)
+		}
 	default:
 		return &Error{"invalid_resolution", "resolution must be applied, not_applied, compensated or kept", opID}
 	}
 	tx.emit(now, opID, "operation.resolved", map[string]any{"by": by, "found": found})
+	return nil
+}
+
+// needOutputs makes sure a person does not forget what later steps and the
+// compensation rely on. A value nobody can find is given as null.
+func needOutputs(op *Operation, output json.RawMessage) error {
+	var given map[string]json.RawMessage
+	_ = json.Unmarshal(output, &given)
+	for _, name := range op.Outputs {
+		if _, ok := given[name]; !ok {
+			return &Error{"output_needed", fmt.Sprintf("operation %s declares the outputs %s; give all of them, with null for one that cannot be found", op.ID, strings.Join(op.Outputs, ", ")), op.ID}
+		}
+	}
 	return nil
 }
 

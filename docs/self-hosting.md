@@ -15,7 +15,7 @@ clients:
   - { name: alice, role: operator, token: "env:ALICE_TOKEN" }
 ```
 
-Give each agent and each person their own client. Names appear in the history, so you can see who approved what. Transaction keys belong to a client, so two clients can use the same key.
+Give each agent and each person their own client. Names appear in the history, so you can see who approved what. The command line acts as the first operator whose token it can read; `--client alice` picks one. Transaction keys belong to a client, so two clients can use the same key.
 
 Credentials for your APIs come from environment variables named in the catalog. makegood refuses to start when one is missing. It never stores, logs or returns their values.
 

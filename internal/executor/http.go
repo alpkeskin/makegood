@@ -101,15 +101,46 @@ func interpret(c catalog.Call, resp *http.Response) engine.Result {
 	}
 	r.Output, r.OutputMissing = c.Def.ReadOutput(body)
 	if c.Found != "" {
-		if !readable {
+		if _, expected := c.Def.Status[resp.StatusCode]; !readable && !expected {
 			r.Outcome, r.Error = engine.Unknown, "the check returned something that is not JSON"
 			return r
 		}
 		var out map[string]any
 		_ = json.Unmarshal(r.Output, &out)
-		r.Found = out[strings.TrimPrefix(c.Found, "output.")] != nil
+		r.Found = !saysNo(out[strings.TrimPrefix(c.Found, "output.")])
+		// The operation gets the outputs it declares, not all that the check has.
+		if c.Outputs != nil {
+			kept := map[string]any{}
+			exact := map[string]json.RawMessage{}
+			_ = json.Unmarshal(r.Output, &exact)
+			r.OutputMissing = false
+			for _, name := range c.Outputs {
+				kept[name] = exact[name]
+				r.OutputMissing = r.OutputMissing || out[name] == nil
+			}
+			r.Output, _ = json.Marshal(kept)
+		}
 	}
 	return r
+}
+
+// saysNo recognises the ways a service says that something is not there.
+func saysNo(v any) bool {
+	switch v := v.(type) {
+	case nil:
+		return true
+	case bool:
+		return !v
+	case float64:
+		return v == 0
+	case string:
+		return v == ""
+	case []any:
+		return len(v) == 0
+	case map[string]any:
+		return len(v) == 0
+	}
+	return false
 }
 
 func classify(code int) engine.Outcome {

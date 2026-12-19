@@ -221,3 +221,41 @@ func TestCheckFound(t *testing.T) {
 		t.Errorf("unreadable check: %+v", r)
 	}
 }
+
+// A service that answers "no" in its own way has still answered no.
+func TestCheckThatAnswersNo(t *testing.T) {
+	for value, want := range map[string]bool{`false`: false, `0`: false, `0.0`: false, `""`: false, `[]`: false, `{}`: false, `null`: false,
+		`true`: true, `1`: true, `"x"`: true, `[0]`: true} {
+		url := serve(t, func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, `{"id":`+value+`}`) })
+		r := NewHTTP().Do(context.Background(), catalog.Call{Def: def(url), Input: json.RawMessage(`{}`), Found: "output.id"})
+		if r.Outcome != engine.Applied || r.Found != want {
+			t.Errorf("%s: %+v", value, r)
+		}
+	}
+}
+
+// Only the outputs of the operation being checked matter.
+func TestCheckKeepsTheOutputsOfTheOperation(t *testing.T) {
+	url := serve(t, func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, `{"id":"1"}`) })
+	d := def(url)
+	d.Output["extra"] = "${response.extra}"
+	r := NewHTTP().Do(context.Background(), catalog.Call{Def: d, Input: json.RawMessage(`{}`), Found: "output.id", Outputs: []string{"id"}})
+	if string(r.Output) != `{"id":"1"}` || r.OutputMissing {
+		t.Errorf("%+v", r)
+	}
+	r = NewHTTP().Do(context.Background(), catalog.Call{Def: d, Input: json.RawMessage(`{}`), Found: "output.id", Outputs: []string{"id", "extra"}})
+	if !r.OutputMissing {
+		t.Errorf("%+v", r)
+	}
+}
+
+// "404 means it is not there" also holds when the body is an error page.
+func TestCheckWithADeclaredStatus(t *testing.T) {
+	url := serve(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(404) })
+	d := def(url)
+	d.Status = map[int]engine.Outcome{404: engine.Applied}
+	r := NewHTTP().Do(context.Background(), catalog.Call{Def: d, Input: json.RawMessage(`{}`), Found: "output.id"})
+	if r.Outcome != engine.Applied || r.Found {
+		t.Fatalf("%+v", r)
+	}
+}

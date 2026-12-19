@@ -11,15 +11,15 @@ operations:
     effect: compensatable
     input:
       type: object
-      required: [title]
-      properties: { title: { type: string } }
+      required: [ref, title]
+      properties: { ref: { type: string }, title: { type: string } }
     request:
       method: POST
       url: https://api.example.com/tickets
       bearer: env:TICKET_TOKEN
-      json: { title: "${input.title}" }
+      json: { ref: "${input.ref}", title: "${input.title}" }
     output: { id: "${response.id}" }
-    check: { operation: ticket.find, input: { title: "${input.title}" }, found: output.id, settle: 2m }
+    check: { operation: ticket.find, input: { ref: "${input.ref}" }, found: output.id, settle: 2m }
     compensate: { operation: ticket.close, input: { id: "${output.id}" } }
 ```
 
@@ -36,7 +36,7 @@ Changes take effect after a restart. Work in progress keeps the definition it wa
 | `output` | The fields to keep from the response. Nothing else of it is stored. |
 | `idempotency` | `header` names the header for the key, `ttl` is how long the service remembers it. makegood makes the key and never uses it after `ttl`. |
 | `safe_to_repeat` | `true` if doing it twice is the same as doing it once. |
-| `check` | How to find out whether it happened. `operation` must have `effect: none`. `found` names the output that proves it. `settle` is the longest time a lost request can still take effect. **If it is too short, a duplicate is possible.** |
+| `check` | How to find out whether it happened. `operation` must have `effect: none`. `found` names the output that proves it; null, `false`, `0` and anything empty mean "not there". The check must declare every output of the operation it checks. `settle` is the longest time a lost request can still take effect. **If it is too short, a duplicate is possible.** |
 | `compensate` | The operation that counteracts this one. Its input can use `input` and `output`. |
 | `unique` | At most one live or successful run per value. The value is free again when the operation failed or was compensated. |
 | `approval_above` | Input fields and limits, such as `{ input.amount: 500 }`. A person approves above the limit, and also when the field is missing or not a number. |
@@ -45,6 +45,10 @@ Changes take effect after a restart. Work in progress keeps the definition it wa
 | `status` | Changes what a status code means, such as `{ 404: applied }`. Values: `applied`, `not_applied`, `rejected`, `unknown`. |
 | `sensitive` | Fields to hide in API replies and tools, such as `[input.email, output.token]`. They are still stored in the database. |
 | `expose` | Operations used only as a check or compensation are hidden from agents over MCP. `true` shows them. |
+
+### A check must recognise this one action
+
+Look for something that only this action has, such as a reference the caller makes up. In the example that is `ref`. If the check looked for the title, it could find another customer's ticket with the same title. makegood would take that ticket for the lost one, and a rollback would close it. For the same reason, do not use `allow_repeat` with an operation whose check cannot tell the two apart.
 
 `approval_above` and `unique` apply when an operation runs forward, not when it compensates another.
 

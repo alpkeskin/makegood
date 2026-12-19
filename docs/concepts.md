@@ -85,7 +85,7 @@ The last five are final.
 
 | Situation | What to do |
 |---|---|
-| An outcome is unknown | Find out, then `makegood resolve TX OP applied` or `not_applied` |
+| An outcome is unknown | Find out, then `makegood resolve TX OP applied --output '{"id":"..."}'` or `not_applied`. The output is needed if the operation declares one |
 | A reply lacked an output | `makegood resolve TX OP applied --output '{"id":"..."}'` |
 | A compensation failed | `makegood retry TX OP`, or undo it by hand and `makegood resolve TX OP compensated` |
 | An effect has no compensation | Undo it by hand and resolve it as `compensated`, or leave it with `kept` |

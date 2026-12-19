@@ -273,3 +273,97 @@ func TestMask(t *testing.T) {
 		t.Fatal("masking changed the stored input")
 	}
 }
+
+func TestLoadRejectsWhatWouldFailLater(t *testing.T) {
+	for name, tc := range map[string]struct{ yaml, want string }{
+		"check lacks an output": {"operations:" + get + "  a:\n    input: { required: [id], properties: { id: {} } }\n    request: { method: POST, url: https://x.test }\n    output: { ticket: \"${response.id}\" }\n    check: { operation: look, input: { id: \"${input.id}\" }, found: output.id, settle: 1m }\n", "ticket"},
+		"unknown sensitive in":  {"operations:\n  a:\n    input: { properties: { card: {} } }\n    request: { method: POST, url: https://x.test }\n    sensitive: [input.crad]\n", "crad"},
+		"unknown nested":        {"operations:\n  a:\n    input: { properties: { people: { type: array, items: { properties: { email: {} } } } } }\n    request: { method: POST, url: https://x.test }\n    sensitive: [input.people.emial]\n", "emial"},
+		"unknown sensitive out": {"operations:\n  a:\n    request: { method: POST, url: https://x.test }\n    sensitive: [output.tok]\n", "tok"},
+		"unknown approval":      {"operations:\n  a:\n    request: { method: POST, url: https://x.test }\n    approval_above: { input.amuont: 5 }\n", "amuont"},
+	} {
+		if _, err := load(t, tc.yaml); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestMaskInsideLists(t *testing.T) {
+	c, err := load(t, "operations:\n  a:\n    input: { properties: { people: { type: array, items: { properties: { email: {} } } } } }\n    request: { method: POST, url: https://x.test }\n    sensitive: [input.people.email]\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	op, _ := c.Operation("a", "a", json.RawMessage(`{"people":[{"email":"a@b.test"},{"email":"c@d.test"}]}`))
+	if in, _ := Masked(&op); string(in) != `{"people":[{"email":"***"},{"email":"***"}]}` {
+		t.Fatalf("%s", in)
+	}
+}
+
+func TestLinkErrorsDoNotLeakSensitiveInput(t *testing.T) {
+	c, err := load(t, `
+operations:
+  del:
+    input: { required: [email], properties: { email: { type: string, maxLength: 3 } } }
+    request: { method: POST, url: https://x.test }
+  add:
+    effect: compensatable
+    input: { required: [email], properties: { email: { type: string } } }
+    request: { method: POST, url: https://x.test }
+    sensitive: [input.email]
+    compensate: { operation: del, input: { email: "${input.email}" } }
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op, _ := c.Operation("a", "add", json.RawMessage(`{"email":"ann@b.test"}`))
+	if _, err := CallFor("t", &op, engine.Start{Compensation: true}); err == nil || strings.Contains(err.Error(), "ann") {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestSensitiveOutputStaysHiddenInTheNextInput(t *testing.T) {
+	c, err := load(t, `
+operations:
+  mk:
+    request: { method: POST, url: https://x.test }
+    output: { tok: "${response.t}", id: "${response.id}" }
+    sensitive: [output.tok]
+  use:
+    input: { properties: { a: { type: object }, b: {}, n: { type: integer } } }
+    request: { method: POST, url: https://x.test }
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mk, _ := c.Operation("mk", "mk", nil)
+	mk.Output = json.RawMessage(`{"tok":"s3cret","id":"T1"}`)
+	tx := &engine.Transaction{Committed: true, Operations: []engine.Operation{mk}}
+	use, _ := c.Operation("u", "use", json.RawMessage(`{"a":{"x.y":["pre ${operations.mk.output.tok}"]},"b":"${operations.mk.output.id}"}`))
+	if err := Prepare(tx, &use); err != nil {
+		t.Fatal(err)
+	}
+	if in, _ := Masked(&use); string(in) != `{"a":{"x.y":"***"},"b":"T1"}` || !strings.Contains(string(use.Input), "s3cret") {
+		t.Fatalf("shown %s, stored %s", in, use.Input)
+	}
+	bad, _ := c.Operation("v", "use", json.RawMessage(`{"n":"${operations.mk.output.tok}"}`))
+	if err := Prepare(tx, &bad); err == nil || strings.Contains(err.Error(), "s3cret") {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestUniqueIgnoresHowANumberIsWritten(t *testing.T) {
+	c, err := load(t, "operations:\n  a:\n    input: { required: [id], properties: { id: { type: integer } } }\n    request: { method: POST, url: https://x.test }\n    unique: \"${input.id}\"\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	value := func(n string) string {
+		op, _ := c.Operation("a", "a", json.RawMessage(`{"id":`+n+`}`))
+		if err := Prepare(&engine.Transaction{}, &op); err != nil {
+			t.Fatal(err)
+		}
+		return op.UniqueValue
+	}
+	if value("10") != value("10.0") || value("10") != value("1e1") || value("10") == value("1") || value("9007199254740993") == value("9007199254740992") {
+		t.Fatalf("%s %s %s", value("10"), value("10.0"), value("1e1"))
+	}
+}

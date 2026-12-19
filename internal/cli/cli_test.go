@@ -302,3 +302,21 @@ func TestExampleCatalogWorksWithThePracticeAPI(t *testing.T) {
 	}
 	t.Fatal(show)
 }
+
+func TestEachPersonActsAsThemselves(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "makegood.yaml")
+	write(t, filepath.Join(dir, "bob.token"), "bob-bob-bob-bob-bob\n")
+	write(t, filepath.Join(dir, "eve.token"), "eve-eve-eve-eve-eve\n")
+	write(t, cfg, "clients:\n  - { name: bot, role: agent, token: \"file:bob.token\" }\n  - { name: alice, role: operator, token: \"env:MG_ALICE_NOT_SET\" }\n  - { name: bob, role: operator, token: \"file:bob.token\" }\n  - { name: eve, role: operator, token: \"file:eve.token\" }\n")
+	c, err := loadConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for ask, want := range map[string]string{"": "bob", "eve": "eve", "alice": "", "bot": "", "nobody": ""} {
+		_, who, _, err := c.operator(ask)
+		if who != want || (err == nil) != (want != "") {
+			t.Errorf("--client %q acts as %q, %v", ask, who, err)
+		}
+	}
+}

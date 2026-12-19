@@ -102,17 +102,29 @@ func (c *config) identities() (map[string]service.Identity, error) {
 	return out, nil
 }
 
-// operator returns where the server is and a token that may do everything.
-func (c *config) operator() (url, token string, err error) {
+// operator returns where the server is, and the operator to act as with their
+// token. Without a name it is the first one whose token can be read here.
+func (c *config) operator(as string) (url, name, token string, err error) {
 	host, port, _ := net.SplitHostPort(c.Listen)
 	if ip := net.ParseIP(host); host == "" || ip != nil && ip.IsUnspecified() {
 		host = "127.0.0.1"
 	}
+	var problems error
 	for _, cl := range c.Clients {
-		if cl.Role == "operator" {
-			token, err = c.token(cl)
-			return "http://" + net.JoinHostPort(host, port), token, err
+		if cl.Role != "operator" || as != "" && as != cl.Name {
+			continue
 		}
+		token, err := c.token(cl)
+		if err == nil {
+			return "http://" + net.JoinHostPort(host, port), cl.Name, token, nil
+		}
+		problems = errors.Join(problems, err)
 	}
-	return "", "", errors.New("the configuration has no client with role operator")
+	if problems != nil {
+		return "", "", "", problems
+	}
+	if as != "" {
+		return "", "", "", fmt.Errorf("the configuration has no operator named %s", as)
+	}
+	return "", "", "", errors.New("the configuration has no client with role operator")
 }

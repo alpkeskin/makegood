@@ -268,13 +268,47 @@ func (d *Definition) validate() error {
 		if !strings.HasPrefix(p, "input.") {
 			return fmt.Errorf("approval_above: %s must start with input.", p)
 		}
+		if !declares(d.Input, strings.Split(p, ".")[1:]) {
+			return fmt.Errorf("approval_above: %s is not declared in input", p)
+		}
 	}
 	for _, p := range d.Sensitive {
 		if !strings.HasPrefix(p, "input.") && !strings.HasPrefix(p, "output.") {
 			return fmt.Errorf("sensitive: %s must start with input. or output.", p)
 		}
+		parts := strings.Split(p, ".")
+		_, isOutput := d.Output[parts[1]]
+		if parts[0] == "output" && !isOutput || parts[0] == "input" && !declares(d.Input, parts[1:]) {
+			return fmt.Errorf("sensitive: %s is not declared", p)
+		}
 	}
 	return nil
+}
+
+// declares reports whether a schema has a field. Parts it cannot look into, such
+// as references, get the benefit of the doubt below the first level.
+func declares(schema map[string]any, path []string) bool {
+	for depth, name := range path {
+		for schema["items"] != nil {
+			items, ok := schema["items"].(map[string]any)
+			if !ok {
+				return true
+			}
+			schema = items
+		}
+		props, ok := schema["properties"].(map[string]any)
+		if !ok {
+			return depth > 0
+		}
+		field, ok := props[name]
+		if !ok {
+			return false
+		}
+		if schema, ok = field.(map[string]any); !ok {
+			return true
+		}
+	}
+	return true
 }
 
 func (r *Request) validate() error {
@@ -381,6 +415,11 @@ func (c *Catalog) validateLinks(d *Definition) error {
 		if _, declared := target.Output[field]; !ok || !declared {
 			return fmt.Errorf("check: found is %q, but must name an output of %s, such as output.id", d.Check.Found, target.Name)
 		}
+		for name := range d.Output {
+			if _, ok := target.Output[name]; !ok {
+				return fmt.Errorf("check: %s must also declare the output %s, which is needed when the check finds the effect", target.Name, name)
+			}
+		}
 		if d.Check.Settle <= 0 {
 			return errors.New("check: settle is needed, the longest time a lost request can still take effect")
 		}
@@ -400,9 +439,12 @@ func (d *Definition) schema() (*jsonschema.Resolved, error) {
 	return s.Resolve(&jsonschema.ResolveOptions{ValidateDefaults: true})
 }
 
-// completeInput applies defaults and validates.
+// errMismatch stands in for details that could show a sensitive value.
+var errMismatch = errors.New("input does not match the schema; details are withheld because sensitive fields are involved")
+
+// completeInput applies defaults and validates. secret withholds details.
 // shortcut: defaults inside nested objects are not applied, extend when a catalog needs them.
-func (d *Definition) completeInput(raw json.RawMessage) (json.RawMessage, error) {
+func (d *Definition) completeInput(raw json.RawMessage, secret bool) (json.RawMessage, error) {
 	if len(raw) == 0 {
 		raw = json.RawMessage("{}")
 	}
@@ -427,8 +469,8 @@ func (d *Definition) completeInput(raw json.RawMessage) (json.RawMessage, error)
 		err = schema.Validate(plain)
 	}
 	if err != nil {
-		if len(d.Sensitive) > 0 {
-			return nil, errors.New("input does not match the schema; details are withheld because it has sensitive fields")
+		if secret || len(d.Sensitive) > 0 {
+			return nil, errMismatch
 		}
 		return nil, fmt.Errorf("input does not match the schema: %w", err)
 	}

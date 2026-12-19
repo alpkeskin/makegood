@@ -3,6 +3,7 @@ package catalog
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -46,6 +47,7 @@ func (c *Catalog) Operation(id, name string, input json.RawMessage) (engine.Oper
 		input = json.RawMessage("{}")
 	}
 	op := engine.Operation{ID: id, Name: name, Input: input, Policy: c.policy(d)}
+	op.Outputs = slices.Sorted(maps.Keys(d.Output))
 	s := snapshot{Main: d}
 	if d.Check != nil {
 		s.Check = c.ops[d.Check.Operation]
@@ -60,6 +62,16 @@ func (c *Catalog) Operation(id, name string, input json.RawMessage) (engine.Oper
 	var err error
 	op.Definition, err = json.Marshal(s)
 	return op, err
+}
+
+// secret reports whether any definition involved has sensitive fields.
+func (s *snapshot) secret() bool {
+	for _, d := range []*Definition{s.Main, s.Check, s.Undo, s.UndoCheck} {
+		if d != nil && len(d.Sensitive) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func read(op *engine.Operation) (snapshot, error) {
@@ -90,6 +102,7 @@ func Prepare(tx *engine.Transaction, op *engine.Operation) error {
 				outputs[o.ID] = map[string]any{"output": out}
 			}
 		}
+		op.MaskedInput = secretFields(tx, t, nil)
 		v, err := Render(t, map[string]any{"operations": outputs})
 		if err != nil {
 			return err
@@ -98,14 +111,16 @@ func Prepare(tx *engine.Transaction, op *engine.Operation) error {
 			return err
 		}
 	}
-	if raw, err = s.Main.completeInput(raw); err != nil {
+	if raw, err = s.Main.completeInput(raw, len(op.MaskedInput) > 0); err != nil {
 		return err
 	}
 	input, _ := decode(raw)
 	scope := map[string]any{"input": input}
 	if s.Main.Unique != "" {
 		seg, _ := segments(s.Main.Unique)
-		if op.UniqueValue, err = join(seg, scope, nil); err != nil {
+		// 1 and 1.0 are the same target.
+		same, _ := decode(engine.CanonicalJSON(raw))
+		if op.UniqueValue, err = join(seg, map[string]any{"input": same}, nil); err != nil {
 			return fmt.Errorf("unique: %w", err)
 		}
 	}
@@ -121,6 +136,38 @@ func Prepare(tx *engine.Transaction, op *engine.Operation) error {
 		}
 	}
 	return nil
+}
+
+// secretFields lists the input fields whose template uses a sensitive output of
+// another operation. A field that holds a list is listed as a whole.
+func secretFields(tx *engine.Transaction, template any, at []string) (out [][]string) {
+	switch t := template.(type) {
+	case map[string]any:
+		for k, v := range t {
+			out = append(out, secretFields(tx, v, append(slices.Clone(at), k))...)
+		}
+	case []any:
+		for _, v := range t {
+			if len(secretFields(tx, v, at)) > 0 {
+				return [][]string{at}
+			}
+		}
+	case string:
+		paths, _ := Lookups(t)
+		for _, p := range paths {
+			part := strings.SplitN(p, ".", 3) // operations, ID, output.FIELD...
+			if len(part) < 3 || tx.Op(part[1]) == nil {
+				continue
+			}
+			s, err := read(tx.Op(part[1]))
+			if err != nil || slices.ContainsFunc(s.Main.Sensitive, func(f string) bool {
+				return strings.HasPrefix(f+".", part[2]+".") || strings.HasPrefix(part[2]+".", f+".")
+			}) {
+				return [][]string{at}
+			}
+		}
+	}
+	return out
 }
 
 // CheckReferences validates the templates in the inputs of a submitted
@@ -187,6 +234,8 @@ type Call struct {
 	Input json.RawMessage
 	Key   string // idempotency key, the same for every attempt of one call
 	Found string // checks only: the output that proves the effect
+	// Outputs are, for checks only, the outputs the checked operation declares.
+	Outputs []string
 }
 
 // idempotencyKey cannot collide, because IDs never contain a dot.
@@ -204,8 +253,9 @@ func CallFor(txID string, op *engine.Operation, start engine.Start) (Call, error
 		return Call{}, err
 	}
 	def, input := s.Main, op.Input
+	secret := s.secret() || len(op.MaskedInput) > 0
 	if start.Compensation {
-		if input, err = linkInput(s.Main.Compensate, s.Undo, op.Input, op.Output); err != nil {
+		if input, err = linkInput(s.Main.Compensate, s.Undo, op.Input, op.Output, secret); err != nil {
 			return Call{}, fmt.Errorf("compensation input: %w", err)
 		}
 		def = s.Undo
@@ -216,15 +266,15 @@ func CallFor(txID string, op *engine.Operation, start engine.Start) (Call, error
 		if start.Compensation {
 			target = s.UndoCheck
 		}
-		call = Call{Def: target, Found: def.Check.Found}
-		if call.Input, err = linkInput(def.Check, target, input, nil); err != nil {
+		call = Call{Def: target, Found: def.Check.Found, Outputs: slices.Sorted(maps.Keys(def.Output))}
+		if call.Input, err = linkInput(def.Check, target, input, nil, secret); err != nil {
 			return Call{}, fmt.Errorf("check input: %w", err)
 		}
 	}
 	return call, nil
 }
 
-func linkInput(l *Link, target *Definition, input, output json.RawMessage) (json.RawMessage, error) {
+func linkInput(l *Link, target *Definition, input, output json.RawMessage, secret bool) (json.RawMessage, error) {
 	scope := map[string]any{}
 	for name, raw := range map[string]json.RawMessage{"input": input, "output": output} {
 		if len(raw) > 0 {
@@ -236,7 +286,7 @@ func linkInput(l *Link, target *Definition, input, output json.RawMessage) (json
 		}
 	}
 	if l.Input == nil {
-		return target.completeInput(nil)
+		return target.completeInput(nil, secret)
 	}
 	v, err := Render(l.Input, scope)
 	if err != nil {
@@ -246,7 +296,7 @@ func linkInput(l *Link, target *Definition, input, output json.RawMessage) (json
 	if err != nil {
 		return nil, err
 	}
-	return target.completeInput(raw)
+	return target.completeInput(raw, secret)
 }
 
 // ReadOutput picks the declared outputs from a response. Fields that are absent
@@ -274,29 +324,40 @@ func Masked(op *engine.Operation) (input, output json.RawMessage) {
 	if err != nil {
 		return nil, nil
 	}
-	return mask(op.Input, "input.", s.Main.Sensitive), mask(op.Output, "output.", s.Main.Sensitive)
+	return mask(op.Input, append(under("input.", s.Main.Sensitive), op.MaskedInput...)), mask(op.Output, under("output.", s.Main.Sensitive))
 }
 
-func mask(raw json.RawMessage, prefix string, paths []string) json.RawMessage {
+func under(prefix string, paths []string) (out [][]string) {
+	for _, p := range paths {
+		if p, ok := strings.CutPrefix(p, prefix); ok {
+			out = append(out, strings.Split(p, "."))
+		}
+	}
+	return out
+}
+
+func mask(raw json.RawMessage, paths [][]string) json.RawMessage {
+	if len(paths) == 0 {
+		return raw
+	}
 	v, err := decode(raw)
 	if err != nil {
 		return raw
 	}
-	hit := false
 	for _, p := range paths {
-		if p, ok := strings.CutPrefix(p, prefix); ok {
-			hide(v, strings.Split(p, "."))
-			hit = true
-		}
-	}
-	if !hit {
-		return raw
+		hide(v, p)
 	}
 	out, _ := json.Marshal(v)
 	return out
 }
 
 func hide(v any, path []string) {
+	if list, ok := v.([]any); ok {
+		for _, x := range list {
+			hide(x, path)
+		}
+		return
+	}
 	m, ok := v.(map[string]any)
 	if !ok {
 		return

@@ -198,7 +198,7 @@ func (a *api) fail(w http.ResponseWriter, err error) {
 
 func statusOf(code string) int {
 	switch code {
-	case "invalid_request", "invalid_input", "invalid_operation", "invalid_resolution", "unknown_operation":
+	case "invalid_request", "invalid_input", "invalid_operation", "invalid_resolution", "unknown_operation", "output_needed":
 		return http.StatusBadRequest
 	case "forbidden":
 		return http.StatusForbidden

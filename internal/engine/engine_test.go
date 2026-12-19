@@ -589,3 +589,62 @@ func TestUnknownWorkIsResolvedBeforeCompensationStarts(t *testing.T) {
 	s.want(Running).wantOpen("b").wantKind("b", false, true)
 	s.reply("b", found).want(Compensating)
 }
+
+func TestSameJSONComparesNumbersByValue(t *testing.T) {
+	for _, tc := range []struct {
+		a, b string
+		same bool
+	}{
+		{"20", "20.0", true}, {"20", "2e1", true}, {"20", "0.2E+2", true}, {"0", "-0.0", true}, {"-5", "-5.00", true},
+		{"0.1", "0.10", true}, {"1", "10", false}, {"1", "-1", false}, {"1", `"1"`, false},
+		{"9007199254740993", "9007199254740992", false}, {"1e999999999999999999999", "1e999999999999999999998", false},
+	} {
+		if SameJSON(json.RawMessage(`{"n":`+tc.a+`}`), json.RawMessage(`{"n":`+tc.b+`}`)) != tc.same {
+			t.Errorf("%s and %s: want same=%v", tc.a, tc.b, tc.same)
+		}
+	}
+}
+
+func TestResolveAppliedNeedsTheDeclaredOutputs(t *testing.T) {
+	a := op("a", plain())
+	a.Outputs = []string{"id"}
+	s := submit(t, Options{}, a, op("b", plain(), "a")).reply("a", unknown)
+	for _, out := range []string{``, `{}`, `{"idd":"x"}`, `"x"`, `null`} {
+		err := Resolve(s.tx, "a", ResolvedApplied, json.RawMessage(out), "op", s.now)
+		wantCode(t, err, "output_needed")
+	}
+	s.wantOp("a", OpUnknown)
+	// Someone who really cannot find the value can say so.
+	s.do(Resolve(s.tx, "a", ResolvedApplied, json.RawMessage(`{"id":null}`), "op", s.now)).wantOpen("b")
+
+	s = submit(t, Options{}, a).reply("a", Result{Outcome: Applied, OutputMissing: true})
+	wantCode(t, Resolve(s.tx, "a", ResolvedApplied, nil, "op", s.now), "output_needed")
+}
+
+// The output was missing when undoing began. Supplying it makes a retry work.
+func TestMissingOutputCanBeSuppliedAfterAFailedCompensation(t *testing.T) {
+	a := op("a", plain())
+	a.Outputs = []string{"id"}
+	s := submit(t, Options{}, a)
+	s.do(Cancel(s.tx, "op", s.now)).reply("a", Result{Outcome: Applied, OutputMissing: true}).reply("a", rejected)
+	s.wantOp("a", OpCompensationFailed).want(RequiresAttention)
+	s.do(Resolve(s.tx, "a", ResolvedApplied, json.RawMessage(`{"id":"T1"}`), "op", s.now))
+	s.do(RetryOperation(s.tx, "a", "op", s.now)).reply("a", applied).want(Compensated)
+}
+
+func TestKeepingAnUnknownCompensationLetsTheRestContinue(t *testing.T) {
+	for _, policy := range []string{"", StopOnFailure} {
+		s := submit(t, Options{OnCompensationFailure: policy}, op("a", plain()), op("b", plain(), "a"), op("c", plain(), "b"))
+		s.reply("a", applied).reply("b", applied).reply("c", rejected).reply("b", unknown)
+		s.do(Resolve(s.tx, "b", ResolvedKept, nil, "op", s.now)).wantOpen("a").reply("a", applied).want(PartiallyFailed)
+	}
+}
+
+func TestCompensationsNeverOverlap(t *testing.T) {
+	s := submit(t, Options{}, op("a", plain()), op("b", plain()), op("c", plain(), "a", "b"))
+	s.reply("b", applied)
+	s.now = s.now.Add(time.Second)
+	s.reply("a", applied).reply("c", rejected).reply("a", rejected).wantOpen("b")
+	s.do(RetryOperation(s.tx, "a", "op", s.now)).wantOpen("b")
+	s.reply("b", applied).wantOpen("a").reply("a", applied).want(Compensated)
+}

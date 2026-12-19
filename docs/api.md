@@ -57,7 +57,7 @@ The answer comes when the operation is finished, needs a person, or after 30 sec
 
 | Status | Codes |
 |---|---|
-| 400 | `invalid_request`, `invalid_input`, `invalid_operation`, `invalid_resolution`, `unknown_operation` |
+| 400 | `invalid_request`, `invalid_input`, `invalid_operation`, `invalid_resolution`, `unknown_operation`, `output_needed` |
 | 401, 403 | `unauthorized`, `forbidden` |
 | 404 | `not_found`, `transaction_not_found`, `operation_not_found` |
 | 409 | `key_conflict`, `operation_conflict`, `duplicate_operation`, `unique_conflict`, `operation_failed`, `operation_unfinished`, `not_failed`, `nothing_to_commit`, `outcome_unknown`, `not_awaiting_approval`, `not_retryable`, `nothing_to_resolve`, `requires_attention`, `transaction_paused`, `transaction_committed`, `transaction_stopping`, `transaction_finished`, `too_many_operations` |

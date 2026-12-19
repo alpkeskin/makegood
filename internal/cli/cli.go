@@ -40,7 +40,8 @@ Decide
   makegood resume TRANSACTION
 
 Every command takes --config FILE (default makegood.yaml). Commands that show
-something take --json. Looking and deciding need a running server.
+something take --json. Looking and deciding need a running server, and act as the
+first operator whose token can be read, or as --client NAME.
 `
 
 // Version is set when a release is built.
@@ -84,6 +85,7 @@ func command(ctx context.Context, name string, args []string, out, errOut io.Wri
 	fs.SetOutput(io.Discard)
 	cfgPath := fs.String("config", "makegood.yaml", "")
 	asJSON := fs.Bool("json", false, "")
+	as := fs.String("client", "", "")
 	state, limit, reason, output, apiOnly := new(string), new(int), new(string), new(string), new(bool)
 
 	var want []string // names of the arguments
@@ -150,7 +152,8 @@ func command(ctx context.Context, name string, args []string, out, errOut io.Wri
 		return err
 	}
 	var r remote
-	if r.url, r.token, err = cfg.operator(); err != nil {
+	var who string
+	if r.url, who, r.token, err = cfg.operator(*as); err != nil {
 		return err
 	}
 	switch name {
@@ -161,6 +164,7 @@ func command(ctx context.Context, name string, args []string, out, errOut io.Wri
 	case "events":
 		return r.events(out, given[0], *asJSON)
 	case "compensate", "pause", "resume":
+		fmt.Fprintf(errOut, "acting as %s\n", who)
 		return r.act(out, txPath(given[0])+"/"+name, nil, *asJSON)
 	}
 	body := map[string]any{}
@@ -176,5 +180,6 @@ func command(ctx context.Context, name string, args []string, out, errOut io.Wri
 			body["output"] = json.RawMessage(*output)
 		}
 	}
+	fmt.Fprintf(errOut, "acting as %s\n", who)
 	return r.act(out, txPath(given[0])+"/operations/"+url.PathEscape(given[1])+"/"+name, body, *asJSON)
 }
