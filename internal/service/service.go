@@ -101,6 +101,11 @@ func (r *BeginRequest) options(owner string) (engine.Options, error) {
 	// Map keys are sorted by Marshal and inputs compacted below, so the same
 	// content always gives the same fingerprint.
 	same := *r
+	if len(r.Operations) == 0 {
+		// An agent that lost its context knows the key, but not the exact notes
+		// and limits it once gave. Those of the first request stay in force.
+		same = BeginRequest{Key: r.Key}
+	}
 	same.Operations = slices.Clone(r.Operations)
 	for i := range same.Operations {
 		var v any

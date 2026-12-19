@@ -79,7 +79,10 @@ func newServer(svc *service.Service, who service.Identity, version string, log *
 		Metadata    map[string]string `json:"metadata"`
 		IdleTimeout string            `json:"idle_timeout"`
 	}) (any, error) {
-		tx, _, err := svc.Begin(who, service.BeginRequest{Key: a.Key, Metadata: a.Metadata, IdleTimeout: a.IdleTimeout})
+		tx, created, err := svc.Begin(who, service.BeginRequest{Key: a.Key, Metadata: a.Metadata, IdleTimeout: a.IdleTimeout})
+		if err == nil && !created {
+			tx.Guidance = tx.Resumed()
+		}
 		return tx, err
 	})
 

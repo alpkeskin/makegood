@@ -16,6 +16,7 @@ type Transaction struct {
 	Client      string            `json:"client"`
 	State       engine.TxState    `json:"state"`
 	Reason      string            `json:"reason,omitempty"`
+	Guidance    string            `json:"guidance,omitempty"`
 	Metadata    map[string]string `json:"metadata,omitempty"`
 	CreatedAt   time.Time         `json:"created_at"`
 	CompletedAt time.Time         `json:"completed_at,omitzero"`
@@ -53,6 +54,21 @@ func viewTx(tx *engine.Transaction) *Transaction {
 		v.Operations = append(v.Operations, *viewOp(&tx.Operations[i]))
 	}
 	return v
+}
+
+// Resumed tells an agent what it has found when its key was already in use.
+func (tx *Transaction) Resumed() string {
+	switch {
+	case tx.State == engine.Completed:
+		return "This task is already finished: the transaction with this key was committed earlier. Nothing new was started. Do not run its operations again; report their results."
+	case tx.State.Final():
+		return "An earlier transaction with this key ended as " + string(tx.State) + ". Nothing new was started. Look at its operations first. Begin with a new key only if the task should be tried again."
+	case tx.State == engine.Compensating:
+		return "This transaction was begun earlier with this key and is now being undone. It takes no more operations."
+	case len(tx.Operations) == 0:
+		return "This transaction was begun earlier with this key. Nothing has been run in it yet. Continue with it."
+	}
+	return "This transaction was begun earlier with this key, and the operations listed belong to it. Do not run them again. Run only what is still missing, then commit."
 }
 
 func viewOp(op *engine.Operation) *Operation {

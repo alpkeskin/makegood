@@ -70,7 +70,7 @@ The endpoint is `/mcp`, over streamable HTTP, with the same tokens.
 
 | Tool | Purpose |
 |---|---|
-| `makegood_begin` | Start a transaction, or find it again by `key` |
+| `makegood_begin` | Start a transaction, or find it again by `key`. `guidance` then says how to go on |
 | `makegood_status` | Show it |
 | `makegood_commit` | Finish it |
 | `makegood_rollback` | Stop and undo it |

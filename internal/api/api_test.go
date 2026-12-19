@@ -266,6 +266,7 @@ func TestDuplicates(t *testing.T) {
 	}
 	s.want(s.do("tok-a", "POST", "/v1/transactions", `{"operations":[{"input":{"amount":5,"payment":"p1"},"operation":"payment.refund","id":"a"}],"key":"k"}`), 200, "")
 	s.want(s.do("tok-a", "POST", "/v1/transactions", strings.Replace(body, "5}", "6}", 1)), 409, "key_conflict")
+	s.want(s.do("tok-a", "POST", "/v1/transactions", `{"key":"k"}`), 409, "key_conflict")
 
 	// Another session tries to refund the same payment.
 	id := s.begin("tok-b", `{}`)

@@ -57,7 +57,7 @@ In an interactive transaction the agent sees the failure and decides. It cannot 
 
 ## Duplicates
 
-- The same transaction `key` with the same content returns the existing transaction. With different content it is refused. An agent that lost its context uses this to find its way back.
+- The same transaction `key` with the same content returns the existing transaction. With different content it is refused. For an interactive transaction the key alone decides, and the settings of the first request stay in force. An agent that lost its context uses this to find its way back.
 - The same operation ID returns the recorded result.
 - The same operation with the same input under a new ID is refused, with the earlier result attached, unless `allow_repeat` is set.
 - `unique` in the catalog allows one live or successful run per value across all transactions.

@@ -173,3 +173,39 @@ func TestTokenIsRequired(t *testing.T) {
 		t.Fatal("connected without a valid token")
 	}
 }
+
+// An agent that finds its work already there must not wonder where it came from.
+func TestBeginSaysWhenTheTransactionAlreadyExisted(t *testing.T) {
+	connect := setup(t, worked)
+	s, err := connect("a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	again := func(key string, want ...string) {
+		t.Helper()
+		tx, _, _ := call(t, s, "makegood_begin", map[string]any{"key": key})
+		got, _ := tx["guidance"].(string)
+		for _, w := range want {
+			if !strings.Contains(got, w) {
+				t.Errorf("guidance %q lacks %q", got, w)
+			}
+		}
+	}
+	tx, _, _ := call(t, s, "makegood_begin", map[string]any{"key": "k"})
+	if tx["guidance"] != nil {
+		t.Fatalf("a new transaction needs no explanation: %v", tx["guidance"])
+	}
+	again("k", "Nothing has been run")
+	// Nobody remembers the exact words they used for the notes.
+	if back, text, isErr := call(t, s, "makegood_begin", map[string]any{"key": "k", "metadata": map[string]any{"task": "other words"}, "idle_timeout": "30m"}); isErr || back["id"] != tx["id"] {
+		t.Fatal(text)
+	}
+	call(t, s, "ticket_create", map[string]any{"transaction_id": tx["id"], "input": map[string]any{"title": "x"}})
+	again("k", "Do not run them again", "commit")
+	call(t, s, "makegood_commit", map[string]any{"transaction_id": tx["id"]})
+	again("k", "already finished", "Do not run")
+
+	tx, _, _ = call(t, s, "makegood_begin", map[string]any{"key": "gone"})
+	call(t, s, "makegood_rollback", map[string]any{"transaction_id": tx["id"]})
+	again("gone", "CANCELLED", "new key")
+}
