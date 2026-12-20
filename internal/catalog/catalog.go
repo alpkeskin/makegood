@@ -96,6 +96,7 @@ type Definition struct {
 	Idempotency   *Idempotency           `yaml:"idempotency" json:"idempotency,omitempty"`
 	Check         *Link                  `yaml:"check" json:"check,omitempty"`
 	Compensate    *Link                  `yaml:"compensate" json:"compensate,omitempty"`
+	Inventory     *Inventory             `yaml:"inventory" json:"inventory,omitempty"`
 	Unique        string                 `yaml:"unique" json:"unique,omitempty"`
 	ApprovalAbove map[string]float64     `yaml:"approval_above" json:"approval_above,omitempty"`
 	SecondAbove   map[string]float64     `yaml:"second_approval_above" json:"second_approval_above,omitempty"`
@@ -115,13 +116,15 @@ func (c *Catalog) Get(name string) (*Definition, bool) {
 
 func (c *Catalog) Names() []string { return slices.Sorted(maps.Keys(c.ops)) }
 
-// Hidden reports whether an operation exists only to check or compensate others.
+// Hidden reports whether an operation exists only to check, compensate or list
+// for others.
 func (c *Catalog) Hidden(name string) bool {
 	if c.ops[name].Expose {
 		return false
 	}
 	for _, d := range c.ops {
-		if d.Check != nil && d.Check.Operation == name || d.Compensate != nil && d.Compensate.Operation == name {
+		if d.Check != nil && d.Check.Operation == name || d.Compensate != nil && d.Compensate.Operation == name ||
+			d.Inventory != nil && d.Inventory.Operation == name {
 			return true
 		}
 	}
@@ -588,7 +591,7 @@ func (c *Catalog) validateLinks(d *Definition) error {
 			return errors.New("check: settle is needed, the longest time a lost request can still take effect")
 		}
 	}
-	return nil
+	return c.validateInventory(d)
 }
 
 func (d *Definition) schema() (*jsonschema.Resolved, error) {
