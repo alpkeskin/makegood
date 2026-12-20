@@ -51,11 +51,12 @@ type Store struct {
 	db conn
 
 	// Postgres only
-	lock     *sql.Conn // holds the advisory lock
-	epoch    int64
-	lost     chan struct{}
-	loseOnce sync.Once
-	stop     chan struct{}
+	lock      *sql.Conn // holds the advisory lock
+	epoch     int64
+	lost      chan struct{}
+	loseOnce  sync.Once
+	stop      chan struct{}
+	closeOnce sync.Once
 }
 
 // Open opens or creates the database and locks it for this process. The lock
@@ -118,8 +119,9 @@ func (s *Store) init() error {
 	return fmt.Errorf("the database has version %d, this makegood knows version %d", v, schemaVersion)
 }
 
+// Close may be called more than once.
 func (s *Store) Close() error {
-	close(s.stop)
+	s.closeOnce.Do(func() { close(s.stop) })
 	if s.lock != nil {
 		s.lock.Close() // ends the session, which gives up the lock
 	}
