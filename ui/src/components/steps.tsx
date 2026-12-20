@@ -8,10 +8,10 @@ import { attemptWords, undoable } from "@/lib/words"
 /** The steps as rows that open. Closed, a row still says what was asked for. */
 export function Steps({ operations }: { operations: Operation[] }) {
   return (
-    <div className="rounded-md border">
+    <div className="overflow-hidden rounded-lg border bg-background shadow-xs">
       {operations.map((op) => (
         <details key={op.id} className="group border-b last:border-b-0">
-          <summary className="grid min-h-10 list-none grid-cols-[1rem_minmax(0,1fr)] items-center gap-x-3 gap-y-0.5 px-3 py-2 hover:bg-muted/50 sm:grid-cols-[1rem_11rem_minmax(0,12rem)_minmax(0,1fr)] [&::-webkit-details-marker]:hidden">
+          <summary className="grid min-h-11 list-none grid-cols-[1rem_minmax(0,1fr)] items-center gap-x-3 gap-y-0.5 px-3 py-2 hover:bg-muted/50 focus-visible:-outline-offset-2 sm:grid-cols-[1rem_11rem_minmax(0,12rem)_minmax(0,1fr)] [&::-webkit-details-marker]:hidden">
             <ChevronRight
               aria-hidden="true"
               className="size-4 text-muted-foreground group-open:rotate-90"

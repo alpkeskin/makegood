@@ -1,18 +1,21 @@
 import { useQuery } from "@tanstack/react-query"
 import { Link, createFileRoute } from "@tanstack/react-router"
+import { ShieldCheck } from "lucide-react"
 import type { ReactNode } from "react"
 import { CopyButton } from "@/components/copy"
 import { TxButton } from "@/components/decide"
 import { Empty, Loading, Problem, Stale } from "@/components/notice"
 import { Page } from "@/components/page"
 import { TxStateLabel } from "@/components/state"
+import { Person } from "@/components/avatar"
 import { Steps } from "@/components/steps"
 import { WaitingItem } from "@/components/waiting-item"
+import { Course } from "@/components/wall"
 import type { HistoryEvent, Transaction } from "@/lib/api"
 import { ApiError } from "@/lib/api"
 import { transactionQuery } from "@/lib/queries"
 import { clock, duration, show, visible } from "@/lib/text"
-import { eventWords, txWords, waitingIn } from "@/lib/words"
+import { eventWords, txLabels, txWords, waitingIn } from "@/lib/words"
 
 export const Route = createFileRoute("/_app/transactions/$id")({
   head: () => ({ meta: [{ title: "Transaction · makegood" }] }),
@@ -61,18 +64,19 @@ function TransactionPage() {
     >
       {error && <Stale />}
       <div className="min-h-0 flex-1 overflow-y-auto lg:flex">
-        <div className="min-w-0 flex-1 px-4 py-5 lg:overflow-y-auto lg:px-6">
+        <div className="min-w-0 flex-1 bg-sidebar px-4 py-5 lg:overflow-y-auto lg:p-6">
+          <Summary tx={tx} />
           {questions.length > 0 && (
-            <div className="mb-8 divide-y rounded-md border border-mortar [&>article]:p-5">
+            <div className="mb-8 grid gap-4">
               {questions.map((item) => (
                 <WaitingItem key={item.id} item={item} />
               ))}
             </div>
           )}
           <section>
-            <h2 className="mb-2 font-semibold">Steps</h2>
+            <h2 className="mb-2.5 font-semibold">Steps</h2>
             {tx.erased_at ? (
-              <p className="rounded-md border border-dashed p-4 text-muted-foreground">
+              <p className="rounded-lg border border-dashed bg-background p-5 text-muted-foreground">
                 The steps and the history were removed on {clock(tx.erased_at)},
                 because the transaction is older than this server keeps. What
                 people decided is still in the audit log.
@@ -80,7 +84,7 @@ function TransactionPage() {
             ) : operations.length > 0 ? (
               <Steps operations={operations} />
             ) : (
-              <p className="rounded-md border border-dashed p-4 text-muted-foreground">
+              <p className="rounded-lg border border-dashed bg-background p-5 text-muted-foreground">
                 The agent has not run anything in it yet.
               </p>
             )}
@@ -112,6 +116,25 @@ function Crumb({ name }: { name: string }) {
   )
 }
 
+/** How it stands, before any detail. */
+function Summary({ tx }: { tx: Transaction }) {
+  const reason = [
+    txWords[tx.state] !== txLabels[tx.state] && txWords[tx.state],
+    tx.reason && visible(tx.reason),
+  ].filter(Boolean)
+  return (
+    <div className="mb-6 flex flex-wrap items-center gap-x-4 gap-y-2">
+      <TxStateLabel state={tx.state} />
+      <p className="min-w-0 flex-1 basis-48 wrap-anywhere text-muted-foreground">
+        {reason.join(": ")}
+      </p>
+      {tx.operations && tx.operations.length > 1 && (
+        <Course operations={tx.operations} />
+      )}
+    </div>
+  )
+}
+
 function About({ tx }: { tx: Transaction }) {
   const metadata = Object.entries(tx.metadata ?? {})
   return (
@@ -120,13 +143,6 @@ function About({ tx }: { tx: Transaction }) {
       className="shrink-0 border-t px-4 py-5 lg:w-80 lg:overflow-y-auto lg:border-t-0 lg:border-l lg:px-5"
     >
       <dl className="grid gap-3">
-        <Fact name="State">
-          <TxStateLabel state={tx.state} />
-          <p className="mt-0.5 text-muted-foreground">
-            {txWords[tx.state]}
-            {tx.reason && `: ${visible(tx.reason)}`}
-          </p>
-        </Fact>
         <Fact name="Client">{visible(tx.client)}</Fact>
         <Fact name="Started">
           <time dateTime={tx.created_at}>{clock(tx.created_at)}</time>
@@ -205,7 +221,8 @@ function History({
       <div className="mb-2 flex flex-wrap items-baseline justify-between gap-x-4">
         <h2 className="font-semibold">History</h2>
         {intact && (
-          <p className="text-xs text-muted-foreground">
+          <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <ShieldCheck aria-hidden="true" className="size-3.5 text-success" />
             The record matches its checksums
           </p>
         )}
@@ -220,14 +237,14 @@ function History({
         </p>
       )}
       <div
-        className="overflow-x-auto rounded-md border"
+        className="overflow-x-auto rounded-lg border bg-background shadow-xs"
         tabIndex={0}
         role="region"
         aria-label="History"
       >
         <table className="w-full text-left">
           <thead>
-            <tr className="border-b text-muted-foreground [&>th]:h-9 [&>th]:px-3 [&>th]:font-normal">
+            <tr className="border-b text-muted-foreground [&>th]:h-10 [&>th]:px-4 [&>th]:font-normal">
               <th>Time</th>
               <th>Event</th>
               <th>Step</th>
@@ -240,7 +257,7 @@ function History({
               return (
                 <tr
                   key={e.id}
-                  className="border-b align-top last:border-b-0 [&>td]:px-3 [&>td]:py-2"
+                  className="border-b align-top last:border-b-0 [&>td]:px-4 [&>td]:py-2.5"
                 >
                   <td className="whitespace-nowrap text-muted-foreground tabular-nums">
                     <time dateTime={e.time}>{clock(e.time)}</time>
@@ -258,7 +275,7 @@ function History({
                     {e.operation_id}
                   </td>
                   <td className="whitespace-nowrap">
-                    {e.data?.by ? show(e.data.by) : ""}
+                    {e.data?.by ? <Person name={show(e.data.by)} /> : null}
                   </td>
                 </tr>
               )

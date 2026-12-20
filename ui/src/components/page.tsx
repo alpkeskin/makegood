@@ -4,19 +4,25 @@ import { Refused } from "@/components/decide"
 /** The frame of every screen: one bar on top, the content scrolls below it. */
 export function Page({
   title,
+  about,
   actions,
   children,
 }: {
   title: ReactNode
+  /** What the page is for, or how things stand, in one line. */
+  about?: ReactNode
   actions?: ReactNode
   children: ReactNode
 }) {
   return (
     <>
-      <header className="flex min-h-12 shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b px-4 py-1.5 lg:px-6">
-        <h1 className="flex min-w-48 flex-1 items-center gap-1.5 font-semibold">
-          {title}
-        </h1>
+      <header className="flex min-h-16 shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b px-4 py-2.5 lg:px-6">
+        <div className="min-w-48 flex-1">
+          <h1 className="flex items-center gap-1.5 text-base font-semibold">
+            {title}
+          </h1>
+          {about && <p className="text-muted-foreground">{about}</p>}
+        </div>
         {actions}
       </header>
       <Refused />

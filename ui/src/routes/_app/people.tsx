@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { createFileRoute } from "@tanstack/react-router"
 import { Ellipsis, Plus } from "lucide-react"
 import { useRef, useState } from "react"
+import { Avatar } from "@/components/avatar"
 import { CopyButton } from "@/components/copy"
 import { Empty, Loading, Problem, Stale } from "@/components/notice"
 import { Field } from "@/components/outside"
@@ -54,6 +55,7 @@ function People() {
   return (
     <Page
       title="People"
+      about="Who can sign in, and what they decide about"
       actions={
         <Button
           disabled={!people.data}
@@ -106,18 +108,20 @@ function People() {
                 <TableRow
                   key={person.name}
                   className={cn(
-                    "h-10 [&>td]:px-3 [&>td]:py-1 [&>td]:first:pl-4 [&>td]:last:pr-4 lg:[&>td]:first:pl-6 lg:[&>td]:last:pr-6",
+                    "h-13 [&>td]:px-3 [&>td]:py-1 [&>td]:first:pl-4 [&>td]:last:pr-4 lg:[&>td]:first:pl-6 lg:[&>td]:last:pr-6",
                     person.disabled && "text-muted-foreground"
                   )}
                 >
                   <TableCell className="font-medium">
-                    {person.name}
-                    {person.name === session.data?.name && (
-                      <span className="font-normal text-muted-foreground">
-                        {" "}
-                        (you)
-                      </span>
-                    )}
+                    <span className="flex items-center gap-2.5">
+                      <Avatar name={person.name} className="size-7" />
+                      {person.name}
+                      {person.name === session.data?.name && (
+                        <span className="-ml-1 font-normal text-muted-foreground">
+                          (you)
+                        </span>
+                      )}
+                    </span>
                   </TableCell>
                   <TableCell>{roles[person.role].name}</TableCell>
                   <TableCell
@@ -131,11 +135,7 @@ function People() {
                       (person.role === "viewer" ? "Nothing" : "Everything")}
                   </TableCell>
                   <TableCell>
-                    {person.disabled
-                      ? "Disabled"
-                      : person.must_change
-                        ? "Has a first password"
-                        : "Active"}
+                    <Status person={person} />
                   </TableCell>
                   <TableCell>
                     {person.last_sign_in ? (
@@ -229,6 +229,19 @@ function People() {
         )}
       </Dialog>
     </Page>
+  )
+}
+
+function Status({ person }: { person: Person }) {
+  const [word, look] = person.disabled
+    ? ["Disabled", "bg-muted text-muted-foreground"]
+    : person.must_change
+      ? ["Has a first password", "border border-dashed border-mortar"]
+      : ["Active", "bg-success/10 text-success"]
+  return (
+    <span className={cn("rounded-sm px-2 py-1 text-xs font-medium", look)}>
+      {word}
+    </span>
   )
 }
 

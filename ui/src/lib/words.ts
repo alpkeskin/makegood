@@ -223,7 +223,7 @@ export function txChoice(decision: TxDecision): Choice {
 
 export const kinds = {
   approval: "Approvals",
-  outcome: "Unknown outcomes",
+  outcome: "Unknown",
   failure: "Failures",
   hold: "On hold",
 }

@@ -1,6 +1,7 @@
 import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query"
 import { Link, createFileRoute } from "@tanstack/react-router"
 import { Download, ListFilter } from "lucide-react"
+import { Person } from "@/components/avatar"
 import { DateFilter, NameFilter, SearchBox } from "@/components/filters"
 import { Empty, Loading, Problem, Stale } from "@/components/notice"
 import { Page } from "@/components/page"
@@ -86,6 +87,7 @@ function Audit() {
   return (
     <Page
       title="Audit log"
+      about="Who decided what, and when"
       actions={
         <>
           {save.error && (
@@ -105,7 +107,7 @@ function Audit() {
         </>
       }
     >
-      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b px-4 py-2 lg:px-6">
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b px-4 py-2.5 lg:px-6">
         <SearchBox
           label="Search task, operation, ID"
           className="sm:w-80"
@@ -195,14 +197,16 @@ function Audit() {
               {log.data.entries.map((e) => (
                 <TableRow
                   key={e.id}
-                  className="h-9 [&>td]:px-3 [&>td]:py-1 [&>td]:first:pl-4 [&>td]:last:pr-4 lg:[&>td]:first:pl-6 lg:[&>td]:last:pr-6"
+                  className="h-11 [&>td]:px-3 [&>td]:py-1 [&>td]:first:pl-4 [&>td]:last:pr-4 lg:[&>td]:first:pl-6 lg:[&>td]:last:pr-6"
                 >
                   <TableCell className="text-muted-foreground tabular-nums">
                     <time dateTime={e.time} title={clock(e.time)}>
                       {when(e.time)}
                     </time>
                   </TableCell>
-                  <TableCell className="font-medium">{visible(e.by)}</TableCell>
+                  <TableCell className="font-medium">
+                    <Person name={e.by} />
+                  </TableCell>
                   <TableCell>{eventWords(e.type)}</TableCell>
                   <TableCell className="max-w-64 truncate">
                     {e.transaction_id && (

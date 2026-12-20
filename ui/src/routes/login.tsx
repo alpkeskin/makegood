@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { createFileRoute, useRouter } from "@tanstack/react-router"
-import { Field, Outside } from "@/components/outside"
+import { Field, FormError, Outside } from "@/components/outside"
 import { Button } from "@/components/ui/button"
 import { ApiError, api } from "@/lib/api"
 import { validateTo } from "@/lib/to"
@@ -23,9 +23,17 @@ function Login() {
     },
   })
   return (
-    <Outside title="Sign in">
+    <Outside
+      title="Sign in"
+      about={
+        <>
+          to makegood on{" "}
+          <span className="font-medium text-foreground">{location.host}</span>
+        </>
+      }
+    >
       <form
-        className="mt-6 grid gap-4"
+        className="mt-8 grid gap-5"
         onSubmit={(e) => {
           e.preventDefault()
           const form = new FormData(e.currentTarget)
@@ -50,20 +58,20 @@ function Login() {
           autoComplete="current-password"
         />
         {signIn.error && (
-          <p role="alert" className="text-destructive">
+          <FormError>
             {signIn.error instanceof ApiError && signIn.error.status === 401
               ? "The name or the password is wrong."
               : signIn.error.message}
-          </p>
+          </FormError>
         )}
-        <Button type="submit" disabled={signIn.isPending}>
+        <Button type="submit" className="h-10" disabled={signIn.isPending}>
           {signIn.isPending ? "Signing in" : "Sign in"}
         </Button>
       </form>
-      <p className="mt-6 text-sm text-muted-foreground">
+      <p className="mt-8 border-t pt-5 text-sm text-muted-foreground">
         No account, or a forgotten password? Ask an admin. The first admin is
         added on the server with{" "}
-        <code className="font-mono text-xs">
+        <code className="rounded-sm bg-muted px-1 py-0.5 font-mono text-xs text-foreground">
           makegood user add NAME --role admin
         </code>
         .

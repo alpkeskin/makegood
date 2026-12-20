@@ -208,9 +208,16 @@ function Transactions() {
   )
 
   return (
-    <Page title="Transactions" actions={<ExportButton filter={filter} />}>
-      <div className="grid shrink-0 gap-2 border-b px-4 py-2 lg:px-6">
-        <nav aria-label="Views" className="-mx-3 flex overflow-x-auto p-1">
+    <Page
+      title="Transactions"
+      about="Every task that agents ran through makegood"
+      actions={<ExportButton filter={filter} />}
+    >
+      <div className="shrink-0 border-b">
+        <nav
+          aria-label="Views"
+          className="flex gap-5 overflow-x-auto border-b px-4 lg:px-6"
+        >
           {views.map((view) => {
             const on = inOrder(view.states) === state
             return (
@@ -224,11 +231,11 @@ function Transactions() {
                 }}
                 aria-current={on ? "true" : undefined}
                 activeOptions={{ exact: true }}
-                className="flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-muted-foreground hover:text-foreground aria-[current]:bg-accent aria-[current]:font-medium aria-[current]:text-foreground pointer-coarse:h-11"
+                className="flex h-10 shrink-0 items-center gap-2 border-b-2 border-transparent text-muted-foreground hover:text-foreground focus-visible:-outline-offset-2 aria-[current]:border-foreground aria-[current]:font-medium aria-[current]:text-foreground pointer-coarse:h-11"
               >
                 {view.name}
                 {list.data && (
-                  <span className="text-xs font-normal text-muted-foreground tabular-nums">
+                  <span className="rounded-sm bg-muted px-1.5 text-xs font-normal text-muted-foreground tabular-nums">
                     {count(view.states).toLocaleString("en")}
                   </span>
                 )}
@@ -236,7 +243,7 @@ function Transactions() {
             )
           })}
         </nav>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 px-4 py-2.5 lg:px-6">
           <SearchBox
             label="Search task, operation, ID, metadata"
             className="sm:w-80"
@@ -362,7 +369,7 @@ function Transactions() {
                 <TableRow
                   key={tx.id}
                   data-row
-                  className="h-9 cursor-pointer focus-within:bg-muted/50"
+                  className="h-11 cursor-pointer focus-within:bg-muted/50"
                   // For the mouse. The link in the row serves everyone else.
                   onClick={(e) => {
                     if (

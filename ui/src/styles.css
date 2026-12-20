@@ -21,6 +21,8 @@
   --color-input: var(--input);
   --color-border: var(--border);
   --color-destructive: var(--destructive);
+  --color-success: var(--success);
+  --animate-settle: settle 0.6s cubic-bezier(0.3, 1, 0.4, 1) 0.2s both;
   --color-accent-foreground: var(--accent-foreground);
   --color-accent: var(--accent);
   --color-muted-foreground: var(--muted-foreground);
@@ -61,6 +63,7 @@
   --accent: #f1f2f5;
   --accent-foreground: #16181d;
   --destructive: #b3261e;
+  --success: #17693f;
   --border: #e4e6eb;
   --input: #d0d4dc;
   --ring: #16181d;
@@ -87,12 +90,21 @@
   --accent: #1c222c;
   --accent-foreground: #e8ebf0;
   --destructive: #ff8f85;
+  --success: #6fd6a2;
   --border: #212731;
   --input: #343c49;
   --ring: #e8ebf0;
   --mortar: #76808f;
   --repair: #ffc61a;
   --on-repair: #16181d;
+}
+
+/* The missing brick goes into its place, once, when the sign-in page opens. */
+@keyframes settle {
+  from {
+    opacity: 0;
+    transform: translateY(-2.5rem);
+  }
 }
 
 @layer base {
@@ -129,6 +141,8 @@
   ::before,
   ::after {
     animation-duration: 0.01ms !important;
+    animation-delay: 0s !important;
+    animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
 }

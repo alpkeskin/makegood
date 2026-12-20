@@ -15,6 +15,7 @@ import {
   Users,
 } from "lucide-react"
 import { useEffect, useState } from "react"
+import { Avatar } from "@/components/avatar"
 import { Logo } from "@/components/logo"
 import { Loading, Problem } from "@/components/notice"
 import type { Theme } from "@/components/theme"
@@ -30,9 +31,11 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import type { Session } from "@/lib/api"
 import { ApiError, api } from "@/lib/api"
 import { sessionQuery, useWaiting } from "@/lib/queries"
 import { visible } from "@/lib/text"
+import { roles } from "@/lib/words"
 
 export const Route = createFileRoute("/_app")({ component: App })
 
@@ -64,18 +67,18 @@ function App() {
       </main>
     )
   return (
-    <div className="flex h-dvh flex-col md:flex-row">
+    <div className="flex h-dvh flex-col bg-sidebar md:flex-row">
       <a
         href="#content"
         className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:bg-background focus:p-3"
       >
         Skip to content
       </a>
-      <Sidebar name={session.data.name} admin={session.data.role === "admin"} />
+      <Sidebar session={session.data} />
       <main
         id="content"
         tabIndex={-1}
-        className="flex min-h-0 min-w-0 flex-1 flex-col outline-none"
+        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background outline-none md:my-2 md:mr-2 md:rounded-xl md:border"
       >
         <Outlet />
       </main>
@@ -84,17 +87,17 @@ function App() {
 }
 
 const place =
-  "flex h-8 shrink-0 items-center gap-2 rounded-md px-2 text-muted-foreground hover:bg-accent hover:text-foreground aria-[current=page]:bg-accent aria-[current=page]:font-medium aria-[current=page]:text-foreground pointer-coarse:h-11 [&_svg]:size-4"
+  "flex h-8 shrink-0 items-center gap-2.5 rounded-md border border-transparent px-2 text-muted-foreground hover:bg-accent hover:text-foreground aria-[current=page]:border-border aria-[current=page]:bg-background aria-[current=page]:font-medium aria-[current=page]:text-foreground dark:aria-[current=page]:bg-accent pointer-coarse:h-11 [&_svg]:size-4"
 
 /** On the left, or a bar on top where there is no room for it. */
-function Sidebar({ name, admin }: { name: string; admin: boolean }) {
+function Sidebar({ session: { name, role } }: { session: Session }) {
   const waiting = useWaiting().data
   const count = waiting?.items.length ?? 0
   return (
-    <header className="flex shrink-0 flex-wrap items-center gap-1 border-b bg-sidebar px-2 py-1 md:w-56 md:flex-col md:flex-nowrap md:items-stretch md:border-r md:border-b-0 md:p-2">
+    <header className="flex shrink-0 flex-wrap items-center gap-1 border-b px-2 py-1 md:w-60 md:flex-col md:flex-nowrap md:items-stretch md:border-b-0 md:p-3">
       <Link
         to="/"
-        className="flex h-10 items-center rounded-md px-2 md:mb-2 pointer-coarse:h-11"
+        className="flex h-10 items-center rounded-md px-2 md:mb-3 pointer-coarse:h-11"
         aria-label="makegood, start page"
       >
         <Logo />
@@ -124,9 +127,9 @@ function Sidebar({ name, admin }: { name: string; admin: boolean }) {
           <ScrollText aria-hidden="true" />
           Audit log
         </Link>
-        {admin && (
+        {role === "admin" && (
           <>
-            <p className="mt-4 mb-1 px-2 text-xs text-muted-foreground max-md:hidden">
+            <p className="mt-5 mb-1 px-2 text-xs font-medium text-muted-foreground max-md:hidden">
               Settings
             </p>
             <Link to="/people" className={place}>
@@ -140,12 +143,12 @@ function Sidebar({ name, admin }: { name: string; admin: boolean }) {
           </>
         )}
       </nav>
-      <Account name={name} />
+      <Account name={name} role={role} />
     </header>
   )
 }
 
-function Account({ name }: { name: string }) {
+function Account({ name, role }: Pick<Session, "name" | "role">) {
   const client = useQueryClient()
   const navigate = useNavigate()
   const [chosen, setChosen] = useState(theme)
@@ -161,17 +164,25 @@ function Account({ name }: { name: string }) {
       <DropdownMenuTrigger asChild>
         <Button
           variant="ghost"
-          className="ml-auto max-w-40 px-2 md:mt-auto md:ml-0 md:max-w-none md:justify-between"
+          className="ml-auto max-w-48 px-2 md:mt-auto md:ml-0 md:h-12 md:max-w-none md:justify-start md:gap-2.5"
         >
-          <span className="truncate">{visible(name)}</span>
+          <Avatar name={name} className="md:size-7" />
+          <span className="min-w-0 text-left">
+            <span className="block truncate">{visible(name)}</span>
+            {role !== "operator" && (
+              <span className="block text-xs font-normal text-muted-foreground max-md:hidden">
+                {roles[role].name}
+              </span>
+            )}
+          </span>
           <ChevronsUpDown
             aria-hidden="true"
-            className="text-muted-foreground"
+            className="ml-auto text-muted-foreground"
           />
           <span className="sr-only">account and theme</span>
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent className="w-52">
+      <DropdownMenuContent className="w-54">
         <DropdownMenuLabel>Theme</DropdownMenuLabel>
         <DropdownMenuRadioGroup
           value={chosen}

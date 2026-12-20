@@ -40,6 +40,8 @@ const marks = {
 const toApprove = (i: Waiting): i is Asked =>
   i.kind === "approval" && i.op !== undefined
 
+const sinceOf = ({ tx }: Waiting) => tx.waiting_since ?? tx.created_at
+
 const textOf = ({ tx, op, question }: Waiting) =>
   [tx.key, tx.id, tx.client, op?.operation, question.title, brief(op?.input)]
     .join(" ")
@@ -82,10 +84,18 @@ function InboxPage() {
   const at = found >= 0 ? found : Math.min(place, items.length - 1)
   const current = at >= 0 ? items[at] : undefined
   const approvals = items.filter(toApprove)
+  const oldest = all.map(sinceOf).sort().at(0)
   const chosen = approvals.filter((i) => picked.includes(i.id))
 
   return (
-    <Page title="Inbox">
+    <Page
+      title="Inbox"
+      about={
+        oldest
+          ? `${all.length}${data.more ? "+" : ""} waiting for a person, the first asked ${ago(oldest)}`
+          : "What needs a person appears here"
+      }
+    >
       {error && <Stale />}
       {deciding && (
         <DecideAll
@@ -111,8 +121,11 @@ function InboxPage() {
               found >= 0 && "max-lg:hidden"
             )}
           >
-            <div className="grid shrink-0 gap-2 border-b px-4 py-2">
-              <nav aria-label="Kinds" className="-mx-2 flex flex-wrap">
+            <div className="grid shrink-0 gap-2.5 border-b px-4 py-3">
+              <nav
+                aria-label="Kinds"
+                className="-mx-2 flex overflow-x-auto p-0.5"
+              >
                 {[undefined, ...(Object.keys(kinds) as Kind[])].map((k) => {
                   const n = k
                     ? all.filter((i) => i.kind === k).length
@@ -125,7 +138,7 @@ function InboxPage() {
                       size="sm"
                       aria-pressed={k === kind}
                       className={cn(
-                        "px-2",
+                        "shrink-0 px-2",
                         k !== kind && "font-normal text-muted-foreground"
                       )}
                       onClick={() =>
@@ -211,7 +224,7 @@ function InboxPage() {
             <section
               aria-label="Selected question"
               className={cn(
-                "min-w-0 flex-1 overflow-y-auto",
+                "min-w-0 flex-1 overflow-y-auto bg-sidebar",
                 found < 0 && "max-lg:hidden"
               )}
             >
@@ -225,7 +238,7 @@ function InboxPage() {
 }
 
 function Row({
-  item: { id, kind, tx, op, question },
+  item,
   current,
   picked,
   onPick,
@@ -237,12 +250,13 @@ function Row({
   onPick: (on: boolean) => void
   onOpen: () => void
 }) {
-  const since = tx.waiting_since ?? tx.created_at
+  const { id, kind, tx, op, question } = item
+  const since = sinceOf(item)
   return (
     <li
       data-row
       className={cn(
-        "relative grid grid-cols-[1rem_minmax(0,1fr)] gap-x-3 border-b px-4 py-2.5 hover:bg-muted/50",
+        "relative grid grid-cols-[1rem_minmax(0,1fr)] gap-x-3 border-b px-4 py-3 hover:bg-muted/50",
         current && "lg:bg-accent lg:hover:bg-accent"
       )}
     >
@@ -300,6 +314,7 @@ function Detail({ item }: { item: Waiting }) {
         All questions
       </Link>
       <p className="mb-4 text-muted-foreground">
+        Task{" "}
         <Link
           to="/transactions/$id"
           params={{ id: tx.id }}
@@ -314,8 +329,10 @@ function Detail({ item }: { item: Waiting }) {
       </p>
       <WaitingItem item={item} />
       {tx.operations && tx.operations.length > 0 && (
-        <section className="mt-10">
-          <h2 className="mb-2 font-semibold">All steps of this transaction</h2>
+        <section className="mt-8">
+          <h2 className="mb-2.5 font-semibold">
+            All steps of this transaction
+          </h2>
           <Steps operations={tx.operations} />
         </section>
       )}

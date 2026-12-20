@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Navigate, createFileRoute, useRouter } from "@tanstack/react-router"
 import { useState } from "react"
-import { Field, Outside } from "@/components/outside"
+import { Field, FormError, Outside } from "@/components/outside"
 import { Button } from "@/components/ui/button"
 import { ApiError, api } from "@/lib/api"
 import { sessionQuery } from "@/lib/queries"
@@ -30,14 +30,16 @@ function Password() {
     return <Navigate to="/login" search={{ to: "/password" }} replace />
   const first = session.data?.must_change
   return (
-    <Outside title={first ? "Choose your password" : "Change password"}>
-      <p className="mt-1 text-muted-foreground">
-        {first
+    <Outside
+      title={first ? "Choose your password" : "Change password"}
+      about={
+        first
           ? "The password you were given is only for getting in."
-          : "This signs you out everywhere else."}
-      </p>
+          : "This signs you out everywhere else."
+      }
+    >
       <form
-        className="mt-6 grid gap-4"
+        className="mt-8 grid gap-5"
         onSubmit={(e) => {
           e.preventDefault()
           const form = new FormData(e.currentTarget)
@@ -78,20 +80,25 @@ function Password() {
           aria-invalid={differ}
         />
         {(differ || change.error) && (
-          <p role="alert" className="text-destructive">
+          <FormError>
             {differ
               ? "The two new passwords are not the same."
               : change.error?.message}
-          </p>
+          </FormError>
         )}
         <div className="flex gap-2">
-          <Button type="submit" disabled={change.isPending}>
+          <Button
+            type="submit"
+            className="h-10 flex-1"
+            disabled={change.isPending}
+          >
             {change.isPending ? "Saving" : "Save password"}
           </Button>
           {!first && (
             <Button
               type="button"
-              variant="ghost"
+              variant="outline"
+              className="h-10"
               onClick={() => router.history.push(to)}
             >
               Cancel
