@@ -129,7 +129,7 @@ func (a *api) list(w http.ResponseWriter, r *http.Request) {
 func listRequest(r *http.Request) (service.ListRequest, error) {
 	q := r.URL.Query()
 	req := service.ListRequest{Client: q.Get("client"), Search: strings.TrimSpace(q.Get("q")), Before: q.Get("before"),
-		Sort: q.Get("sort"), Operations: q.Get("operations") == "true"}
+		Sort: q.Get("sort"), Operations: q.Get("operations") == "true", ForMe: q.Get("for_me") == "true"}
 	if !store.CanSort(req.Sort) {
 		return req, &service.Error{Code: "invalid_request", Message: "sort must be created, task, client or duration, with a - in front for the reverse"}
 	}

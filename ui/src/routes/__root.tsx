@@ -8,7 +8,8 @@ import {
   Scripts,
   createRootRouteWithContext,
 } from "@tanstack/react-router"
-import { themeScript } from "@/components/theme"
+import { followDevice, themeScript } from "@/components/theme"
+import { useEffect } from "react"
 import appCss from "../styles.css?url"
 
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
@@ -42,6 +43,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
 
 function Root() {
   const { queryClient } = Route.useRouteContext()
+  useEffect(followDevice, [])
   return (
     <QueryClientProvider client={queryClient}>
       {/* One prebuilt page serves every address, so it must hold no screen. */}

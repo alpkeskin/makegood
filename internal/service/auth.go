@@ -61,6 +61,9 @@ func (who Identity) may(operation string) bool {
 
 // mayAll is for decisions about a whole transaction.
 func (who Identity) mayAll(tx *engine.Transaction) bool {
+	if who.Role == Approver && len(who.Operations) > 0 && len(tx.Operations) == 0 {
+		return false // nothing in it is theirs yet
+	}
 	return (who.manages() || who.Role == Approver) &&
 		!slices.ContainsFunc(tx.Operations, func(op engine.Operation) bool { return !who.may(op.Name) })
 }

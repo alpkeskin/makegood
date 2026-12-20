@@ -224,6 +224,8 @@ export const api = {
 
   list: (
     ask: Filter & {
+      /** Only those with a question that this person can answer. */
+      for_me?: boolean
       before?: string
       sort?: string
       offset?: number

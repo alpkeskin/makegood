@@ -395,10 +395,11 @@ export const roles: Record<Role, { name: string; about: string }> = {
 
 export const eventWords = (type: string) => eventNames[type] ?? type
 
+export const finding = (found: string) => foundWords[found] ?? found
+
 /** The reason, the finding or the rights, in one line. */
-export function auditDetail({ by, data = {} }: AuditEntry): string {
-  if (typeof data.found === "string")
-    return foundWords[data.found] ?? data.found
+export function auditDetail({ by, type, data = {} }: AuditEntry): string {
+  if (typeof data.found === "string") return finding(data.found)
   const name = data.user ?? data.channel
   if (name === undefined) return data.reason ? show(data.reason) : ""
   if (data.user === by) return "" // said already
@@ -406,7 +407,13 @@ export function auditDetail({ by, data = {} }: AuditEntry): string {
   const rights = [
     role,
     data.new_address ? "new address" : "",
-    Array.isArray(data.operations) ? data.operations.map(show).join(", ") : "",
+    Array.isArray(data.operations)
+      ? data.operations.map(show).join(", ")
+      : // No limit is worth saying: it may have been taken away.
+        data.role === "approver" ||
+          (data.channel !== undefined && type !== "channel.removed")
+        ? "every operation"
+        : "",
   ]
     .filter(Boolean)
     .join(", ")

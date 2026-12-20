@@ -92,6 +92,13 @@ func viewTx(who Identity, tx *engine.Transaction) *Transaction {
 	return v
 }
 
+// asks reports whether it waits for an answer of the person it was made for.
+// Pausing and undoing are always possible, so they are no question.
+func (tx *Transaction) asks() bool {
+	return slices.Contains(tx.Decisions, "commit") || slices.Contains(tx.Decisions, "resume") ||
+		slices.ContainsFunc(tx.Operations, func(op Operation) bool { return len(op.Decisions) > 0 })
+}
+
 // Resumed tells an agent what it has found when its key was already in use.
 func (tx *Transaction) Resumed() string {
 	switch {

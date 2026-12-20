@@ -1,6 +1,6 @@
 import { Calendar, ListFilter, Search, User } from "lucide-react"
 import type { ReactNode } from "react"
-import { useEffect, useState } from "react"
+import { useEffect, useEffectEvent, useState } from "react"
 import { Mark } from "@/components/state"
 import { Button } from "@/components/ui/button"
 import {
@@ -43,14 +43,19 @@ export function SearchBox({
   if (value !== seen) {
     setSeen(value)
     // Changed from outside, such as by the back button.
-    if (value !== sent) setText(value)
+    if (value !== sent) {
+      setText(value)
+      setSent(value)
+    }
   }
-  useEffect(() => {
+  // Other filters may change during the wait; it must not bring back old ones.
+  const send = useEffectEvent(() => {
     if (text.trim() === value) return
-    const timer = setTimeout(() => {
-      setSent(text.trim())
-      onChange(text.trim())
-    }, 250)
+    setSent(text.trim())
+    onChange(text.trim())
+  })
+  useEffect(() => {
+    const timer = setTimeout(() => send(), 250)
     return () => clearTimeout(timer)
     // Only typing restarts the wait.
   }, [text])

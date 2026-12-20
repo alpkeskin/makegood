@@ -3,6 +3,7 @@ package notify
 import (
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -168,8 +169,10 @@ func (n *Notifier) ChangeSlack(who service.Identity, name string, ch SlackChange
 	if err := ch.apply(&saved, catalog); err != nil {
 		return Status{}, err
 	}
-	if err := n.store.SaveChannel(saved, record(who.Name, "channel.changed", saved, saved.URL != old.URL)); err != nil {
-		return Status{}, err
+	if saved.URL != old.URL || saved.Link != old.Link || saved.RemindAfter != old.RemindAfter || !slices.Equal(saved.Operations, old.Operations) {
+		if err := n.store.SaveChannel(saved, record(who.Name, "channel.changed", saved, saved.URL != old.URL)); err != nil {
+			return Status{}, err
+		}
 	}
 	old.halt()
 	c := &channel{Channel: slack(saved), cursor: old.cursor, pos: old.cursor.Seq}

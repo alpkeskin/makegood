@@ -39,6 +39,12 @@ function People() {
   // The menu that led to a dialog is gone by then; its button is not.
   const opener = useRef<HTMLElement | null>(null)
   const start = (task: Task, person?: Person) => setOpen({ task, person })
+  // While a first password is made and shown. Only its own button closes it.
+  const [secret, setSecret] = useState(false)
+  const close = () => {
+    setSecret(false)
+    setOpen(undefined)
+  }
 
   if (people.error instanceof ApiError && people.error.status === 403)
     return (
@@ -194,10 +200,11 @@ function People() {
       )}
       <Dialog
         open={open !== undefined}
-        onOpenChange={(on) => !on && setOpen(undefined)}
+        onOpenChange={(on) => !on && !secret && close()}
       >
         {open && people.data && (
           <DialogContent
+            showCloseButton={!secret}
             // Held at the top, so it does not jump when a choice adds rows.
             className="top-[10dvh] max-h-[80dvh] translate-y-0 overflow-y-auto p-5 sm:max-w-lg"
             onCloseAutoFocus={(e) => {
@@ -209,14 +216,16 @@ function People() {
               <Rights
                 person={open.person}
                 catalog={people.data.operations}
-                close={() => setOpen(undefined)}
+                close={close}
+                setSecret={setSecret}
               />
             ) : (
               open.person && (
                 <Act
                   task={open.task}
                   person={open.person}
-                  close={() => setOpen(undefined)}
+                  close={close}
+                  setSecret={setSecret}
                 />
               )
             )}
@@ -260,7 +269,7 @@ function FirstPassword({
         {password}
         <CopyButton text={password} what="Password" />
       </p>
-      <Button className="justify-self-end" onClick={close}>
+      <Button className="justify-self-end" autoFocus onClick={close}>
         Done
       </Button>
     </div>
@@ -272,10 +281,12 @@ function Rights({
   person,
   catalog,
   close,
+  setSecret,
 }: {
   person?: Person
   catalog: string[]
   close: () => void
+  setSecret: (on: boolean) => void
 }) {
   const client = useQueryClient()
   const [role, setRole] = useState<Role>(person?.role ?? "approver")
@@ -291,6 +302,8 @@ function Rights({
       if (!person) return api.addPerson({ name, ...change })
       await api.changePerson(person.name, change)
     },
+    onMutate: () => setSecret(!person),
+    onError: () => setSecret(false),
     onSuccess: (made) => {
       void client.invalidateQueries({ queryKey: ["people"] })
       if (!made) close()
@@ -366,7 +379,12 @@ function Rights({
             Choose at least one operation.
           </p>
         )}
-        <Button type="button" variant="ghost" onClick={close}>
+        <Button
+          type="button"
+          variant="ghost"
+          disabled={save.isPending}
+          onClick={close}
+        >
           Cancel
         </Button>
         <Button type="submit" disabled={save.isPending || empty}>
@@ -398,10 +416,12 @@ function Act({
   task,
   person: { name },
   close,
+  setSecret,
 }: {
   task: keyof typeof acts
   person: Person
   close: () => void
+  setSecret: (on: boolean) => void
 }) {
   const client = useQueryClient()
   const { label, about } = acts[task]
@@ -410,6 +430,8 @@ function Act({
       if (task === "reset") return (await api.resetPassword(name)).password
       await api.changePerson(name, { disabled: task === "disable" })
     },
+    onMutate: () => setSecret(task === "reset"),
+    onError: () => setSecret(false),
     onSuccess: (password) => {
       void client.invalidateQueries({ queryKey: ["people"] })
       if (!password) close()
@@ -426,7 +448,7 @@ function Act({
         </p>
       )}
       <div className="flex justify-end gap-2">
-        <Button variant="ghost" onClick={close}>
+        <Button variant="ghost" disabled={act.isPending} onClick={close}>
           Cancel
         </Button>
         <Button disabled={act.isPending} onClick={() => act.mutate()}>

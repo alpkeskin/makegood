@@ -32,15 +32,17 @@ export const Route = createFileRoute("/_app/audit")({
       typeof v === "string" || typeof v === "number" ? String(v) : ""
     const page = Number(search.page)
     return {
-      ...(text(search.q) && { q: text(search.q) }),
-      ...(text(search.by) && { by: text(search.by) }),
-      ...(text(search.kind) in auditKinds && {
-        kind: search.kind as AuditKind,
-      }),
-      ...(text(search.range) in ranges && { range: search.range as Range }),
-      ...(isDay(search.from) && { from: search.from }),
-      ...(isDay(search.to) && { to: search.to }),
-      ...(Number.isSafeInteger(page) && page > 1 && { page }),
+      q: text(search.q) || undefined,
+      by: text(search.by) || undefined,
+      kind: Object.hasOwn(auditKinds, text(search.kind))
+        ? (search.kind as AuditKind)
+        : undefined,
+      range: Object.hasOwn(ranges, text(search.range))
+        ? (search.range as Range)
+        : undefined,
+      from: isDay(search.from) ? search.from : undefined,
+      to: isDay(search.to) ? search.to : undefined,
+      page: Number.isSafeInteger(page) && page > 1 ? page : undefined,
     }
   },
   head: () => ({ meta: [{ title: "Audit log · makegood" }] }),
@@ -69,7 +71,9 @@ function Audit() {
   const save = useMutation({ mutationFn: () => exportAudit(filter()) })
   const go = (next: Search) =>
     void navigate({ search: { ...search, page: undefined, ...next } })
-  const filtered = Object.keys(search).some((key) => key !== "page")
+  const filtered = Boolean(
+    q || by || kind || search.range || search.from || search.to
+  )
   // Only admins see changes to the settings.
   const settings = ["accounts", "channels"]
   const kinds = (Object.keys(auditKinds) as AuditKind[]).filter(

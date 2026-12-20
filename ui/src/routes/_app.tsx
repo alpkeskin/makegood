@@ -35,6 +35,7 @@ import type { Session } from "@/lib/api"
 import { ApiError, api } from "@/lib/api"
 import { sessionQuery, useWaiting } from "@/lib/queries"
 import { visible } from "@/lib/text"
+import { cn } from "@/lib/utils"
 import { roles } from "@/lib/words"
 
 export const Route = createFileRoute("/_app")({ component: App })
@@ -160,54 +161,67 @@ function Account({ name, role }: Pick<Session, "name" | "role">) {
     },
   })
   return (
-    <DropdownMenu modal={false}>
-      <DropdownMenuTrigger asChild>
-        <Button
-          variant="ghost"
-          className="ml-auto max-w-48 px-2 md:mt-auto md:ml-0 md:h-12 md:max-w-none md:justify-start md:gap-2.5"
+    <>
+      {signOut.error && (
+        <p
+          role="alert"
+          className="px-2 text-destructive max-md:order-last md:mt-auto"
         >
-          <Avatar name={name} className="md:size-7" />
-          <span className="min-w-0 text-left">
-            <span className="block truncate">{visible(name)}</span>
-            {role !== "operator" && (
-              <span className="block text-xs font-normal text-muted-foreground max-md:hidden">
-                {roles[role].name}
-              </span>
+          You are still signed in. {signOut.error.message}
+        </p>
+      )}
+      <DropdownMenu modal={false}>
+        <DropdownMenuTrigger asChild>
+          <Button
+            variant="ghost"
+            className={cn(
+              "ml-auto max-w-48 px-2 md:ml-0 md:h-12 md:max-w-none md:justify-start md:gap-2.5",
+              !signOut.error && "md:mt-auto"
             )}
-          </span>
-          <ChevronsUpDown
-            aria-hidden="true"
-            className="ml-auto text-muted-foreground"
-          />
-          <span className="sr-only">account and theme</span>
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent className="w-54">
-        <DropdownMenuLabel>Theme</DropdownMenuLabel>
-        <DropdownMenuRadioGroup
-          value={chosen}
-          onValueChange={(next) => {
-            setTheme(next as Theme)
-            setChosen(next as Theme)
-          }}
-        >
-          <DropdownMenuRadioItem value="light">Light</DropdownMenuRadioItem>
-          <DropdownMenuRadioItem value="dark">Dark</DropdownMenuRadioItem>
-          <DropdownMenuRadioItem value="system">
-            Same as this device
-          </DropdownMenuRadioItem>
-        </DropdownMenuRadioGroup>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={() => void navigate({ to: "/password" })}>
-          Change password
-        </DropdownMenuItem>
-        <DropdownMenuItem
-          disabled={signOut.isPending}
-          onSelect={() => signOut.mutate()}
-        >
-          Sign out
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
+          >
+            <Avatar name={name} className="md:size-7" />
+            <span className="min-w-0 text-left">
+              <span className="block truncate">{visible(name)}</span>
+              {role !== "operator" && (
+                <span className="block text-xs font-normal text-muted-foreground max-md:hidden">
+                  {roles[role].name}
+                </span>
+              )}
+            </span>
+            <ChevronsUpDown
+              aria-hidden="true"
+              className="ml-auto text-muted-foreground"
+            />
+            <span className="sr-only">account and theme</span>
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent className="w-54">
+          <DropdownMenuLabel>Theme</DropdownMenuLabel>
+          <DropdownMenuRadioGroup
+            value={chosen}
+            onValueChange={(next) => {
+              setTheme(next as Theme)
+              setChosen(next as Theme)
+            }}
+          >
+            <DropdownMenuRadioItem value="light">Light</DropdownMenuRadioItem>
+            <DropdownMenuRadioItem value="dark">Dark</DropdownMenuRadioItem>
+            <DropdownMenuRadioItem value="system">
+              Same as this device
+            </DropdownMenuRadioItem>
+          </DropdownMenuRadioGroup>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onSelect={() => void navigate({ to: "/password" })}>
+            Change password
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            disabled={signOut.isPending}
+            onSelect={() => signOut.mutate()}
+          >
+            Sign out
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </>
   )
 }

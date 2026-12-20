@@ -1,8 +1,9 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query"
-import { createFileRoute, useRouter } from "@tanstack/react-router"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { Navigate, createFileRoute, useRouter } from "@tanstack/react-router"
 import { Field, FormError, Outside } from "@/components/outside"
 import { Button } from "@/components/ui/button"
 import { ApiError, api } from "@/lib/api"
+import { sessionQuery } from "@/lib/queries"
 import { validateTo } from "@/lib/to"
 
 export const Route = createFileRoute("/login")({
@@ -15,6 +16,7 @@ function Login() {
   const { to } = Route.useSearch()
   const router = useRouter()
   const client = useQueryClient()
+  const session = useQuery({ ...sessionQuery, refetchInterval: false })
   const signIn = useMutation({
     mutationFn: api.signIn,
     onSuccess: () => {
@@ -22,6 +24,9 @@ function Login() {
       router.history.push(to ?? "/")
     },
   })
+  // Only what the server says now: after signing out, the old answer is still here.
+  if (signIn.isIdle && session.isSuccess && session.isFetchedAfterMount)
+    return <Navigate to={to ?? "/"} replace />
   return (
     <Outside
       title="Sign in"

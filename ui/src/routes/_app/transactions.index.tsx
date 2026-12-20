@@ -53,11 +53,12 @@ export const Route = createFileRoute("/_app/transactions/")({
       typeof v === "string" || typeof v === "number" ? String(v) : undefined
     const range = text(search.range)
     const page = Number(search.page)
-    const found: Search = {
+    return {
       state: inOrder((text(search.state) ?? "").split(",")),
       client: text(search.client) || undefined,
       q: text(search.q) || undefined,
-      range: range && range in ranges ? (range as Range) : undefined,
+      range:
+        range && Object.hasOwn(ranges, range) ? (range as Range) : undefined,
       from: isDay(search.from) ? search.from : undefined,
       to: isDay(search.to) ? search.to : undefined,
       sort: sorts.includes((text(search.sort) ?? "").replace(/^-/, ""))
@@ -65,11 +66,6 @@ export const Route = createFileRoute("/_app/transactions/")({
         : undefined,
       page: Number.isSafeInteger(page) && page > 1 ? page : undefined,
     }
-    return Object.fromEntries(
-      Object.entries(found as Record<string, unknown>).filter(
-        ([, v]) => v !== undefined
-      )
-    )
   },
   head: () => ({ meta: [{ title: "Transactions · makegood" }] }),
   component: Transactions,
@@ -163,7 +159,8 @@ const columns: Record<string, Column> = {
 }
 
 const isColumns = (v: unknown): v is string[] =>
-  Array.isArray(v) && v.every((c) => typeof c === "string" && c in columns)
+  Array.isArray(v) &&
+  v.every((c) => typeof c === "string" && Object.hasOwn(columns, c))
 
 function Transactions() {
   const search = Route.useSearch()
@@ -377,6 +374,8 @@ function Transactions() {
                       getSelection()?.toString()
                     )
                       return
+                    if (e.metaKey || e.ctrlKey)
+                      return void open(`/transactions/${tx.id}`)
                     void navigate({
                       to: "/transactions/$id",
                       params: { id: tx.id },

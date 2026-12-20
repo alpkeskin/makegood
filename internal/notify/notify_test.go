@@ -247,6 +247,9 @@ func TestManageSlack(t *testing.T) {
 	if s, err = n.ChangeSlack(boss, "#approvals", SlackChange{RemindAfter: p(""), Operations: &[]string{}}, names); err != nil || s.RemindAfter != "" || s.AddressEnd != "efgh" || len(s.Operations) != 0 {
 		t.Errorf("%+v %v", s, err)
 	}
+	if _, err := n.ChangeSlack(boss, "#approvals", SlackChange{}, names); err != nil { // not in the audit log, see below
+		t.Error(err)
+	}
 	if _, err := n.ChangeSlack(boss, "pager", SlackChange{}, names); err == nil {
 		t.Error("a webhook of the configuration was changed")
 	}

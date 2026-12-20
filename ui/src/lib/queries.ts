@@ -12,12 +12,13 @@ export const sessionQuery = queryOptions({
 })
 
 const waitingQuery = queryOptions({
-  queryKey: ["tx", "waiting"],
+  queryKey: ["tx", "list", "waiting"],
   refetchInterval: every5s,
   queryFn: async () => {
     const limit = 200
     const { transactions } = await api.list({
       state: "REQUIRES_ATTENTION,WAITING",
+      for_me: true,
       sort: "created", // whoever has waited longest comes first
       limit,
     })
@@ -32,7 +33,7 @@ export const useWaiting = () => useQuery(waitingQuery)
 
 export const transactionQuery = (id: string) =>
   queryOptions({
-    queryKey: ["tx", id],
+    queryKey: ["tx", "one", id],
     refetchInterval: ({ state }) =>
       ["RUNNING", "COMPENSATING"].includes(state.data?.tx.state ?? "")
         ? 1000

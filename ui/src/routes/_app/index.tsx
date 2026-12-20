@@ -22,10 +22,11 @@ type Search = { kind?: Kind; item?: string }
 
 export const Route = createFileRoute("/_app/")({
   validateSearch: (search: Record<string, unknown>): Search => ({
-    ...(typeof search.kind === "string" && search.kind in kinds
-      ? { kind: search.kind as Kind }
-      : {}),
-    ...(typeof search.item === "string" ? { item: search.item } : {}),
+    kind:
+      typeof search.kind === "string" && Object.hasOwn(kinds, search.kind)
+        ? (search.kind as Kind)
+        : undefined,
+    item: typeof search.item === "string" ? search.item : undefined,
   }),
   component: InboxPage,
 })
@@ -58,7 +59,8 @@ function InboxPage() {
     decision: "approve" | "reject"
     items: Asked[]
   }>()
-  const [place, setPlace] = useState(0)
+  // The question on the screen. It stays when others come in above it.
+  const [held, setHeld] = useState<{ id?: string; place: number }>({ place: 0 })
   const all = data?.items ?? []
   // The tab says it too, for people who keep it open in the background.
   useEffect(() => {
@@ -81,8 +83,11 @@ function InboxPage() {
   )
   const found = items.findIndex((i) => i.id === wanted)
   // An answered question makes way for the one that takes its place.
-  const at = found >= 0 ? found : Math.min(place, items.length - 1)
+  const still = found >= 0 ? found : items.findIndex((i) => i.id === held.id)
+  const at = still >= 0 ? still : Math.min(held.place, items.length - 1)
   const current = at >= 0 ? items[at] : undefined
+  if (current && (current.id !== held.id || at !== held.place))
+    setHeld({ id: current.id, place: at })
   const approvals = items.filter(toApprove)
   const oldest = all.map(sinceOf).sort().at(0)
   const chosen = approvals.filter((i) => picked.includes(i.id))
@@ -205,7 +210,6 @@ function InboxPage() {
                         : picked.filter((id) => id !== item.id)
                     )
                   }
-                  onOpen={() => setPlace(i)}
                 />
               ))}
               {items.length === 0 && (
@@ -242,13 +246,11 @@ function Row({
   current,
   picked,
   onPick,
-  onOpen,
 }: {
   item: Waiting
   current: boolean
   picked: boolean
   onPick: (on: boolean) => void
-  onOpen: () => void
 }) {
   const { id, kind, tx, op, question } = item
   const since = sinceOf(item)
@@ -276,7 +278,6 @@ function Row({
         to="/"
         search={(old) => ({ ...old, item: id })}
         aria-current={current ? "true" : undefined}
-        onClick={onOpen}
         className="min-w-0 after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-ring"
       >
         <span className="flex gap-3">

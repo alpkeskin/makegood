@@ -42,6 +42,18 @@ function Notifications() {
     setOpen(next)
   }
   const close = () => setOpen(undefined)
+  const done = () => {
+    // The button that led here goes away with the channel, or with the empty page.
+    if (open?.task === "remove" || data?.channels.length === 0)
+      opener.current = document.getElementById("content")
+    close()
+  }
+  if (error instanceof ApiError && error.status === 403)
+    return (
+      <Page title="Notifications">
+        <Empty title="Only admins see the notifications" />
+      </Page>
+    )
   const add = (
     <Button onClick={(e) => start(e.currentTarget, { task: "add" })}>
       <Plus aria-hidden="true" />
@@ -56,9 +68,7 @@ function Notifications() {
     >
       {error && data && <Stale />}
       {!data ? (
-        error instanceof ApiError && error.status === 403 ? (
-          <Empty title="Only admins see the notifications" />
-        ) : error ? (
+        error ? (
           <Problem error={error} retry={() => void refetch()} />
         ) : (
           <Loading>Loading the channels</Loading>
@@ -88,12 +98,13 @@ function Notifications() {
             }}
           >
             {open.task === "remove" && open.channel ? (
-              <Remove name={open.channel.name} close={close} />
+              <Remove name={open.channel.name} close={close} done={done} />
             ) : (
               <Slack
                 channel={open.channel}
                 catalog={data.operations}
                 close={close}
+                done={done}
               />
             )}
           </DialogContent>
@@ -116,10 +127,12 @@ function Slack({
   channel,
   catalog,
   close,
+  done,
 }: {
   channel?: Channel
   catalog: string[]
   close: () => void
+  done: () => void
 }) {
   const client = useQueryClient()
   const [limited, setLimited] = useState(Boolean(channel?.operations))
@@ -141,7 +154,7 @@ function Slack({
     },
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: ["channels"] })
-      close()
+      done()
     },
   })
   return (
@@ -240,13 +253,21 @@ function Slack({
   )
 }
 
-function Remove({ name, close }: { name: string; close: () => void }) {
+function Remove({
+  name,
+  close,
+  done,
+}: {
+  name: string
+  close: () => void
+  done: () => void
+}) {
   const client = useQueryClient()
   const remove = useMutation({
     mutationFn: () => api.removeSlack(name),
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: ["channels"] })
-      close()
+      done()
     },
   })
   return (

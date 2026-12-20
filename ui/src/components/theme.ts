@@ -11,6 +11,16 @@ export function theme(): Theme {
   }
 }
 
+/** Keeps up with the device, which may turn dark in the evening. */
+export function followDevice() {
+  const device = matchMedia("(prefers-color-scheme:dark)")
+  const follow = () => {
+    if (theme() === "system") setTheme("system")
+  }
+  device.addEventListener("change", follow)
+  return () => device.removeEventListener("change", follow)
+}
+
 export function setTheme(next: Theme) {
   const dark =
     next === "system"

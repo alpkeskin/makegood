@@ -44,6 +44,36 @@ func TestRoles(t *testing.T) {
 	s.until(id, engine.Completed)
 }
 
+func TestQuestionsForMe(t *testing.T) {
+	s := newServer(t)
+	s.answer(lost)
+	mine := s.begin("tok-a", `{"operations":[{"id":"t","operation":"ticket.create","input":{"title":"x"}}]}`)
+	s.until(mine, engine.RequiresAttention)
+	for _, p := range []string{"p1", "p2", "p3"} { // newer ones that pat cannot answer, more than fit in a page
+		id := s.begin("tok-a", strings.NewReplacer(`"key":"K-1",`, "", "p1", p).Replace(refund))
+		s.until(id, engine.Waiting)
+	}
+	const list = "/v1/transactions?for_me=true&state=WAITING,REQUIRES_ATTENTION&limit=2"
+	if r := s.want(s.do("tok-pay", "GET", list, ""), 200, ""); r.get("transactions.0.id") != mine || len(r.get("transactions").([]any)) != 1 {
+		t.Errorf("pat: %s", r.Body)
+	}
+	if r := s.want(s.do("tok-any", "GET", list+"&offset=2", ""), 200, ""); len(r.get("transactions").([]any)) != 2 {
+		t.Errorf("ann: %s", r.Body)
+	}
+	for _, token := range []string{"tok-view", "tok-a"} {
+		if r := s.want(s.do(token, "GET", list, ""), 200, ""); len(r.get("transactions").([]any)) != 0 {
+			t.Errorf("%s: %s", token, r.Body)
+		}
+	}
+}
+
+func TestLimitedApproverLeavesEmptyTransactions(t *testing.T) {
+	s := newServer(t)
+	tx := "/v1/transactions/" + s.begin("tok-a", `{}`)
+	s.want(s.do("tok-pay", "POST", tx+"/compensate", ""), 403, "forbidden")
+	s.want(s.do("tok-any", "POST", tx+"/compensate", ""), 200, "")
+}
+
 func TestTwoPeopleApprove(t *testing.T) {
 	s := newServer(t)
 	id := s.begin("tok-a", strings.Replace(refund, "500", "1000.01", 1))

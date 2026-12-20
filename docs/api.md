@@ -78,6 +78,7 @@ For people, a transaction and its operations carry `decisions`: what the one who
 | `limit`, `offset` | Up to 500, 100 if left out, and how many to skip |
 | `before` | Only those older than this ID. To read everything, pass the last ID of each page: unlike `offset`, new transactions do not move the pages |
 | `operations=true` | Include their operations |
+| `for_me=true` | Only those with a question that you can answer, with their operations. `counts` ignores it |
 | `counts=true` | Add `counts`: how many match in each state. It ignores `state` |
 
 ### Errors

@@ -120,7 +120,15 @@ function Confirm({
           {choice.label}
         </Button>
       </DialogTrigger>
-      <DialogContent className="max-h-[90dvh] overflow-y-auto p-5 sm:max-w-lg">
+      <DialogContent
+        className="max-h-[90dvh] overflow-y-auto p-5 sm:max-w-lg"
+        onCloseAutoFocus={(e) => {
+          if (!send.isSuccess) return
+          // The button goes away with the question.
+          e.preventDefault()
+          document.getElementById("content")?.focus()
+        }}
+      >
         <form onSubmit={submit} className="grid min-w-0 gap-4">
           <DialogHeader>
             <DialogTitle className="pr-10 leading-tight font-semibold">

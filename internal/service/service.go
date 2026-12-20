@@ -272,6 +272,7 @@ type ListRequest struct {
 	Limit        int
 	Offset       int
 	Operations   bool // include the operations
+	ForMe        bool // only those with a question that the person asking can answer, with their operations
 }
 
 func (r *ListRequest) filter(who Identity) store.ListFilter {
@@ -294,7 +295,43 @@ func (s *Service) Count(who Identity, r ListRequest) (map[engine.TxState]int, er
 	return s.store.Count(r.filter(who))
 }
 
+// forMe looks further until the page is full, so that questions for others do
+// not hide those for this person.
+// shortcut: someone with few questions loads every transaction that matches, store who is asked when thousands wait
+func (s *Service) forMe(who Identity, r ListRequest) ([]*Transaction, error) {
+	out := []*Transaction{}
+	if !who.manages() && who.Role != Approver {
+		return out, nil
+	}
+	skip := r.Offset
+	r.Limit = page(r.Limit)
+	r.ForMe, r.Operations, r.Offset = false, true, 0
+	for {
+		list, err := s.List(who, r)
+		if err != nil {
+			return nil, err
+		}
+		for _, tx := range list {
+			if !tx.asks() {
+				continue
+			}
+			if skip > 0 {
+				skip--
+			} else if out = append(out, tx); len(out) == r.Limit {
+				return out, nil
+			}
+		}
+		if len(list) < r.Limit {
+			return out, nil
+		}
+		r.Offset += r.Limit
+	}
+}
+
 func (s *Service) List(who Identity, r ListRequest) ([]*Transaction, error) {
+	if r.ForMe {
+		return s.forMe(who, r)
+	}
 	rows, err := s.store.List(r.filter(who))
 	out := make([]*Transaction, 0, len(rows))
 	for i := range rows {

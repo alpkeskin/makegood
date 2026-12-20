@@ -15,7 +15,7 @@ import type { HistoryEvent, Transaction } from "@/lib/api"
 import { ApiError } from "@/lib/api"
 import { transactionQuery } from "@/lib/queries"
 import { clock, duration, show, visible } from "@/lib/text"
-import { eventWords, txLabels, txWords, waitingIn } from "@/lib/words"
+import { eventWords, finding, txLabels, txWords, waitingIn } from "@/lib/words"
 
 export const Route = createFileRoute("/_app/transactions/$id")({
   head: () => ({ meta: [{ title: "Transaction · makegood" }] }),
@@ -253,7 +253,12 @@ function History({
           </thead>
           <tbody>
             {events.map((e) => {
-              const detail = e.data?.reason ?? e.data?.error ?? e.data?.found
+              const detail =
+                e.data?.reason ??
+                e.data?.error ??
+                (typeof e.data?.found === "string"
+                  ? finding(e.data.found)
+                  : undefined)
               return (
                 <tr
                   key={e.id}
