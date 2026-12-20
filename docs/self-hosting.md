@@ -23,6 +23,21 @@ People are not listed here. They have accounts with a password.
 
 Credentials for your APIs come from environment variables named in the catalog. makegood refuses to start when one is missing. Unfinished transactions keep the definitions they were accepted with, so after renaming a variable, keep the old name set as well until they are finished. It never stores, logs or returns their values.
 
+## Postgres
+
+`database` is a SQLite file unless it is a Postgres URL. The password must not be in `makegood.yaml`: give the whole URL with `env:` or `file:`, or leave the password out and set `PGPASSWORD` or a `.pgpass` file.
+
+```yaml
+database: env:MAKEGOOD_DATABASE   # postgres://makegood@db.internal/makegood?sslmode=verify-full
+```
+
+- **One process per schema.** makegood takes a lock in Postgres, and a second process on the same schema refuses to start. If the connection that holds the lock dies, makegood stops at once, so that your service manager can start it again. Every write also checks that no other process has taken over in the meantime. Two processes never write at the same time, which is why this is not yet a way to run several makegood servers side by side.
+- **Rights.** At the first start makegood creates its tables in the schema of the URL (`search_path`, normally `public`). The role needs to be able to create tables there, and later only to read and write them.
+- **`synchronous_commit` must be on**, which is the default. Without it, a crash of Postgres can lose a write that makegood already acted on, and a call could be repeated. makegood refuses to start when it is off.
+- **Backups.** `pg_dump` while makegood runs, or the backups of your Postgres service. The rules under [Backup](#backup) apply the same way.
+
+Moving an existing SQLite database to Postgres is not supported yet.
+
 ## Web UI
 
 Releases include a page for people at the address in `listen`. People sign in with their name and password and see what waits for them, what agents did, and where it broke. They can approve several steps at once, search and filter all transactions, share a filtered view by its address, and save it as a CSV file. A session lasts 12 hours and is kept in memory, so a restart signs everyone out.
@@ -249,7 +264,7 @@ it removes the details of a transaction that many days after it ended: inputs, o
 
 ## Backup
 
-Stop makegood and copy `makegood.db` together with `makegood.db-wal` if it exists, or take a snapshot of the disk. While makegood runs, other programs cannot open the database.
+For Postgres, see [Postgres](#postgres). For SQLite, stop makegood and copy `makegood.db` together with `makegood.db-wal` if it exists, or take a snapshot of the disk. While makegood runs, other programs cannot open the database.
 
 After restoring an old backup, makegood does not know about calls made since then and could repeat them. Review unfinished transactions on a copy before you start it.
 

@@ -1,59 +1,15 @@
 package store
 
 import (
-	"crypto/rand"
-	"database/sql"
-	"encoding/hex"
 	"errors"
-	"net/url"
-	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/alpkeskin/makegood/internal/testpg"
 )
 
-// pgURL makes an empty schema for one test on the server in
-// MAKEGOOD_TEST_POSTGRES, and returns a URL that uses it.
-func pgURL(t *testing.T) string {
-	t.Helper()
-	base := os.Getenv("MAKEGOOD_TEST_POSTGRES")
-	if base == "" {
-		t.Skip("MAKEGOOD_TEST_POSTGRES is not set")
-	}
-	b := make([]byte, 6)
-	_, _ = rand.Read(b)
-	schema := "t_" + hex.EncodeToString(b)
-	db, err := sql.Open("pgx", base)
-	must(t, err)
-	_, err = db.Exec("CREATE SCHEMA " + schema)
-	must(t, err)
-	t.Cleanup(func() {
-		_, _ = db.Exec("DROP SCHEMA " + schema + " CASCADE")
-		db.Close()
-	})
-	u, err := url.Parse(base)
-	must(t, err)
-	q := u.Query()
-	q.Set("search_path", schema)
-	u.RawQuery = q.Encode()
-	return u.String()
-}
-
-// admin is a plain connection to the test server, for doing things behind
-// makegood's back.
-func admin(t *testing.T) *sql.DB {
-	t.Helper()
-	db, err := sql.Open("pgx", os.Getenv("MAKEGOOD_TEST_POSTGRES"))
-	must(t, err)
-	t.Cleanup(func() { db.Close() })
-	return db
-}
-
-func schemaOf(t *testing.T, dsn string) string {
-	u, err := url.Parse(dsn)
-	must(t, err)
-	return u.Query().Get("search_path")
-}
+func pgURL(t *testing.T) string { return testpg.URL(t) }
 
 func closed(c <-chan struct{}, within time.Duration) bool {
 	select {
@@ -82,7 +38,7 @@ func TestPostgresFenced(t *testing.T) {
 	must(t, err)
 	defer s.Close()
 	must(t, s.Create(newTx(t, "t1", "k1", ""), nil, time.Time{}))
-	_, err = admin(t).Exec("UPDATE " + schemaOf(t, dsn) + ".makegood_meta SET epoch = epoch + 1")
+	_, err = testpg.Admin(t).Exec("UPDATE " + testpg.Schema(t, dsn) + ".makegood_meta SET epoch = epoch + 1")
 	must(t, err)
 	if err := s.Create(newTx(t, "t2", "k2", ""), nil, time.Time{}); !errors.Is(err, ErrFenced) {
 		t.Fatalf("a write after another process took over: %v", err)
@@ -97,11 +53,7 @@ func TestPostgresLockConnectionLost(t *testing.T) {
 	s, err := Open(dsn)
 	must(t, err)
 	defer s.Close()
-	res, err := admin(t).Exec(`SELECT pg_terminate_backend(pid) FROM pg_locks
-		WHERE locktype = 'advisory' AND objsubid = 2 AND classid = $1 AND objid::bigint = (hashtext($2)::bigint & 4294967295)`,
-		lockClass, schemaOf(t, dsn))
-	must(t, err)
-	if n, _ := res.RowsAffected(); n != 1 {
+	if n := testpg.KillLock(t, dsn); n != 1 {
 		t.Fatalf("found %d lock connections", n)
 	}
 	if !closed(s.Lost(), 5*time.Second) {

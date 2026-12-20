@@ -4,6 +4,7 @@ Until version 1.0, the catalog, the API and the database can still change. Chang
 
 ## Unreleased
 
+- Postgres as a second database, for one makegood process per schema. See [self-hosting](docs/self-hosting.md#postgres).
 - A ready-made catalog for WordPress posts and pages: `catalogs/wordpress.yaml`.
 - The docs say what `settle` has to cover: until a lost request has taken effect and the check can see it.
 

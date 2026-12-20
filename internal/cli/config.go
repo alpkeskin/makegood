@@ -81,11 +81,36 @@ func loadConfig(path string) (*config, error) {
 	if len(c.Catalog) == 0 || slices.Contains(c.Catalog, "") {
 		return nil, fmt.Errorf("%s: catalog must name at least one file", path)
 	}
-	c.Database = c.path(c.Database)
+	if c.Database, err = c.database(); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
 	for i, p := range c.Catalog {
 		c.Catalog[i] = c.path(p)
 	}
 	return c, nil
+}
+
+// database is a SQLite file next to the configuration, or a Postgres URL. A
+// password may not be written in this file.
+func (c *config) database() (string, error) {
+	if strings.HasPrefix(c.Database, "env:") || strings.HasPrefix(c.Database, "file:") {
+		return c.secret("database", c.Database)
+	}
+	if !isPostgres(c.Database) {
+		return c.path(c.Database), nil
+	}
+	u, err := url.Parse(c.Database)
+	if err != nil {
+		return "", errors.New("database is not a URL that can be read")
+	}
+	if _, has := u.User.Password(); has || u.Query().Has("password") {
+		return "", errors.New("database has a password in it; use env: or file:, or PGPASSWORD, so it is not kept in this file")
+	}
+	return c.Database, nil
+}
+
+func isPostgres(database string) bool {
+	return strings.HasPrefix(database, "postgres://") || strings.HasPrefix(database, "postgresql://")
 }
 
 func (c *config) path(p string) string {

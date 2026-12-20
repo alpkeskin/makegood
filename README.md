@@ -130,7 +130,7 @@ operations:
 
 Already using MCP servers? `makegood import` turns their tools into a [draft catalog](docs/catalog.md#tools-of-mcp-servers) for you to complete. For GitHub issues and WordPress posts there are ready-made ones: [GitHub](catalogs/github.yaml), [WordPress](catalogs/wordpress.yaml). The [catalog reference](docs/catalog.md) has every field.
 
-**2. Start it.** One binary, with SQLite inside:
+**2. Start it.** One binary, with SQLite inside, or [Postgres](docs/self-hosting.md#postgres) if you prefer:
 
 ```sh
 makegood serve

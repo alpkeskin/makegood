@@ -3,7 +3,6 @@ package store
 import (
 	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -12,6 +11,7 @@ import (
 	"time"
 
 	"github.com/alpkeskin/makegood/internal/engine"
+	"github.com/alpkeskin/makegood/internal/testpg"
 )
 
 var t0 = time.Date(2026, 1, 1, 0, 0, 0, 123456789, time.UTC)
@@ -19,7 +19,7 @@ var t0 = time.Date(2026, 1, 1, 0, 0, 0, 123456789, time.UTC)
 func open(t *testing.T) (*Store, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "a b?#%.db")
-	if os.Getenv("MAKEGOOD_TEST_POSTGRES") != "" {
+	if testpg.On() {
 		path = pgURL(t)
 	}
 	s, err := Open(path)

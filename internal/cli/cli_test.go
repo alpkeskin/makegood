@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/alpkeskin/makegood/internal/service"
+
+	"github.com/alpkeskin/makegood/internal/testpg"
 )
 
 type buffer struct {
@@ -134,7 +136,12 @@ func live(t *testing.T, catalog string) (cfg string, logs *buffer, stop func() i
 	addr := l.Addr().String()
 	l.Close()
 	cfg = filepath.Join(dir, "makegood.yaml")
-	write(t, cfg, "listen: "+addr+"\ndatabase: x.db\ncatalog: catalog.yaml\nclients:\n  - { name: bot, role: agent, token: \"file:a.token\" }\n  - { name: ops, role: operator, token: \"file:o.token\" }\n")
+	database := "x.db"
+	if testpg.On() {
+		write(t, filepath.Join(dir, "db.url"), testpg.URL(t))
+		database = "file:db.url"
+	}
+	write(t, cfg, "listen: "+addr+"\ndatabase: "+database+"\ncatalog: catalog.yaml\nclients:\n  - { name: bot, role: agent, token: \"file:a.token\" }\n  - { name: ops, role: operator, token: \"file:o.token\" }\n")
 	write(t, filepath.Join(dir, "catalog.yaml"), catalog)
 	write(t, filepath.Join(dir, "a.token"), "agent-agent-agent-agent\n")
 	write(t, filepath.Join(dir, "o.token"), "operator-operator-operator\n")

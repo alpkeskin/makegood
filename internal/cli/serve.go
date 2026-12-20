@@ -213,6 +213,12 @@ func serve(ctx context.Context, path string, errOut io.Writer) error {
 
 	select {
 	case err = <-served:
+	case <-st.Lost():
+		log.Error("lost the database lock; stopping so another process can take over")
+		err = errors.New("lost the database lock; stopping so another process can take over")
+		limit, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(limit)
 	case <-ctx.Done():
 		log.Info("stopping; waiting for calls in progress")
 		limit, cancel := context.WithTimeout(context.Background(), 10*time.Second)
