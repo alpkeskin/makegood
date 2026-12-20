@@ -9,10 +9,8 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"strings"
 	"text/tabwriter"
 	"time"
-	"unicode"
 
 	"github.com/alpkeskin/makegood/internal/service"
 	"github.com/alpkeskin/makegood/internal/store"
@@ -56,17 +54,6 @@ func (r remote) do(method, path string, body, into any) error {
 
 func txPath(id string) string { return "/v1/transactions/" + url.PathEscape(id) }
 
-// clean keeps text that came from agents from controlling the terminal, and from
-// reading differently than it is, such as by turning its direction around.
-func clean(s string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.In(r, unicode.C, unicode.Zl, unicode.Zp) {
-			return '?'
-		}
-		return r
-	}, s)
-}
-
 func printJSON(out io.Writer, v any) error {
 	e := json.NewEncoder(out)
 	e.SetIndent("", "  ")
@@ -93,7 +80,7 @@ func (r remote) list(out io.Writer, state string, limit int, asJSON bool) error 
 	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(w, "TRANSACTION\tSTATE\tCLIENT\tCREATED\tKEY\tREASON")
 	for _, tx := range page.Transactions {
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", tx.ID, tx.State, clean(tx.Client), stamp(tx.CreatedAt), clean(tx.Key), clean(tx.Reason))
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", tx.ID, tx.State, service.Clean(tx.Client), stamp(tx.CreatedAt), service.Clean(tx.Key), service.Clean(tx.Reason))
 	}
 	return w.Flush()
 }
@@ -114,7 +101,7 @@ func printTx(out io.Writer, tx *service.Transaction) {
 	fmt.Fprintf(out, "%s  %s\n", tx.ID, tx.State)
 	line := func(name, value string) {
 		if value != "" {
-			fmt.Fprintf(out, "  %-9s %s\n", name, clean(value))
+			fmt.Fprintf(out, "  %-9s %s\n", name, service.Clean(value))
 		}
 	}
 	line("reason", tx.Reason)
@@ -137,7 +124,7 @@ func printTx(out io.Writer, tx *service.Transaction) {
 		fmt.Fprintf(out, "\n  %s  %s  %s\n", op.ID, op.Operation, op.State)
 		detail := func(name, value string) {
 			if value != "" {
-				fmt.Fprintf(out, "    %-9s %s\n", name, clean(value))
+				fmt.Fprintf(out, "    %-9s %s\n", name, service.Clean(value))
 			}
 		}
 		detail("input", string(op.Input))
@@ -158,7 +145,7 @@ func printTx(out io.Writer, tx *service.Transaction) {
 				if a.Error != "" {
 					result += ": " + a.Error
 				}
-				fmt.Fprintf(out, "    %s  %-18s %6dms  %s\n", stamp(a.StartedAt), kind, a.DurationMS, clean(result))
+				fmt.Fprintf(out, "    %s  %-18s %6dms  %s\n", stamp(a.StartedAt), kind, a.DurationMS, service.Clean(result))
 			}
 		}
 		attempts("attempt", op.Attempts)
@@ -196,7 +183,7 @@ func (r remote) events(out io.Writer, id string, asJSON bool) error {
 			}
 			slices.Sort(keys)
 			for _, k := range keys {
-				fmt.Fprintf(out, "  %s=%s", k, clean(fmt.Sprint(e.Data[k])))
+				fmt.Fprintf(out, "  %s=%s", k, service.Clean(fmt.Sprint(e.Data[k])))
 			}
 			fmt.Fprintln(out)
 		}

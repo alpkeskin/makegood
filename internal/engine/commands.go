@@ -278,6 +278,15 @@ func Approve(tx *Transaction, opID, by string, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	if slices.Contains(op.ApprovedBy, by) {
+		return &Error{"already_approved", "you approved operation " + opID + " already; it needs another person as well", opID}
+	}
+	op.ApprovedBy = append(op.ApprovedBy, by)
+	if len(op.ApprovedBy) < op.Approvals {
+		tx.LastActivity = now
+		tx.emit(now, opID, "operation.approval_added", map[string]any{"by": by})
+		return nil
+	}
 	op.Approved = true
 	tx.moveOp(op, OpPending, now)
 	tx.emit(now, opID, "operation.approved", map[string]any{"by": by})
@@ -289,7 +298,11 @@ func Reject(tx *Transaction, opID, reason, by string, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	tx.emit(now, opID, "operation.rejected", map[string]any{"by": by})
+	data := map[string]any{"by": by}
+	if reason != "" {
+		data["reason"] = reason
+	}
+	tx.emit(now, opID, "operation.rejected", data)
 	tx.fail(op, strings.TrimSuffix("rejected by "+by+": "+reason, ": "), now)
 	return nil
 }

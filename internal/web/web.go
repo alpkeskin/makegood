@@ -1,4 +1,4 @@
-// Package web serves the browser UI and lets operators sign in to it.
+// Package web serves the browser UI and lets people sign in to it.
 package web
 
 import (
@@ -26,11 +26,13 @@ func New(auth *service.Auth, files fs.FS) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /session", auth.SignIn)
 	mux.HandleFunc("DELETE /session", auth.SignOut)
-	mux.Handle("GET /session", auth.RequireAny(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle("POST /session/password", auth.RequireSession(http.HandlerFunc(auth.ChangePassword)))
+	mux.Handle("GET /session", auth.RequireSession(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		who, _ := service.IdentityFrom(r.Context())
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
-		_ = json.NewEncoder(w).Encode(map[string]any{"name": who.Name, "clients": auth.Names()})
+		_ = json.NewEncoder(w).Encode(map[string]any{"name": who.Name, "role": who.Role,
+			"operations": who.Operations, "must_change": who.MustChange, "clients": auth.Names()})
 	})))
 
 	shell := []byte(missing)

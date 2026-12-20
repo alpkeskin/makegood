@@ -27,7 +27,7 @@ A transaction that is left alone is rolled back.`
 // New returns the MCP endpoint. It must sit behind service.Auth.
 func New(svc *service.Service, version string, log *slog.Logger) http.Handler {
 	var mu sync.Mutex
-	servers := map[service.Identity]*sdk.Server{}
+	servers := map[string]*sdk.Server{} // by client, whose name is unique
 	return sdk.NewStreamableHTTPHandler(func(r *http.Request) *sdk.Server {
 		who, ok := service.IdentityFrom(r.Context())
 		if !ok {
@@ -35,10 +35,10 @@ func New(svc *service.Service, version string, log *slog.Logger) http.Handler {
 		}
 		mu.Lock()
 		defer mu.Unlock()
-		if servers[who] == nil {
-			servers[who] = newServer(svc, who, version, log)
+		if servers[who.Name] == nil {
+			servers[who.Name] = newServer(svc, who, version, log)
 		}
-		return servers[who]
+		return servers[who.Name]
 		// Access is checked by token. The SDK's Host check would only break
 		// setups behind a reverse proxy.
 	}, &sdk.StreamableHTTPOptions{Stateless: true, JSONResponse: true, DisableLocalhostProtection: true})

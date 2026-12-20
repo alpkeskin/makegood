@@ -35,6 +35,9 @@ var opMoves = map[OpState][]OpState{
 func CanMove(from, to TxState) bool   { return slices.Contains(txMoves[from], to) }
 func CanMoveOp(from, to OpState) bool { return slices.Contains(opMoves[from], to) }
 
+// TxStates lists every state.
+func TxStates() []TxState { return slices.Clone(txStates) }
+
 func (s TxState) Valid() bool { return slices.Contains(txStates, s) }
 
 // Final reports whether the transaction can never change again.
@@ -68,6 +71,11 @@ func (tx *Transaction) move(to TxState, now time.Time) {
 	}
 	from := tx.State
 	tx.State = to
+	if to != Waiting && to != RequiresAttention {
+		tx.WaitingSince = time.Time{}
+	} else if tx.WaitingSince.IsZero() {
+		tx.WaitingSince = now
+	}
 	typ := txEvents[to]
 	if to == Running && from != Created {
 		typ = "transaction.resumed"

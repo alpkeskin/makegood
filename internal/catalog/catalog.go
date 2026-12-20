@@ -77,6 +77,7 @@ type Definition struct {
 	Compensate    *Link                  `yaml:"compensate" json:"compensate,omitempty"`
 	Unique        string                 `yaml:"unique" json:"unique,omitempty"`
 	ApprovalAbove map[string]float64     `yaml:"approval_above" json:"approval_above,omitempty"`
+	SecondAbove   map[string]float64     `yaml:"second_approval_above" json:"second_approval_above,omitempty"`
 	Retry         Retry                  `yaml:"retry" json:"retry"`
 	Timeout       Duration               `yaml:"timeout" json:"timeout"`
 	Sensitive     []string               `yaml:"sensitive" json:"sensitive,omitempty"`
@@ -277,12 +278,14 @@ func (d *Definition) validate() error {
 			}
 		}
 	}
-	for p := range d.ApprovalAbove {
-		if !strings.HasPrefix(p, "input.") {
-			return fmt.Errorf("approval_above: %s must start with input.", p)
-		}
-		if !declares(d.Input, strings.Split(p, ".")[1:]) {
-			return fmt.Errorf("approval_above: %s is not declared in input", p)
+	for field, limits := range map[string]map[string]float64{"approval_above": d.ApprovalAbove, "second_approval_above": d.SecondAbove} {
+		for p := range limits {
+			if !strings.HasPrefix(p, "input.") {
+				return fmt.Errorf("%s: %s must start with input.", field, p)
+			}
+			if !declares(d.Input, strings.Split(p, ".")[1:]) {
+				return fmt.Errorf("%s: %s is not declared in input", field, p)
+			}
 		}
 	}
 	for _, p := range d.Sensitive {

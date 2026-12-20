@@ -2,7 +2,10 @@ package service
 
 import (
 	"encoding/json"
+	"slices"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/alpkeskin/makegood/internal/catalog"
 	"github.com/alpkeskin/makegood/internal/engine"
@@ -10,19 +13,21 @@ import (
 
 // Transaction is what clients see. Sensitive fields are masked.
 type Transaction struct {
-	ID          string            `json:"id"`
-	Key         string            `json:"key,omitempty"`
-	ParentID    string            `json:"parent_id,omitempty"`
-	Client      string            `json:"client"`
-	State       engine.TxState    `json:"state"`
-	Reason      string            `json:"reason,omitempty"`
-	Guidance    string            `json:"guidance,omitempty"`
-	Metadata    map[string]string `json:"metadata,omitempty"`
-	CreatedAt   time.Time         `json:"created_at"`
-	CompletedAt time.Time         `json:"completed_at,omitzero"`
-	DurationMS  int64             `json:"duration_ms,omitempty"`
-	Operations  []Operation       `json:"operations,omitempty"`
-	Decisions   []string          `json:"decisions,omitempty"` // for operators: what a person can do now
+	ID           string            `json:"id"`
+	Key          string            `json:"key,omitempty"`
+	ParentID     string            `json:"parent_id,omitempty"`
+	Client       string            `json:"client"`
+	State        engine.TxState    `json:"state"`
+	Reason       string            `json:"reason,omitempty"`
+	Guidance     string            `json:"guidance,omitempty"`
+	Metadata     map[string]string `json:"metadata,omitempty"`
+	CreatedAt    time.Time         `json:"created_at"`
+	CompletedAt  time.Time         `json:"completed_at,omitzero"`
+	DurationMS   int64             `json:"duration_ms,omitempty"`
+	WaitingSince time.Time         `json:"waiting_since,omitzero"`
+	ErasedAt     time.Time         `json:"erased_at,omitzero"` // its details were removed
+	Operations   []Operation       `json:"operations,omitempty"`
+	Decisions    []string          `json:"decisions,omitempty"` // what the person asking can do now
 }
 
 type Operation struct {
@@ -31,9 +36,11 @@ type Operation struct {
 	State                engine.OpState  `json:"state"`
 	Guidance             string          `json:"guidance,omitempty"`
 	Effect               engine.Effect   `json:"effect"`
-	Description          string          `json:"description,omitempty"` // for operators, like the two below
+	Description          string          `json:"description,omitempty"` // for people, like the two below
 	Decisions            []string        `json:"decisions,omitempty"`
-	Outputs              []string        `json:"outputs,omitempty"` // names a person gives when resolving as applied
+	Outputs              []string        `json:"outputs,omitempty"`   // names a person gives when resolving as applied
+	Approvals            int             `json:"approvals,omitempty"` // how many people have to approve, if more than one
+	ApprovedBy           []string        `json:"approved_by,omitempty"`
 	DependsOn            []string        `json:"depends_on,omitempty"`
 	Input                json.RawMessage `json:"input,omitempty"`
 	Output               json.RawMessage `json:"output,omitempty"`
@@ -48,21 +55,38 @@ type Attempt struct {
 	DurationMS int64 `json:"duration_ms"`
 }
 
+// Clean keeps text that came from agents from controlling a terminal or a
+// message, and from reading differently than it is, such as by turning its
+// direction around.
+func Clean(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.In(r, unicode.C, unicode.Zl, unicode.Zp) {
+			return '?'
+		}
+		return r
+	}, s)
+}
+
 func viewTx(who Identity, tx *engine.Transaction) *Transaction {
 	v := &Transaction{ID: tx.ID, Key: tx.Key, ParentID: tx.ParentID, Client: tx.Owner, State: tx.State, Reason: tx.Reason,
-		Metadata: tx.Metadata, CreatedAt: tx.CreatedAt, CompletedAt: tx.CompletedAt}
+		Metadata: tx.Metadata, CreatedAt: tx.CreatedAt, CompletedAt: tx.CompletedAt,
+		WaitingSince: tx.WaitingSince, ErasedAt: tx.ErasedAt}
 	if !tx.CompletedAt.IsZero() {
 		v.DurationMS = tx.CompletedAt.Sub(tx.CreatedAt).Milliseconds()
 	}
 	for i := range tx.Operations {
 		op := &tx.Operations[i]
 		o := viewOp(op)
-		if who.Operator {
-			o.Description, o.Decisions, o.Outputs = catalog.Description(op), tx.OpDecisions(op), op.Outputs
+		if who.seesAll() {
+			o.Description, o.Outputs = catalog.Description(op), op.Outputs
+		}
+		// Someone who approved has answered; the question is now for another.
+		if who.may(op.Name) && !(op.State == engine.OpAwaitingApproval && slices.Contains(op.ApprovedBy, who.Name)) {
+			o.Decisions = tx.OpDecisions(op)
 		}
 		v.Operations = append(v.Operations, *o)
 	}
-	if who.Operator {
+	if who.mayAll(tx) {
 		v.Decisions = tx.Decisions()
 	}
 	return v
@@ -71,6 +95,8 @@ func viewTx(who Identity, tx *engine.Transaction) *Transaction {
 // Resumed tells an agent what it has found when its key was already in use.
 func (tx *Transaction) Resumed() string {
 	switch {
+	case !tx.ErasedAt.IsZero():
+		return "This task was already dealt with: an earlier transaction with this key ended as " + string(tx.State) + ", and its details have been removed since. Nothing new was started. Do not run its operations again."
 	case tx.State == engine.Completed:
 		return "This task is already finished: the transaction with this key was committed earlier. Nothing new was started. Do not run its operations again; report their results."
 	case tx.State.Final():
@@ -86,7 +112,7 @@ func (tx *Transaction) Resumed() string {
 func viewOp(op *engine.Operation) *Operation {
 	input, output := catalog.Masked(op)
 	return &Operation{ID: op.ID, Operation: op.Name, State: op.State, Guidance: guidance(op), Effect: op.Policy.Effect,
-		DependsOn: op.DependsOn, Input: input, Output: output, Error: op.Error, Kept: op.Kept,
+		DependsOn: op.DependsOn, Approvals: op.Approvals, ApprovedBy: op.ApprovedBy, Input: input, Output: output, Error: op.Error, Kept: op.Kept,
 		Attempts: viewAttempts(op.Forward.Attempts), CompensationAttempts: viewAttempts(op.Undo.Attempts)}
 }
 

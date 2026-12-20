@@ -61,7 +61,7 @@ func listenAPI(address string, api *fakeapi.API) (url string, stop func(), err e
 
 func practiceAPI(ctx context.Context, out io.Writer) error {
 	api := fakeapi.New()
-	api.Applied = func(kind, target string) { fmt.Fprintf(out, "%s %s\n", clean(kind), clean(target)) }
+	api.Applied = func(kind, target string) { fmt.Fprintf(out, "%s %s\n", service.Clean(kind), service.Clean(target)) }
 	_, stop, err := listenAPI(practiceAddress, api)
 	if err != nil {
 		return err

@@ -49,7 +49,7 @@ func setup(t *testing.T, reply engine.Result) func(token string) (*sdk.ClientSes
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { run.Run(ctx); close(done) }()
-	auth := service.NewAuth(map[string]service.Identity{"a": {Name: "agent-a"}, "b": {Name: "agent-b"}, "op": {Name: "ops", Operator: true}})
+	auth := service.NewAuth(map[string]service.Identity{"a": {Name: "agent-a", Role: service.Agent}, "b": {Name: "agent-b", Role: service.Agent}, "op": {Name: "ops", Role: service.Operator}}, nil, log)
 	h := httptest.NewServer(auth.Require(New(service.New(st, run, c, time.Now), "test", log)))
 	t.Cleanup(func() { h.Close(); cancel(); <-done; st.Close() })
 	return func(token string) (*sdk.ClientSession, error) {

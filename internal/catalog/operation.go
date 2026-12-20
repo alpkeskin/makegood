@@ -133,13 +133,20 @@ func Prepare(tx *engine.Transaction, op *engine.Operation) error {
 		}
 	}
 	op.Input = raw
-	op.NeedsApproval = false
-	for path, limit := range s.Main.ApprovalAbove {
-		if above(input, strings.Split(path, ".")[1:], limit) {
-			op.NeedsApproval = true
-		}
+	op.NeedsApproval, op.Approvals = overAny(input, s.Main.ApprovalAbove), 0
+	if overAny(input, s.Main.SecondAbove) {
+		op.NeedsApproval, op.Approvals = true, 2
 	}
 	return nil
+}
+
+func overAny(input any, limits map[string]float64) bool {
+	for path, limit := range limits {
+		if above(input, strings.Split(path, ".")[1:], limit) {
+			return true
+		}
+	}
+	return false
 }
 
 // above reports whether an amount, or any of them in a list, is over the limit.

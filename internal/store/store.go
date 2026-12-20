@@ -24,7 +24,10 @@ import (
 //go:embed schema.sql
 var schema string
 
-const schemaVersion = 1
+//go:embed v2.sql
+var v2 string
+
+const schemaVersion = 2
 
 var (
 	ErrNotFound = errors.New("transaction not found")
@@ -63,7 +66,7 @@ func Open(path string) (*Store, error) {
 		slash = "/" + slash // Windows drive letters
 	}
 	dsn := "file://" + (&url.URL{Path: slash}).EscapedPath() +
-		"?_pragma=locking_mode(EXCLUSIVE)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=fullfsync(1)&_pragma=foreign_keys(1)"
+		"?_pragma=locking_mode(EXCLUSIVE)&_pragma=journal_mode(WAL)&_pragma=secure_delete(1)&_pragma=synchronous(FULL)&_pragma=fullfsync(1)&_pragma=foreign_keys(1)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -93,7 +96,10 @@ func (s *Store) init() error {
 	case schemaVersion:
 		return nil
 	case 0:
-		_, err := s.db.Exec("BEGIN;" + schema + "COMMIT;")
+		_, err := s.db.Exec("BEGIN;" + schema + v2 + "COMMIT;")
+		return err
+	case 1:
+		_, err := s.db.Exec("BEGIN;" + v2 + "COMMIT;")
 		return err
 	}
 	return fmt.Errorf("the database has version %d, this makegood knows version %d", v, schemaVersion)
@@ -173,7 +179,7 @@ func (s *Store) write(tx *engine.Transaction, events []engine.Event, due time.Ti
 	if err := writeUnique(q, tx); err != nil {
 		return err
 	}
-	if err := writeEvents(q, tx.ID, events); err != nil {
+	if err := writeEvents(q, tx, events); err != nil {
 		return err
 	}
 	if err := q.Commit(); err != nil {
@@ -244,7 +250,8 @@ func writeUnique(q *sql.Tx, tx *engine.Transaction) error {
 	return nil
 }
 
-func writeEvents(q *sql.Tx, txID string, events []engine.Event) error {
+func writeEvents(q *sql.Tx, tx *engine.Transaction, events []engine.Event) error {
+	txID := tx.ID
 	if len(events) == 0 {
 		return nil
 	}
@@ -265,6 +272,17 @@ func writeEvents(q *sql.Tx, txID string, events []engine.Event) error {
 		last = eventHash(last, txID, e.OperationID, e.Type, at, data)
 		if _, err := q.Exec(`INSERT INTO events (transaction_id, operation_id, type, time, data, hash) VALUES (?, ?, ?, ?, ?, ?)`,
 			txID, e.OperationID, e.Type, at, data, last); err != nil {
+			return err
+		}
+		by, _ := e.Data["by"].(string)
+		if by == "" || by == tx.Owner && (e.Type == "transaction.committed" || e.Type == "transaction.stop_requested") {
+			continue // makegood or the agent itself, not a person
+		}
+		note := AuditEntry{Time: e.Time, By: by, Type: e.Type, TransactionID: txID, Task: tx.Key, OperationID: e.OperationID, Data: e.Data}
+		if op := tx.Op(e.OperationID); op != nil {
+			note.Operation = op.Name
+		}
+		if err := writeAudit(q, note); err != nil {
 			return err
 		}
 	}

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"crypto/rand"
@@ -21,6 +22,8 @@ import (
 	"github.com/alpkeskin/makegood/internal/catalog"
 	"github.com/alpkeskin/makegood/internal/executor"
 	"github.com/alpkeskin/makegood/internal/mcp"
+	"github.com/alpkeskin/makegood/internal/metrics"
+	"github.com/alpkeskin/makegood/internal/notify"
 	"github.com/alpkeskin/makegood/internal/runner"
 	"github.com/alpkeskin/makegood/internal/service"
 	"github.com/alpkeskin/makegood/internal/store"
@@ -59,6 +62,7 @@ func initDir(dir string, out io.Writer) error {
 		}
 		fmt.Fprintln(out, "created", filepath.Join(dir, name))
 	}
+	fmt.Fprintf(out, "\nNext: makegood serve, and then\n  makegood user add NAME --role admin\nfor the password with which you sign in to the web page.\n")
 	fmt.Fprintln(out, "\nKeep the .token files and the database out of version control.")
 	return nil
 }
@@ -81,6 +85,9 @@ func validate(path string, out io.Writer) error {
 		fmt.Fprintf(out, "%-32s %s%s\n", name, d.Effect, note)
 	}
 	if _, err := cfg.identities(); err != nil {
+		return err
+	}
+	if _, err := cfg.channels(c.Names()); err != nil {
 		return err
 	}
 	if err := checkEnv(c); err != nil {
@@ -140,6 +147,10 @@ func serve(ctx context.Context, path string, errOut io.Writer) error {
 	if err != nil {
 		return err
 	}
+	channels, err := cfg.channels(c.Names())
+	if err != nil {
+		return err
+	}
 	if err := checkEnv(c); err != nil {
 		return err
 	}
@@ -151,6 +162,11 @@ func serve(ctx context.Context, path string, errOut io.Writer) error {
 	if err := checkUnfinished(st); err != nil {
 		return err
 	}
+	log := slog.New(slog.NewJSONHandler(errOut, nil))
+	auth := service.NewAuth(clients, st, log)
+	if err := auth.CheckNames(); err != nil {
+		return err
+	}
 	// Take the port before recovery, so a wrong address changes nothing.
 	l, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
@@ -158,16 +174,20 @@ func serve(ctx context.Context, path string, errOut io.Writer) error {
 	}
 	defer l.Close()
 
-	log := slog.New(slog.NewJSONHandler(errOut, nil))
-	run, err := runner.New(st, executor.NewHTTP(), time.Now, log)
+	calls := metrics.Count(executor.NewHTTP())
+	run, err := runner.New(st, calls, time.Now, log)
+	if err != nil {
+		return err
+	}
+	people, err := notify.New(st, strings.TrimRight(cfg.PublicURL, "/"), channels, time.Now, log)
 	if err != nil {
 		return err
 	}
 	svc := service.New(st, run, c, time.Now)
 	mux := http.NewServeMux()
-	auth := service.NewAuth(clients)
 	mux.Handle("/mcp", auth.Require(mcp.New(svc, version(), log)))
-	mux.Handle("/v1/", auth.RequireAny(api.New(svc, log)))
+	mux.Handle("/v1/", auth.RequireAny(api.New(svc, auth, people, log)))
+	mux.Handle("GET /metrics", auth.RequireReader(metrics.Handler(st, calls, people, version(), log)))
 	mux.Handle("/", web.New(auth, ui.Files))
 	srv := &http.Server{
 		Handler:           mux,
@@ -184,6 +204,9 @@ func serve(ctx context.Context, path string, errOut io.Writer) error {
 	defer stopRunner()
 	runDone, served := make(chan error, 1), make(chan error, 1)
 	go func() { runDone <- run.Run(runCtx) }()
+	var helpers sync.WaitGroup
+	helpers.Go(func() { people.Run(runCtx) })
+	helpers.Go(func() { cleanUp(runCtx, st, cfg.RetentionDays, log) })
 	go func() { served <- srv.Serve(l) }()
 	log.Info("makegood is ready", "address", l.Addr().String(), "version", version())
 
@@ -196,5 +219,33 @@ func serve(ctx context.Context, path string, errOut io.Writer) error {
 		_ = srv.Shutdown(limit)
 	}
 	stopRunner()
-	return errors.Join(err, <-runDone)
+	err = errors.Join(err, <-runDone)
+	helpers.Wait()
+	return err
+}
+
+// cleanUp removes the details of old transactions, some at a time so that
+// nobody has to wait for it.
+func cleanUp(ctx context.Context, st *store.Store, days int, log *slog.Logger) {
+	if days == 0 {
+		return
+	}
+	const some = 100
+	for {
+		now, wait := time.Now(), time.Hour
+		n, err := st.Erase(now.AddDate(0, 0, -days), now, some)
+		if err != nil {
+			log.Error("cannot remove old details", "error", err)
+		} else if n > 0 {
+			log.Info("removed the details of old transactions", "transactions", n)
+		}
+		if n == some {
+			wait = 100 * time.Millisecond
+		}
+		select {
+		case <-time.After(wait):
+		case <-ctx.Done():
+			return
+		}
+	}
 }

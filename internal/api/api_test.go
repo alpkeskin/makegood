@@ -19,6 +19,7 @@ import (
 	"github.com/alpkeskin/makegood/internal/catalog"
 	"github.com/alpkeskin/makegood/internal/engine"
 	"github.com/alpkeskin/makegood/internal/executor"
+	"github.com/alpkeskin/makegood/internal/notify"
 	"github.com/alpkeskin/makegood/internal/runner"
 	"github.com/alpkeskin/makegood/internal/service"
 	"github.com/alpkeskin/makegood/internal/store"
@@ -67,9 +68,15 @@ func newServer(t *testing.T) *server {
 	go func() { run.Run(ctx); close(done) }()
 	s.svc = service.New(st, run, c, time.Now)
 	auth := service.NewAuth(map[string]service.Identity{
-		"tok-a": {Name: "agent-a"}, "tok-b": {Name: "agent-b"}, "tok-op": {Name: "ops", Operator: true},
-	})
-	h := httptest.NewServer(auth.Require(New(s.svc, log)))
+		"tok-a": {Name: "agent-a", Role: service.Agent}, "tok-b": {Name: "agent-b", Role: service.Agent}, "tok-op": {Name: "ops", Role: service.Operator},
+		"tok-view": {Name: "eve", Role: service.Viewer}, "tok-pay": {Name: "pat", Role: service.Approver, Operations: []string{"tick*"}},
+		"tok-any": {Name: "ann", Role: service.Approver},
+	}, st, log)
+	n, err := notify.New(st, "", nil, time.Now, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := httptest.NewServer(auth.Require(New(s.svc, auth, n, log)))
 	s.url = h.URL
 	t.Cleanup(func() { h.Close(); cancel(); <-done; st.Close() })
 	return s

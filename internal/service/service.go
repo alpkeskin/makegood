@@ -152,6 +152,9 @@ func (s *Service) build(r OperationRequest, final bool) (engine.Operation, error
 // Begin opens a transaction, or submits one when it has operations. The same
 // key with the same content returns the existing transaction and false.
 func (s *Service) Begin(who Identity, r BeginRequest) (*Transaction, bool, error) {
+	if !who.starts() {
+		return nil, false, noWork()
+	}
 	opt, err := r.options(who.Name)
 	if err != nil {
 		return nil, false, err
@@ -227,9 +230,13 @@ func (s *Service) explain(err error, tx *engine.Transaction) error {
 
 func notFound() *Error { return refuse("transaction_not_found", "there is no such transaction") }
 
+func noWork() *Error {
+	return refuse("forbidden", "only a client with an agent or operator token starts work")
+}
+
 // allowed hides other clients' transactions completely.
 func allowed(who Identity, tx *engine.Transaction) error {
-	if !who.Operator && tx.Owner != who.Name {
+	if !who.seesAll() && tx.Owner != who.Name {
 		return notFound()
 	}
 	return nil
@@ -270,7 +277,7 @@ type ListRequest struct {
 func (r *ListRequest) filter(who Identity) store.ListFilter {
 	f := store.ListFilter{States: r.States, Owner: r.Client, Search: r.Search, Before: r.Before, Sort: r.Sort,
 		Limit: page(r.Limit), Offset: r.Offset}
-	if !who.Operator {
+	if !who.seesAll() {
 		f.Owner = who.Name
 	}
 	if !r.Since.IsZero() {
@@ -315,7 +322,7 @@ func (s *Service) Events(who Identity, id string, after int64, limit int) ([]sto
 		if _, err := s.Get(who, id); err != nil {
 			return nil, err
 		}
-	} else if !who.Operator {
+	} else if !who.seesAll() {
 		f.Owner = who.Name
 	}
 	events, err := s.store.Events(f)
@@ -352,6 +359,9 @@ type RunResult struct {
 // Run adds an operation to an interactive transaction and waits for it to
 // finish, up to MaxWait.
 func (s *Service) Run(ctx context.Context, who Identity, id string, r OperationRequest) (*RunResult, error) {
+	if !who.starts() {
+		return nil, noWork()
+	}
 	if _, err := s.Get(who, id); err != nil {
 		return nil, err
 	}
@@ -415,8 +425,15 @@ func restful(tx *engine.Transaction, opID string) bool {
 	return true
 }
 
+// control is for decisions about a whole transaction. Agents make them about
+// their own.
 func (s *Service) control(who Identity, id string, f func(*engine.Transaction) error) (*Transaction, error) {
-	tx, err := s.change(who, id, f)
+	tx, err := s.change(who, id, func(tx *engine.Transaction) error {
+		if who.Role != Agent && !who.mayAll(tx) {
+			return &engine.Error{Code: "forbidden", Message: "your role does not let you decide about all operations of this transaction"}
+		}
+		return f(tx)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -435,36 +452,53 @@ func (s *Service) Compensate(who Identity, id string) (*Transaction, error) {
 	return s.control(who, id, func(tx *engine.Transaction) error { return engine.Compensate(tx, who.Name, s.now()) })
 }
 
-// decide is for what only a person may do.
-func (s *Service) decide(who Identity, id string, f func(*engine.Transaction) error) (*Transaction, error) {
-	if !who.Operator {
-		return nil, refuse("forbidden", "this needs an operator token")
+func noDecision() *Error { return refuse("forbidden", "agents cannot decide this; it needs a person") }
+
+// decide is for what only a person may do about one operation.
+func (s *Service) decide(who Identity, id, opID string, f func(*engine.Transaction) error) (*Transaction, error) {
+	if who.Role == Agent {
+		return nil, noDecision()
 	}
-	return s.control(who, id, f)
+	tx, err := s.change(who, id, func(tx *engine.Transaction) error {
+		if op := tx.Op(opID); op == nil && !who.mayAll(tx) || op != nil && !who.may(op.Name) {
+			return &engine.Error{Code: "forbidden", Message: "your role does not let you decide about this operation", OperationID: opID}
+		}
+		return f(tx)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return viewTx(who, tx), nil
 }
 
 func (s *Service) Pause(who Identity, id string) (*Transaction, error) {
-	return s.decide(who, id, func(tx *engine.Transaction) error { return engine.Pause(tx, who.Name, s.now()) })
+	if who.Role == Agent {
+		return nil, noDecision()
+	}
+	return s.control(who, id, func(tx *engine.Transaction) error { return engine.Pause(tx, who.Name, s.now()) })
 }
 
 func (s *Service) Resume(who Identity, id string) (*Transaction, error) {
-	return s.decide(who, id, func(tx *engine.Transaction) error { return engine.Resume(tx, who.Name, s.now()) })
+	if who.Role == Agent {
+		return nil, noDecision()
+	}
+	return s.control(who, id, func(tx *engine.Transaction) error { return engine.Resume(tx, who.Name, s.now()) })
 }
 
 func (s *Service) Approve(who Identity, id, opID string) (*Transaction, error) {
-	return s.decide(who, id, func(tx *engine.Transaction) error { return engine.Approve(tx, opID, who.Name, s.now()) })
+	return s.decide(who, id, opID, func(tx *engine.Transaction) error { return engine.Approve(tx, opID, who.Name, s.now()) })
 }
 
 func (s *Service) Reject(who Identity, id, opID, reason string) (*Transaction, error) {
-	return s.decide(who, id, func(tx *engine.Transaction) error { return engine.Reject(tx, opID, reason, who.Name, s.now()) })
+	return s.decide(who, id, opID, func(tx *engine.Transaction) error { return engine.Reject(tx, opID, reason, who.Name, s.now()) })
 }
 
 func (s *Service) Retry(who Identity, id, opID string) (*Transaction, error) {
-	return s.decide(who, id, func(tx *engine.Transaction) error { return engine.RetryOperation(tx, opID, who.Name, s.now()) })
+	return s.decide(who, id, opID, func(tx *engine.Transaction) error { return engine.RetryOperation(tx, opID, who.Name, s.now()) })
 }
 
 func (s *Service) Resolve(who Identity, id, opID, outcome string, output json.RawMessage) (*Transaction, error) {
-	return s.decide(who, id, func(tx *engine.Transaction) error {
+	return s.decide(who, id, opID, func(tx *engine.Transaction) error {
 		return engine.Resolve(tx, opID, outcome, output, who.Name, s.now())
 	})
 }

@@ -136,6 +136,8 @@ type Operation struct {
 	MaskedInput   [][]string      `json:"masked_input,omitempty"` // fields filled from sensitive outputs
 	UniqueValue   string          `json:"unique_value,omitempty"`
 	NeedsApproval bool            `json:"needs_approval,omitempty"`
+	Approvals     int             `json:"approvals,omitempty"` // how many different people have to approve, if more than one
+	ApprovedBy    []string        `json:"approved_by,omitempty"`
 	Approved      bool            `json:"approved,omitempty"`
 	Output        json.RawMessage `json:"output,omitempty"`
 	OutputMissing bool            `json:"output_missing,omitempty"`
@@ -212,6 +214,8 @@ type Transaction struct {
 	CreatedAt      time.Time   `json:"created_at"`
 	CompletedAt    time.Time   `json:"completed_at,omitzero"`
 	LastActivity   time.Time   `json:"last_activity"`
+	WaitingSince   time.Time   `json:"waiting_since,omitzero"` // when it began to need a person
+	ErasedAt       time.Time   `json:"erased_at,omitzero"`     // when its details were removed
 	Operations     []Operation `json:"operations,omitempty"`
 
 	Version int64 `json:"-"` // owned by the store

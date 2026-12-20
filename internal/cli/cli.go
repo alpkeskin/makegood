@@ -40,6 +40,18 @@ Decide
   makegood pause TRANSACTION
   makegood resume TRANSACTION
 
+People who sign in to the web page
+  makegood user list
+  makegood user add NAME [--role ROLE] [--operations PATTERN,...]
+  makegood user set NAME [--role ROLE] [--operations PATTERN,...]
+                                   ROLE is viewer (default), approver or admin.
+                                   An approver with --operations decides only
+                                   about those, such as 'payment.*'; all means
+                                   every operation
+  makegood user password NAME      replace a forgotten password
+  makegood user disable NAME
+  makegood user enable NAME
+
 Every command takes --config FILE (default makegood.yaml). Commands that show
 something take --json. Looking and deciding need a running server, and act as the
 first operator whose token can be read, or as --client NAME.
@@ -88,6 +100,7 @@ func command(ctx context.Context, name string, args []string, out, errOut io.Wri
 	asJSON := fs.Bool("json", false, "")
 	as := fs.String("client", "", "")
 	state, limit, reason, output, accept, apiOnly := new(string), new(int), new(string), new(string), new(string), new(bool)
+	role, operations := new(string), new(string)
 
 	var want []string // names of the arguments
 	switch name {
@@ -111,6 +124,9 @@ func command(ctx context.Context, name string, args []string, out, errOut io.Wri
 		accept = fs.String("accept-failed", "", "")
 	case "approve", "retry":
 		want = []string{"TRANSACTION", "OPERATION"}
+	case "user":
+		want = []string{"ACTION", "NAME"}
+		role, operations = fs.String("role", "", ""), fs.String("operations", "", "")
 	case "reject":
 		want = []string{"TRANSACTION", "OPERATION"}
 		reason = fs.String("reason", "", "")
@@ -136,6 +152,9 @@ func command(ctx context.Context, name string, args []string, out, errOut io.Wri
 		given, rest = append(given, rest[0]), rest[1:]
 	}
 	optional := len(want) == 1 && strings.HasPrefix(want[0], "[")
+	if name == "user" && len(given) > 0 && given[0] == "list" {
+		want = want[:1]
+	}
 	if len(given) > len(want) || len(given) < len(want) && !optional {
 		return wrongUse{fmt.Errorf("usage: makegood %s", strings.Join(append([]string{name}, want...), " "))}
 	}
@@ -167,6 +186,8 @@ func command(ctx context.Context, name string, args []string, out, errOut io.Wri
 		return r.show(out, given[0], *asJSON)
 	case "events":
 		return r.events(out, given[0], *asJSON)
+	case "user":
+		return r.user(out, given, *role, *operations, *asJSON)
 	}
 	body := map[string]any{}
 	if len(want) == 1 {

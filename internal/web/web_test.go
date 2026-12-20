@@ -3,20 +3,30 @@ package web
 import (
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
 
 	"github.com/alpkeskin/makegood/internal/service"
+	"github.com/alpkeskin/makegood/internal/store"
 )
 
-func start(t *testing.T) (url string, browser *http.Client) {
+var operator = service.Identity{Name: "ops", Role: service.Operator}
+
+func start(t *testing.T) (url string, browser *http.Client, auth *service.Auth) {
 	t.Helper()
-	auth := service.NewAuth(map[string]service.Identity{
-		"operator-token": {Name: "alice", Operator: true}, "agent-token": {Name: "bot"}})
+	st, err := store.Open(filepath.Join(t.TempDir(), "x.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	auth = service.NewAuth(map[string]service.Identity{
+		"operator-token": operator, "agent-token": {Name: "bot", Role: service.Agent}}, st, slog.New(slog.DiscardHandler))
 	mux := http.NewServeMux()
 	mux.Handle("/v1/", auth.RequireAny(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		who, _ := service.IdentityFrom(r.Context())
@@ -31,7 +41,7 @@ func start(t *testing.T) (url string, browser *http.Client) {
 	s := httptest.NewServer(mux)
 	t.Cleanup(s.Close)
 	jar, _ := cookiejar.New(nil)
-	return s.URL, &http.Client{Jar: jar}
+	return s.URL, &http.Client{Jar: jar}, auth
 }
 
 func send(t *testing.T, c *http.Client, method, url, body string, headers ...string) (*http.Response, string) {
@@ -49,8 +59,22 @@ func send(t *testing.T, c *http.Client, method, url, body string, headers ...str
 	return resp, string(b)
 }
 
+func add(t *testing.T, auth *service.Auth, name string, role service.Role) (password string) {
+	t.Helper()
+	_, password, err := auth.CreateUser(operator, name, service.UserChange{Role: &role}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return password
+}
+
+func creds(name, password string) string {
+	b, _ := json.Marshal(map[string]string{"name": name, "password": password})
+	return string(b)
+}
+
 func TestSession(t *testing.T) {
-	url, c := start(t)
+	url, c, auth := start(t)
 	status := func(want int, method, path, body string, headers ...string) (*http.Response, string) {
 		t.Helper()
 		resp, got := send(t, c, method, url+path, body, headers...)
@@ -59,16 +83,38 @@ func TestSession(t *testing.T) {
 		}
 		return resp, got
 	}
+	first := add(t, auth, "alice", service.Admin)
 	status(401, "GET", "/v1/x", "")
 	status(401, "GET", "/session", "")
-	status(401, "POST", "/session", `{"token":"wrong"}`)
-	status(403, "POST", "/session", `{"token":"agent-token"}`)
-	status(403, "POST", "/session", `{"token":"operator-token"}`, "Sec-Fetch-Site", "cross-site")
+	_, wrong := status(401, "POST", "/session", creds("alice", "wrong"))
+	if _, unknown := status(401, "POST", "/session", creds("nobody", "wrong")); unknown != wrong {
+		t.Errorf("%q tells more than %q", unknown, wrong)
+	}
+	status(403, "POST", "/session", creds("alice", first), "Sec-Fetch-Site", "cross-site")
 	status(401, "GET", "/v1/x", "")
 
-	resp, _ := status(204, "POST", "/session", `{"token":"operator-token"}`)
+	// The first password is good for choosing another, and nothing else.
+	status(204, "POST", "/session", creds(" Alice ", first))
+	status(403, "GET", "/v1/x", "")
+	if _, body := status(200, "GET", "/session", ""); !strings.Contains(body, `"must_change":true`) {
+		t.Errorf("session %s", body)
+	}
+	const mine = "correct horse battery"
+	change := func(current, next string) string {
+		b, _ := json.Marshal(map[string]string{"current": current, "new": next})
+		return string(b)
+	}
+	status(400, "POST", "/session/password", change("wrong", mine))
+	status(400, "POST", "/session/password", change(first, "short"))
+	status(400, "POST", "/session/password", change(first, first))
+	status(403, "POST", "/session/password", change(first, mine), "Origin", "https://evil.test")
+	status(204, "POST", "/session/password", change(first, mine))
+	status(200, "GET", "/v1/x", "")
+	status(401, "POST", "/session", creds("alice", first))
+
+	resp, _ := status(204, "POST", "/session", creds("alice", mine))
 	cookie := resp.Cookies()[0]
-	if !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode || cookie.Secure || strings.Contains(cookie.Value, "operator") {
+	if !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode || cookie.Secure || strings.Contains(cookie.Value, "alice") {
 		t.Errorf("cookie %+v", cookie)
 	}
 	if _, body := status(200, "POST", "/v1/x", "{}"); body != "alice" {
@@ -79,24 +125,72 @@ func TestSession(t *testing.T) {
 	status(403, "POST", "/v1/x", "{}", "Origin", "https://evil.test")
 	status(401, "POST", "/mcp", "{}") // only tokens there
 	var session struct {
-		Name    string
-		Clients []string
+		Name, Role string
+		Clients    []string
 	}
-	if _, body := status(200, "GET", "/session", ""); json.Unmarshal([]byte(body), &session) != nil || session.Name != "alice" || len(session.Clients) != 2 {
+	if _, body := status(200, "GET", "/session", ""); json.Unmarshal([]byte(body), &session) != nil || session.Name != "alice" || session.Role != "admin" || len(session.Clients) != 2 {
 		t.Errorf("session %s", body)
 	}
 	status(204, "DELETE", "/session", "")
 	status(401, "GET", "/v1/x", "")
 	status(401, "GET", "/v1/x", "", "Cookie", cookie.Name+"="+cookie.Value) // really over, not only forgotten
 
-	resp, _ = status(204, "POST", "/session", `{"token":"operator-token"}`, "X-Forwarded-Proto", "https")
+	resp, _ = status(204, "POST", "/session", creds("alice", mine), "X-Forwarded-Proto", "https")
 	if !resp.Cookies()[0].Secure {
 		t.Error("the cookie could travel without TLS")
 	}
 }
 
+func TestAccountChangesEndSessions(t *testing.T) {
+	url, _, auth := start(t)
+	yes, no := true, false
+	for name, change := range map[string]func() error{
+		"disabled": func() error {
+			_, err := auth.ChangeUser(operator, "disabled", service.UserChange{Disabled: &yes}, nil)
+			return err
+		},
+		"reset": func() error { _, err := auth.ResetPassword(operator, "reset"); return err },
+	} {
+		jar, _ := cookiejar.New(nil)
+		c := &http.Client{Jar: jar}
+		password := add(t, auth, name, service.Viewer)
+		if resp, _ := send(t, c, "POST", url+"/session", creds(name, password)); resp.StatusCode != 204 {
+			t.Fatal(resp.Status)
+		}
+		if err := change(); err != nil {
+			t.Fatal(err)
+		}
+		if resp, _ := send(t, c, "GET", url+"/session", ""); resp.StatusCode != 401 {
+			t.Errorf("%s is still signed in: %s", name, resp.Status)
+		}
+		if resp, _ := send(t, c, "POST", url+"/session", creds(name, password)); resp.StatusCode != 401 {
+			t.Errorf("%s can still sign in: %s", name, resp.Status)
+		}
+		if _, err := auth.ChangeUser(operator, name, service.UserChange{Disabled: &no}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestGuessingTakesTooLong(t *testing.T) {
+	url, c, auth := start(t)
+	password := add(t, auth, "alice", service.Viewer)
+	for range 5 {
+		if resp, _ := send(t, c, "POST", url+"/session", creds("alice", "wrong")); resp.StatusCode != 401 {
+			t.Fatal(resp.Status)
+		}
+	}
+	resp, _ := send(t, c, "POST", url+"/session", creds("alice", password))
+	if resp.StatusCode != 429 || resp.Header.Get("Retry-After") == "" {
+		t.Errorf("the sixth try got %s", resp.Status)
+	}
+	if resp, _ := send(t, c, "POST", url+"/session", creds("bob", "wrong")); resp.StatusCode != 401 {
+		t.Errorf("others have to wait too: %s", resp.Status)
+	}
+}
+
 func TestFiles(t *testing.T) {
-	url, c := start(t)
+	url, c, _ := start(t)
 	for path, want := range map[string]struct {
 		code        int
 		body, cache string
@@ -124,7 +218,7 @@ func TestFiles(t *testing.T) {
 		t.Errorf("POST answered %d", resp.StatusCode)
 	}
 	without := httptest.NewRecorder()
-	New(service.NewAuth(nil), nil).ServeHTTP(without, httptest.NewRequest("GET", "/", nil))
+	New(service.NewAuth(nil, nil, nil), nil).ServeHTTP(without, httptest.NewRequest("GET", "/", nil))
 	if without.Code != 200 || !strings.Contains(without.Body.String(), "without its web page") {
 		t.Errorf("%d %s", without.Code, without.Body)
 	}

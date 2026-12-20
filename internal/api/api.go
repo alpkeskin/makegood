@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/alpkeskin/makegood/internal/engine"
+	"github.com/alpkeskin/makegood/internal/notify"
 	"github.com/alpkeskin/makegood/internal/service"
 	"github.com/alpkeskin/makegood/internal/store"
 )
@@ -19,13 +20,15 @@ import (
 const maxRequest = 1 << 20
 
 type api struct {
-	svc *service.Service
-	log *slog.Logger
+	svc    *service.Service
+	auth   *service.Auth
+	notify *notify.Notifier
+	log    *slog.Logger
 }
 
 // New returns the /v1 routes. It must sit behind service.Auth.
-func New(svc *service.Service, log *slog.Logger) http.Handler {
-	a := &api{svc, log}
+func New(svc *service.Service, auth *service.Auth, n *notify.Notifier, log *slog.Logger) http.Handler {
+	a := &api{svc, auth, n, log}
 	m := http.NewServeMux()
 	m.HandleFunc("POST /v1/transactions", a.begin)
 	m.HandleFunc("GET /v1/transactions", a.list)
@@ -33,6 +36,7 @@ func New(svc *service.Service, log *slog.Logger) http.Handler {
 	m.HandleFunc("GET /v1/transactions/{id}/events", a.events)
 	m.HandleFunc("GET /v1/events", a.events)
 	m.HandleFunc("POST /v1/transactions/{id}/operations", a.run)
+	a.people(m)
 
 	type body struct {
 		AcceptFailed []string        `json:"accept_failed"`
@@ -138,19 +142,25 @@ func listRequest(r *http.Request) (service.ListRequest, error) {
 			req.States = append(req.States, state)
 		}
 	}
-	for name, into := range map[string]*time.Time{"since": &req.Since, "until": &req.Until} {
-		if s := q.Get(name); s != "" {
+	var err error
+	req.Since, req.Until, req.Limit, req.Offset, err = window(r)
+	return req, err
+}
+
+// window reads what the lists have in common.
+func window(r *http.Request) (since, until time.Time, limit, offset int, err error) {
+	for name, into := range map[string]*time.Time{"since": &since, "until": &until} {
+		if s := r.URL.Query().Get(name); s != "" {
 			t, err := time.Parse(time.RFC3339, s)
 			if err != nil {
-				return req, &service.Error{Code: "invalid_request", Message: name + " must be a time such as 2026-01-31T00:00:00Z"}
+				return since, until, 0, 0, &service.Error{Code: "invalid_request", Message: name + " must be a time such as 2026-01-31T00:00:00Z"}
 			}
 			*into = t
 		}
 	}
-	limit, err := number(r, "limit")
-	offset, err2 := number(r, "offset")
-	req.Limit, req.Offset = int(limit), int(offset)
-	return req, errors.Join(err, err2)
+	l, err := number(r, "limit")
+	o, err2 := number(r, "offset")
+	return since, until, int(l), int(o), errors.Join(err, err2)
 }
 
 func (a *api) events(w http.ResponseWriter, r *http.Request) {
@@ -230,14 +240,16 @@ func (a *api) fail(w http.ResponseWriter, err error) {
 
 func statusOf(code string) int {
 	switch code {
-	case "invalid_request", "invalid_input", "invalid_operation", "invalid_resolution", "unknown_operation", "output_needed":
+	case "invalid_request", "invalid_input", "invalid_operation", "invalid_resolution", "unknown_operation", "output_needed", "invalid_password":
 		return http.StatusBadRequest
 	case "forbidden":
 		return http.StatusForbidden
-	case "not_found", "transaction_not_found", "operation_not_found":
+	case "not_found", "transaction_not_found", "operation_not_found", "user_not_found", "channel_not_found":
 		return http.StatusNotFound
 	case "too_large":
 		return http.StatusRequestEntityTooLarge
+	case "delivery_failed":
+		return http.StatusBadGateway
 	case "internal":
 		return http.StatusInternalServerError
 	}

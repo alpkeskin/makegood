@@ -1,0 +1,238 @@
+package store
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"time"
+)
+
+// User is a person who signs in with a name and a password.
+type User struct {
+	Name       string    `json:"name"`
+	Role       string    `json:"role"`
+	Operations []string  `json:"operations,omitempty"` // patterns; empty means all
+	Password   string    `json:"password"`             // a salted hash
+	MustChange bool      `json:"must_change,omitempty"`
+	Disabled   bool      `json:"disabled,omitempty"`
+	CreatedAt  time.Time `json:"created_at"`
+	LastSignIn time.Time `json:"last_sign_in,omitzero"`
+}
+
+// User returns nil when there is none with this name.
+func (s *Store) User(name string) (*User, error) {
+	var data string
+	err := s.db.QueryRow(`SELECT data FROM users WHERE name = ?`, name).Scan(&data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	u := &User{}
+	return u, json.Unmarshal([]byte(data), u)
+}
+
+func (s *Store) Users() ([]User, error) {
+	var out []User
+	err := scan(s.db, func(row *sql.Rows) error {
+		var u User
+		if err := scanJSON(row, &u); err != nil {
+			return err
+		}
+		out = append(out, u)
+		return nil
+	}, `SELECT data FROM users ORDER BY name`)
+	return out, err
+}
+
+// SaveUser writes a person together with the record of who changed what. note
+// is nil for what needs no record.
+func (s *Store) SaveUser(u *User, note *AuditEntry) error {
+	data, err := json.Marshal(u)
+	if err != nil {
+		return err
+	}
+	q, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer q.Rollback()
+	if _, err := q.Exec(`INSERT INTO users (name, data) VALUES (?, ?) ON CONFLICT DO UPDATE SET data = excluded.data`, u.Name, string(data)); err != nil {
+		return err
+	}
+	if note != nil {
+		if err := writeAudit(q, *note); err != nil {
+			return err
+		}
+	}
+	return q.Commit()
+}
+
+// AuditEntry is a decision of a person, or a change to an account.
+type AuditEntry struct {
+	Seq           int64          `json:"id"`
+	Time          time.Time      `json:"time"`
+	By            string         `json:"by"`
+	Type          string         `json:"type"`
+	TransactionID string         `json:"transaction_id,omitempty"`
+	Task          string         `json:"task,omitempty"`
+	OperationID   string         `json:"operation_id,omitempty"`
+	Operation     string         `json:"operation,omitempty"`
+	Data          map[string]any `json:"data,omitempty"`
+}
+
+func writeAudit(q *sql.Tx, e AuditEntry) error {
+	data, err := json.Marshal(e.Data)
+	if err != nil {
+		return err
+	}
+	_, err = q.Exec(`INSERT INTO audit (time, actor, type, transaction_id, task, operation_id, operation, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		e.Time.UnixMilli(), e.By, e.Type, e.TransactionID, e.Task, e.OperationID, e.Operation, string(data))
+	return err
+}
+
+type AuditFilter struct {
+	By           string
+	Types        []string
+	Search       string // part of the task, the transaction's ID or the operation's name
+	Since, Until time.Time
+	Accounts     bool // also changes to accounts
+	Limit        int
+	Offset       int
+}
+
+// AuditLog returns the newest entries first, and how many match in all.
+func (s *Store) AuditLog(f AuditFilter) (out []AuditEntry, total int, err error) {
+	types, err := json.Marshal(f.Types)
+	if err != nil {
+		return nil, 0, err
+	}
+	ms := func(t time.Time) int64 {
+		if t.IsZero() {
+			return 0
+		}
+		return t.UnixMilli()
+	}
+	const where = ` FROM audit WHERE (?1 = '' OR actor = ?1) AND (?2 = 0 OR type IN (SELECT value FROM json_each(?3)))
+		AND (?4 = '' OR instr(lower(task), lower(?4)) OR instr(transaction_id, lower(?4)) OR instr(lower(operation), lower(?4)))
+		AND (?5 = 0 OR time >= ?5) AND (?6 = 0 OR time < ?6) AND (?7 OR transaction_id <> '')`
+	args := []any{f.By, len(f.Types), string(types), f.Search, ms(f.Since), ms(f.Until), f.Accounts}
+	if err := s.db.QueryRow(`SELECT count(*)`+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	out = []AuditEntry{}
+	err = scan(s.db, func(row *sql.Rows) error {
+		var e AuditEntry
+		var at int64
+		var data string
+		if err := row.Scan(&e.Seq, &at, &e.By, &e.Type, &e.TransactionID, &e.Task, &e.OperationID, &e.Operation, &data); err != nil {
+			return err
+		}
+		e.Time = time.UnixMilli(at).UTC()
+		if err := json.Unmarshal([]byte(data), &e.Data); err != nil {
+			return err
+		}
+		out = append(out, e)
+		return nil
+	}, `SELECT seq, time, actor, type, transaction_id, task, operation_id, operation, data`+where+` ORDER BY seq DESC LIMIT ?8 OFFSET ?9`,
+		append(args, f.Limit, f.Offset)...)
+	return out, total, err
+}
+
+// AuditPeople lists who appears in the records.
+func (s *Store) AuditPeople(accounts bool) ([]string, error) {
+	out, err := s.ids(`SELECT DISTINCT actor FROM audit WHERE ? OR transaction_id <> '' ORDER BY actor`, accounts)
+	if out == nil {
+		out = []string{}
+	}
+	return out, err
+}
+
+// Cursor is how far a notification channel has read the events, and how it went.
+type Cursor struct {
+	Name        string    `json:"-"`
+	Seq         int64     `json:"seq"`
+	Attempts    int       `json:"attempts,omitempty"` // failed ones for the next message
+	NextAt      time.Time `json:"next_at,omitzero"`
+	Error       string    `json:"error,omitempty"`
+	DeliveredAt time.Time `json:"delivered_at,omitzero"`
+	RemindedAt  time.Time `json:"reminded_at,omitzero"`
+}
+
+// Cursor returns where a channel stands. A new one starts now, so that it does
+// not tell people about the past.
+func (s *Store) Cursor(name string) (Cursor, error) {
+	c := Cursor{Name: name}
+	var data string
+	err := s.db.QueryRow(`SELECT data FROM cursors WHERE name = ?`, name).Scan(&data)
+	if err == nil {
+		return c, json.Unmarshal([]byte(data), &c)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return c, err
+	}
+	if err := s.db.QueryRow(`SELECT coalesce(max(seq), 0) FROM sqlite_sequence WHERE name = 'events'`).Scan(&c.Seq); err != nil {
+		return c, err
+	}
+	return c, s.SaveCursor(c)
+}
+
+func (s *Store) SaveCursor(c Cursor) error {
+	data, err := json.Marshal(c)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`INSERT INTO cursors (name, data) VALUES (?, ?) ON CONFLICT DO UPDATE SET data = excluded.data`, c.Name, string(data))
+	return err
+}
+
+// Erase removes the details of up to limit transactions that finished before a
+// time: operations, calls, history and metadata. The key, the state and the
+// values held by "unique" stay, so that nothing can run a second time because
+// its record was cleaned up.
+func (s *Store) Erase(before, now time.Time, limit int) (int, error) {
+	q, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer q.Rollback()
+	var ids []string
+	if err := scan(q, func(row *sql.Rows) error {
+		var id string
+		err := row.Scan(&id)
+		ids = append(ids, id)
+		return err
+	}, `SELECT id FROM transactions WHERE final = 1 AND erased = 0 AND julianday(data ->> '$.completed_at') < julianday(?) ORDER BY id LIMIT ?`,
+		before.UTC().Format(time.RFC3339Nano), limit); err != nil {
+		return 0, err
+	}
+	for _, id := range ids {
+		for _, query := range []string{
+			`DELETE FROM attempts WHERE transaction_id = ?1`,
+			`DELETE FROM operations WHERE transaction_id = ?1`,
+			`DELETE FROM events WHERE transaction_id = ?1`,
+			`UPDATE transactions SET erased = 1, version = version + 1, last_hash = '',
+				data = json_set(json_remove(data, '$.metadata', '$.reason', '$.held_reason', '$.accept_failed'), '$.erased_at', ?2) WHERE id = ?1`,
+		} {
+			args := []any{id, now.UTC().Format(time.RFC3339Nano)}
+			if query[0] == 'D' {
+				args = args[:1]
+			}
+			if _, err := q.Exec(query, args...); err != nil {
+				return 0, err
+			}
+		}
+	}
+	return len(ids), q.Commit()
+}
+
+// WaitingSince is when the oldest question to a person came up; zero for none.
+func (s *Store) WaitingSince() (time.Time, error) {
+	var at sql.NullString
+	err := s.db.QueryRow(`SELECT min(data ->> '$.waiting_since') FROM transactions WHERE final = 0 AND state IN ('WAITING', 'REQUIRES_ATTENTION')`).Scan(&at)
+	if err != nil || !at.Valid {
+		return time.Time{}, err
+	}
+	return time.Parse(time.RFC3339Nano, at.String)
+}
