@@ -71,7 +71,13 @@ function TransactionPage() {
           )}
           <section>
             <h2 className="mb-2 font-semibold">Steps</h2>
-            {operations.length > 0 ? (
+            {tx.erased_at ? (
+              <p className="rounded-md border border-dashed p-4 text-muted-foreground">
+                The steps and the history were removed on {clock(tx.erased_at)},
+                because the transaction is older than this server keeps. What
+                people decided is still in the audit log.
+              </p>
+            ) : operations.length > 0 ? (
               <Steps operations={operations} />
             ) : (
               <p className="rounded-md border border-dashed p-4 text-muted-foreground">
@@ -79,7 +85,7 @@ function TransactionPage() {
               </p>
             )}
           </section>
-          <History events={events} intact={intact} />
+          {!tx.erased_at && <History events={events} intact={intact} />}
         </div>
         <About tx={tx} />
       </div>

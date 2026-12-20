@@ -3,9 +3,10 @@ listen: 127.0.0.1:7979
 database: makegood.db
 catalog: catalog.yaml
 
-# Agents run operations and see only their own transactions. Operators see
-# everything and make the decisions meant for people. A token is read from a
-# file (file:NAME) or an environment variable (env:NAME).
+# Programs with a token. Agents run operations and see only their own
+# transactions. Operators have every right and serve the command line. A token is
+# read from a file (file:NAME) or an environment variable (env:NAME).
+# People have accounts instead: makegood user add NAME --role admin
 clients:
   - name: agent
     role: agent

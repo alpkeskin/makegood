@@ -61,6 +61,9 @@ export type Operation = {
   compensation_attempts?: Attempt[]
   decisions?: OpDecision[]
   outputs?: string[]
+  /** How many people have to approve, if more than one. */
+  approvals?: number
+  approved_by?: string[]
 }
 
 export type Transaction = {
@@ -74,6 +77,9 @@ export type Transaction = {
   created_at: string
   completed_at?: string
   duration_ms?: number
+  waiting_since?: string
+  /** When its details were removed, because they were old. */
+  erased_at?: string
   operations?: Operation[]
   decisions?: TxDecision[]
 }
@@ -100,7 +106,59 @@ export type Filter = {
   until?: string
 }
 
-export type Session = { name: string; clients: string[] }
+export type Role = "viewer" | "approver" | "admin"
+
+export type Session = {
+  name: string
+  role: Role | "operator"
+  operations?: string[] | null
+  must_change: boolean
+  clients: string[]
+}
+
+export type Person = {
+  name: string
+  role: Role
+  /** What an approver decides about. Nothing here means everything. */
+  operations?: string[]
+  disabled?: boolean
+  must_change?: boolean
+  created_at: string
+  last_sign_in?: string
+}
+export type PersonChange = {
+  role?: Role
+  operations?: string[]
+  disabled?: boolean
+}
+
+export type AuditEntry = {
+  id: number
+  time: string
+  by: string
+  type: string
+  transaction_id?: string
+  task?: string
+  operation_id?: string
+  operation?: string
+  data?: Record<string, unknown>
+}
+export type AuditFilter = Pick<Filter, "q" | "since" | "until"> & {
+  by?: string
+  type?: string // one or more, with commas
+}
+
+export type Channel = {
+  name: string
+  type: "slack" | "webhook" | "email"
+  to?: string[]
+  operations?: string[]
+  remind_after?: string
+  delivered_at?: string
+  failures: number
+  error?: string
+  next_at?: string
+}
 
 /** A refusal by makegood, or status 0 when it cannot be reached. */
 export class ApiError extends Error {
@@ -137,12 +195,22 @@ async function request<T>(method: string, path: string, body?: string) {
   return (text ? parseExact(text) : undefined) as T
 }
 
+function query(ask: Record<string, string | number | boolean | undefined>) {
+  const params = new URLSearchParams()
+  for (const [name, value] of Object.entries(ask))
+    if (value) params.set(name, String(value))
+  return params
+}
+
+const user = (name: string) => `/v1/users/${encodeURIComponent(name)}`
 const tx = (id: string) => `/v1/transactions/${encodeURIComponent(id)}`
 
 export const api = {
   session: () => request<Session>("GET", "/session"),
-  signIn: (token: string) =>
-    request<void>("POST", "/session", JSON.stringify({ token })),
+  signIn: (who: { name: string; password: string }) =>
+    request<void>("POST", "/session", JSON.stringify(who)),
+  changePassword: (passwords: { current: string; new: string }) =>
+    request<void>("POST", "/session/password", JSON.stringify(passwords)),
   signOut: () => request<void>("DELETE", "/session"),
 
   list: (
@@ -153,12 +221,11 @@ export const api = {
       limit: number
       counts?: boolean
     }
-  ) => {
-    const query = new URLSearchParams({ operations: "true" })
-    for (const [name, value] of Object.entries(ask))
-      if (value) query.set(name, String(value))
-    return request<Page>("GET", `/v1/transactions?${query}`)
-  },
+  ) =>
+    request<Page>(
+      "GET",
+      `/v1/transactions?${query({ ...ask, operations: true })}`
+    ),
   get: (id: string) => request<Transaction>("GET", tx(id)),
   history: async (id: string) => {
     const events: HistoryEvent[] = []
@@ -174,6 +241,33 @@ export const api = {
       after = page.next
     }
   },
+
+  audit: (ask: AuditFilter & { limit: number; offset?: number }) =>
+    request<{ entries: AuditEntry[]; total: number; people: string[] }>(
+      "GET",
+      `/v1/audit?${query(ask)}`
+    ),
+
+  people: () =>
+    request<{ users: Person[]; operations: string[] }>("GET", "/v1/users"),
+  addPerson: (person: PersonChange & { name: string }) =>
+    request<{ user: Person; password: string }>(
+      "POST",
+      "/v1/users",
+      JSON.stringify(person)
+    ),
+  changePerson: (name: string, change: PersonChange) =>
+    request<Person>("PATCH", user(name), JSON.stringify(change)),
+  resetPassword: (name: string) =>
+    request<{ password: string }>("POST", `${user(name)}/password`, "{}"),
+
+  channels: () => request<{ channels: Channel[] }>("GET", "/v1/channels"),
+  testChannel: (name: string) =>
+    request<unknown>(
+      "POST",
+      `/v1/channels/${encodeURIComponent(name)}/test`,
+      "{}"
+    ),
 
   decide: (id: string, decision: TxDecision) =>
     request<Transaction>("POST", `${tx(id)}/${decision}`, "{}"),

@@ -1,7 +1,7 @@
-import type { Filter } from "./api"
+import type { AuditFilter, Filter } from "./api"
 import { api } from "./api"
 import { csvLine } from "./text"
-import { opWords, txLabels } from "./words"
+import { auditDetail, eventWords, opWords, txLabels } from "./words"
 
 /** Saves everything that matches, not only the page on the screen. */
 export async function exportCsv(
@@ -46,13 +46,52 @@ export async function exportCsv(
     if (transactions.length < limit) break
     before = transactions[limit - 1].id
   }
+  saveCsv("transactions", parts)
+}
+
+export async function exportAudit(filter: AuditFilter) {
+  const parts = [
+    csvLine([
+      "time",
+      "by",
+      "decision",
+      "task",
+      "transaction",
+      "step",
+      "operation",
+      "details",
+    ]),
+  ]
+  const limit = 500
+  // shortcut: pages by offset, so a decision made meanwhile can repeat a row; page by id when exports get large.
+  for (let offset = 0; ; offset += limit) {
+    const { entries } = await api.audit({ ...filter, offset, limit })
+    for (const e of entries)
+      parts.push(
+        csvLine([
+          e.time,
+          e.by,
+          eventWords(e.type),
+          e.task,
+          e.transaction_id,
+          e.operation_id,
+          e.operation,
+          auditDetail(e),
+        ])
+      )
+    if (entries.length < limit) break
+  }
+  saveCsv("audit", parts)
+}
+
+function saveCsv(name: string, parts: string[]) {
   // Excel reads UTF-8 only with this mark in front.
   const url = URL.createObjectURL(
     new Blob(["\uFEFF", ...parts], { type: "text/csv" })
   )
   const link = document.createElement("a")
   link.href = url
-  link.download = `makegood-transactions-${new Date().toISOString().slice(0, 10)}.csv`
+  link.download = `makegood-${name}-${new Date().toISOString().slice(0, 10)}.csv`
   link.click()
   setTimeout(() => URL.revokeObjectURL(url), 10_000)
 }

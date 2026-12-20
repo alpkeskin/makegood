@@ -121,18 +121,25 @@ export function StateFilter({
   )
 }
 
-export function ClientFilter({
-  clients,
+/** One of a list of names. */
+export function NameFilter({
+  name,
+  icon = <User />,
+  any,
+  names,
   value = "",
   onChange,
 }: {
-  clients: string[]
+  name: string
+  icon?: ReactNode
+  any: string
+  names: string[]
   value?: string
   onChange: (value?: string) => void
 }) {
   return (
     <DropdownMenu modal={false}>
-      <FilterTrigger icon={<User />} on={value !== ""} name="Client">
+      <FilterTrigger icon={icon} on={value !== ""} name={name}>
         {visible(value)}
       </FilterTrigger>
       <DropdownMenuContent className="w-52">
@@ -140,10 +147,10 @@ export function ClientFilter({
           value={value}
           onValueChange={(next) => onChange(next || undefined)}
         >
-          <DropdownMenuRadioItem value="">Any client</DropdownMenuRadioItem>
-          {clients.map((name) => (
-            <DropdownMenuRadioItem key={name} value={name}>
-              {visible(name)}
+          <DropdownMenuRadioItem value="">{any}</DropdownMenuRadioItem>
+          {names.map((one) => (
+            <DropdownMenuRadioItem key={one} value={one}>
+              {visible(one)}
             </DropdownMenuRadioItem>
           ))}
         </DropdownMenuRadioGroup>
@@ -153,9 +160,11 @@ export function ClientFilter({
 }
 
 export function DateFilter({
+  name,
   value,
   onChange,
 }: {
+  name: string
   value: Dates
   onChange: (value: Dates) => void
 }) {
@@ -174,11 +183,11 @@ export function DateFilter({
       <PopoverTrigger asChild>
         <Button variant="outline" className={trigger(Boolean(words))}>
           <Calendar aria-hidden="true" />
-          Started
+          {name}
           {words && <span className="truncate font-normal">{words}</span>}
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="start" aria-label="Started">
+      <PopoverContent align="start" aria-label={name}>
         <div className="grid gap-1">
           {(Object.keys(ranges) as Range[]).map((key) => (
             <Button

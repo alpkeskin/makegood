@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query"
 import { Link, createFileRoute } from "@tanstack/react-router"
 import { ChevronLeft } from "lucide-react"
 import { useEffect, useState } from "react"
@@ -11,7 +12,7 @@ import { Steps } from "@/components/steps"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { WaitingItem } from "@/components/waiting-item"
-import { useWaiting } from "@/lib/queries"
+import { sessionQuery, useWaiting } from "@/lib/queries"
 import { ago, brief, clock, visible } from "@/lib/text"
 import { cn } from "@/lib/utils"
 import type { Kind, Waiting } from "@/lib/words"
@@ -46,6 +47,7 @@ const textOf = ({ tx, op, question }: Waiting) =>
 
 function InboxPage() {
   const { data, error, refetch } = useWaiting()
+  const session = useQuery(sessionQuery)
   const { kind, item: wanted } = Route.useSearch()
   const navigate = Route.useNavigate()
   const [q, setQ] = useState("")
@@ -96,8 +98,9 @@ function InboxPage() {
       )}
       {all.length === 0 ? (
         <Empty title="Nothing is waiting for you">
-          When an agent needs an approval, or nobody can tell what happened, the
-          question appears here by itself.
+          {session.data?.role === "viewer"
+            ? "Your account can look at everything, but not decide. An admin can change that."
+            : "When an agent needs an approval, or nobody can tell what happened, the question appears here by itself."}
         </Empty>
       ) : (
         <div className="flex min-h-0 flex-1">
@@ -234,6 +237,7 @@ function Row({
   onPick: (on: boolean) => void
   onOpen: () => void
 }) {
+  const since = tx.waiting_since ?? tx.created_at
   return (
     <li
       data-row
@@ -264,11 +268,11 @@ function Row({
         <span className="flex gap-3">
           <span className="truncate font-medium">{question.title}</span>
           <time
-            dateTime={tx.created_at}
-            title={`Started ${clock(tx.created_at)}`}
+            dateTime={since}
+            title={`Waits since ${clock(since)}`}
             className="ml-auto shrink-0 text-xs leading-5 text-muted-foreground"
           >
-            {ago(tx.created_at)}
+            {ago(since)}
           </time>
         </span>
         <span className="block truncate text-muted-foreground">

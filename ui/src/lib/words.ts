@@ -1,12 +1,15 @@
 import type {
   Attempt,
+  AuditEntry,
   OpDecision,
   OpState,
   Operation,
+  Role,
   Transaction,
   TxDecision,
   TxState,
 } from "./api"
+import { show } from "./text"
 
 export const txWords: Record<TxState, string> = {
   CREATED: "Open, nothing run yet",
@@ -112,6 +115,10 @@ export function ask(op: Operation): Question {
 export const undoable = (op: Operation) =>
   op.effect === "compensatable" || op.effect === "reversible"
 
+/** One more approval is not enough to run it. */
+export const needsAnother = (op: Operation) =>
+  (op.approved_by?.length ?? 0) + 1 < (op.approvals ?? 1)
+
 export function opChoice(op: Operation, decision: OpDecision): Choice {
   const undoing = op.state === "COMPENSATING"
   switch (decision) {
@@ -119,9 +126,11 @@ export function opChoice(op: Operation, decision: OpDecision): Choice {
       return {
         label: "Approve",
         main: true,
-        consequence: undoable(op)
-          ? "makegood runs it right away. If the transaction is undone later, this step is undone too."
-          : "makegood runs it right away. It has no automatic undo.",
+        consequence: needsAnother(op)
+          ? "It runs only after another person has approved it too."
+          : undoable(op)
+            ? "makegood runs it right away. If the transaction is undone later, this step is undone too."
+            : "makegood runs it right away. It has no automatic undo.",
       }
     case "reject":
       return {
@@ -308,6 +317,7 @@ const eventNames: Record<string, string> = {
   "transaction.resume_requested": "Resumed",
   "operation.added": "Added",
   "operation.approval_required": "Asked for approval",
+  "operation.approval_added": "Approved, one more person has to",
   "operation.approved": "Approved",
   "operation.rejected": "Rejected",
   "operation.started": "Sent",
@@ -329,4 +339,68 @@ const eventNames: Record<string, string> = {
   "compensation.retry_scheduled": "Undo will be tried again",
 }
 
+const personEvents: Record<string, string> = {
+  "user.created": "Person added",
+  "user.changed": "Rights changed",
+  "user.disabled": "Account disabled",
+  "user.enabled": "Account enabled",
+  "user.password_reset": "Password reset",
+  "user.password_changed": "Own password changed",
+}
+Object.assign(eventNames, personEvents)
+
+/** What people look for in the audit log, and the events behind it. */
+export const auditKinds = {
+  approved: {
+    name: "Approved",
+    types: ["operation.approved", "operation.approval_added"],
+  },
+  rejected: { name: "Rejected", types: ["operation.rejected"] },
+  settled: { name: "Outcome settled", types: ["operation.resolved"] },
+  retried: { name: "Tried again", types: ["operation.retry_requested"] },
+  undone: { name: "Undo requested", types: ["transaction.stop_requested"] },
+  kept: { name: "Committed", types: ["transaction.committed"] },
+  held: {
+    name: "Paused or resumed",
+    types: ["transaction.paused", "transaction.resume_requested"],
+  },
+  accounts: { name: "Accounts", types: Object.keys(personEvents) },
+}
+export type AuditKind = keyof typeof auditKinds
+
+const foundWords: Partial<Record<string, string>> = {
+  applied: "It happened",
+  not_applied: "It did not happen",
+  compensated: "Undone by hand",
+  kept: "Left as it is",
+}
+
+export const roles: Record<Role, { name: string; about: string }> = {
+  viewer: { name: "Viewer", about: "Sees everything and decides nothing." },
+  approver: {
+    name: "Approver",
+    about: "Sees everything and decides about the operations you choose.",
+  },
+  admin: {
+    name: "Admin",
+    about: "Decides about everything and manages people.",
+  },
+}
+
 export const eventWords = (type: string) => eventNames[type] ?? type
+
+/** The reason, the finding or the rights, in one line. */
+export function auditDetail({ by, data = {} }: AuditEntry): string {
+  if (typeof data.found === "string")
+    return foundWords[data.found] ?? data.found
+  if (data.user === undefined) return data.reason ? show(data.reason) : ""
+  if (data.user === by) return "" // said already
+  const role = (roles as Partial<typeof roles>)[data.role as Role]?.name
+  const rights = [
+    role,
+    Array.isArray(data.operations) ? data.operations.map(show).join(", ") : "",
+  ]
+    .filter(Boolean)
+    .join(", ")
+  return show(data.user) + (rights && `: ${rights}`)
+}

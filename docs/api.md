@@ -1,6 +1,8 @@
 # HTTP API and MCP
 
-Every request needs `Authorization: Bearer TOKEN`. (The web UI uses a session cookie instead, which only `/v1/` accepts.) **Agent** tokens run operations and see only their own transactions. **Operator** tokens see everything and make the decisions meant for people.
+Every request needs `Authorization: Bearer TOKEN`. (The web UI uses a session cookie instead, which `/mcp` does not accept.) **Agent** tokens run operations and see only their own transactions. **Operator** tokens see everything, make the decisions meant for people and manage accounts. **Viewer** tokens see everything and change nothing.
+
+Below, "people" means an operator token, or an admin or approver who is signed in. An approver can be limited to some operations.
 
 ## HTTP
 
@@ -8,19 +10,25 @@ Bodies are JSON, up to 1 MiB. Unknown fields are refused.
 
 | Request | Who | Purpose |
 |---|---|---|
-| `POST /v1/transactions` | all | Begin, or submit with `operations` |
+| `POST /v1/transactions` | agent, operator | Begin, or submit with `operations` |
 | `GET /v1/transactions` | all | List, newest first. See [Listing](#listing) |
 | `GET /v1/transactions/{id}` | all | Show one |
-| `POST /v1/transactions/{id}/operations` | all | Run an operation in an interactive transaction |
-| `POST /v1/transactions/{id}/commit` | all | Finish. Body: `{"accept_failed": ["op2"]}` if needed |
-| `POST /v1/transactions/{id}/cancel`, `/compensate` | all | Stop and undo |
-| `POST /v1/transactions/{id}/pause`, `/resume` | operator | Hold and continue |
-| `POST /v1/transactions/{id}/operations/{op}/approve` | operator | |
-| `POST /v1/transactions/{id}/operations/{op}/reject` | operator | Body: `{"reason": "..."}` |
-| `POST /v1/transactions/{id}/operations/{op}/retry` | operator | Try a failed operation or compensation again |
-| `POST /v1/transactions/{id}/operations/{op}/resolve` | operator | Body: `{"outcome": "applied", "output": {...}}`. Outcomes: `applied`, `not_applied`, `compensated`, `kept` |
+| `POST /v1/transactions/{id}/operations` | agent, operator | Run an operation in an interactive transaction |
+| `POST /v1/transactions/{id}/commit` | agent, people | Finish. Body: `{"accept_failed": ["op2"]}` if needed |
+| `POST /v1/transactions/{id}/cancel`, `/compensate` | agent, people | Stop and undo |
+| `POST /v1/transactions/{id}/pause`, `/resume` | people | Hold and continue |
+| `POST /v1/transactions/{id}/operations/{op}/approve` | people | Answers with the transaction still waiting if a second person has to approve |
+| `POST /v1/transactions/{id}/operations/{op}/reject` | people | Body: `{"reason": "..."}` |
+| `POST /v1/transactions/{id}/operations/{op}/retry` | people | Try a failed operation or compensation again |
+| `POST /v1/transactions/{id}/operations/{op}/resolve` | people | Body: `{"outcome": "applied", "output": {...}}`. Outcomes: `applied`, `not_applied`, `compensated`, `kept` |
 | `GET /v1/transactions/{id}/events` | all | History. `intact` is false if it was changed afterwards |
 | `GET /v1/events?after=&limit=` | all | Events of all transactions. Pass `next` as `after` to continue |
+| `GET /v1/audit` | not agents | Decisions of people, newest first. Takes `by`, `type` (several with commas), `q`, `since`, `until`, `limit` and `offset` |
+| `GET /v1/users`, `POST /v1/users` | operator, admin | List people, or add one: `{"name": "ann", "role": "approver", "operations": ["payment.*"]}`. The answer has the first password |
+| `PATCH /v1/users/{name}` | operator, admin | Change `role`, `operations` or `disabled` |
+| `POST /v1/users/{name}/password` | operator, admin | Replace the password. The answer has the new one |
+| `GET /v1/channels`, `POST /v1/channels/{name}/test` | operator, admin | How notifications are doing, and a test message |
+| `GET /metrics` | not agents | Prometheus metrics |
 
 ### Begin
 
@@ -51,7 +59,7 @@ The answer comes when the operation is finished, needs a person, or after 30 sec
 
 ### Decisions
 
-For operators, a transaction and its operations carry `decisions`: what a person can do at this moment. On a transaction they are `commit`, `compensate`, `pause` and `resume`. On an operation they are `approve`, `reject` and `retry`, or an `outcome` for `resolve`. `outputs` names the values that `applied` needs. A list has them only with `operations=true`. They can be out of date by the time you answer; makegood then refuses with `409`.
+For people, a transaction and its operations carry `decisions`: what the one who asks can do at this moment. Where several people have to approve, `approvals` says how many and `approved_by` who already did. On a transaction they are `commit`, `compensate`, `pause` and `resume`. On an operation they are `approve`, `reject` and `retry`, or an `outcome` for `resolve`. `outputs` names the values that `applied` needs. A list has them only with `operations=true`. They can be out of date by the time you answer; makegood then refuses with `409`.
 
 ### Listing
 
@@ -61,7 +69,7 @@ For operators, a transaction and its operations carry `decisions`: what a person
 |---|---|
 | `state` | One state, or several with commas: `failed,partially_failed` |
 | `q` | Part of the key, the ID, an operation's name or a metadata value |
-| `client` | One client. For operators; agents always see only their own |
+| `client` | One client. Agents always see only their own |
 | `since`, `until` | When it was created, such as `2026-01-31T00:00:00Z`. `until` itself is not included |
 | `sort` | `created`, `task` (the key), `client` or `duration`, with `-` in front for the reverse. `-created` if left out |
 | `limit`, `offset` | Up to 500, 100 if left out, and how many to skip |
@@ -77,12 +85,14 @@ For operators, a transaction and its operations carry `decisions`: what a person
 
 | Status | Codes |
 |---|---|
-| 400 | `invalid_request`, `invalid_input`, `invalid_operation`, `invalid_resolution`, `unknown_operation`, `output_needed` |
-| 401, 403 | `unauthorized`, `forbidden` |
-| 404 | `not_found`, `transaction_not_found`, `operation_not_found` |
-| 409 | `key_conflict`, `operation_conflict`, `duplicate_operation`, `unique_conflict`, `operation_failed`, `operation_unfinished`, `not_failed`, `nothing_to_commit`, `outcome_unknown`, `not_awaiting_approval`, `not_retryable`, `nothing_to_resolve`, `requires_attention`, `transaction_paused`, `transaction_committed`, `transaction_stopping`, `transaction_finished`, `too_many_operations` |
+| 400 | `invalid_request`, `invalid_input`, `invalid_operation`, `invalid_resolution`, `unknown_operation`, `output_needed`, `invalid_password`, `wrong_password` |
+| 401, 403 | `unauthorized`, `forbidden`, `password_change_needed` |
+| 404 | `not_found`, `transaction_not_found`, `operation_not_found`, `user_not_found`, `channel_not_found` |
+| 409 | `key_conflict`, `operation_conflict`, `duplicate_operation`, `unique_conflict`, `operation_failed`, `operation_unfinished`, `not_failed`, `nothing_to_commit`, `outcome_unknown`, `not_awaiting_approval`, `already_approved`, `not_retryable`, `nothing_to_resolve`, `requires_attention`, `transaction_paused`, `transaction_committed`, `transaction_stopping`, `transaction_finished`, `too_many_operations`, `name_taken`, `own_account` |
 | 413 | `too_large` |
+| 429 | `too_many_attempts` |
 | 500 | `internal` |
+| 502 | `delivery_failed` |
 
 ## MCP
 

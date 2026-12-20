@@ -24,7 +24,7 @@ import { api } from "@/lib/api"
 import type { Entry } from "@/lib/text"
 import { visible, writeOutputs } from "@/lib/text"
 import type { Choice, Waiting } from "@/lib/words"
-import { opChoice, txChoice, undoable } from "@/lib/words"
+import { needsAnother, opChoice, txChoice, undoable } from "@/lib/words"
 
 /**
  * A refusal whose question has already left the page, because someone else
@@ -225,7 +225,11 @@ export function OpButton({
 }) {
   const choice = opChoice(op, decision)
   const paused = tx.decisions?.includes("resume")
-  if (paused && (decision === "approve" || decision === "retry"))
+  if (
+    paused &&
+    !needsAnother(op) &&
+    (decision === "approve" || decision === "retry")
+  )
     choice.consequence =
       "The transaction is on hold. makegood runs this once someone resumes it."
   return (
@@ -280,6 +284,7 @@ export function DecideAll({
   const [opener] = useState(() => document.activeElement as HTMLElement | null)
   const client = useQueryClient()
   const label = decision === "approve" ? "Approve" : "Reject"
+  const halfway = asked.filter(({ op }) => needsAnother(op)).length
   const lasting = asked.filter(({ op }) => !undoable(op)).length
 
   const send = useMutation({
@@ -332,7 +337,7 @@ export function DecideAll({
               ? "The others did. These are still as they were, or someone else answered first."
               : decision === "reject"
                 ? "None of these will run. The agent, or the rule each transaction was started with, decides what happens to the other steps."
-                : `makegood runs these right away, or once a transaction on hold is resumed. ${lasting === 0 ? "All of them can be undone later." : lasting === asked.length ? "None of them has an automatic undo." : `${lasting} of them ${lasting === 1 ? "has" : "have"} no automatic undo.`}`}
+                : `makegood runs these right away, or once a transaction on hold is resumed. ${lasting === 0 ? "All of them can be undone later." : lasting === asked.length ? "None of them has an automatic undo." : `${lasting} of them ${lasting === 1 ? "has" : "have"} no automatic undo.`}${halfway > 0 ? ` ${halfway} of them ${halfway === 1 ? "runs" : "run"} only after another person has approved too.` : ""}`}
           </DialogDescription>
         </DialogHeader>
         <ul

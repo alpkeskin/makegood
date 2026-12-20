@@ -9,6 +9,8 @@ import {
   visible,
   writeOutputs,
 } from "./text"
+import { validateTo } from "./to"
+import { auditDetail, opChoice } from "./words"
 
 test("hidden characters are spelled out", () => {
   expect(visible("pay \u202e005")).toBe("pay [U+202E]005")
@@ -65,4 +67,28 @@ test("a day filter covers the whole last day", () => {
   expect(since).toBe(new Date(2026, 11, 31).toISOString())
   expect(until).toBe(new Date(2027, 0, 1).toISOString())
   expect(isDay("2026-13-01")).toBe(false)
+})
+
+test("an approval says when it does not run anything yet", () => {
+  const op = {
+    id: "r",
+    operation: "payment.refund",
+    state: "AWAITING_APPROVAL",
+    effect: "irreversible",
+    approvals: 2,
+  } as const
+  expect(opChoice(op, "approve").consequence).toMatch(/another person/)
+  expect(
+    opChoice({ ...op, approved_by: ["ann"] }, "approve").consequence
+  ).toMatch(/right away/)
+})
+
+test("audit details are readable and sign-in pages stay on this site", () => {
+  const entry = { id: 1, time: "", by: "ann", type: "user.created" }
+  const data = { user: "bob", role: "approver", operations: ["payment.*"] }
+  expect(auditDetail({ ...entry, data })).toBe("bob: Approver, payment.*")
+  expect(auditDetail({ ...entry, data: { user: "ann" } })).toBe("")
+  expect(validateTo({ to: "/audit?q=1" })).toEqual({ to: "/audit?q=1" })
+  for (const to of ["//evil.test", "/\\evil.test", "https://evil.test", 1])
+    expect(validateTo({ to })).toEqual({})
 })

@@ -1,23 +1,17 @@
 import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query"
 import { Link, createFileRoute } from "@tanstack/react-router"
-import {
-  ArrowDown,
-  ArrowUp,
-  ChevronLeft,
-  ChevronRight,
-  Columns3,
-  Download,
-} from "lucide-react"
+import { ArrowDown, ArrowUp, Columns3, Download } from "lucide-react"
 import type { ReactNode } from "react"
 import { useState } from "react"
 import {
-  ClientFilter,
   DateFilter,
+  NameFilter,
   SearchBox,
   StateFilter,
 } from "@/components/filters"
 import { Empty, Loading, Problem, Stale } from "@/components/notice"
 import { Page, moveBetweenRows } from "@/components/page"
+import { Pager, edges, usePageSize } from "@/components/pager"
 import { TxStateLabel } from "@/components/state"
 import { Button } from "@/components/ui/button"
 import {
@@ -26,7 +20,6 @@ import {
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { TableCell, TableHead, TableRow } from "@/components/ui/table"
 import { Course } from "@/components/wall"
 import type { Filter, Transaction, TxState } from "@/lib/api"
@@ -34,6 +27,7 @@ import { api } from "@/lib/api"
 import type { Dates, Range } from "@/lib/dates"
 import { bounds, isDay, ranges } from "@/lib/dates"
 import { exportCsv } from "@/lib/export"
+import { useKept } from "@/lib/kept"
 import { sessionQuery } from "@/lib/queries"
 import { ago, brief, clock, duration, visible, when } from "@/lib/text"
 import { cn } from "@/lib/utils"
@@ -168,29 +162,6 @@ const columns: Record<string, Column> = {
   },
 }
 
-/** A choice that this browser keeps. */
-function useKept<T>(name: string, first: T, valid: (v: unknown) => v is T) {
-  const [value, setValue] = useState<T>(() => {
-    try {
-      const kept: unknown = JSON.parse(localStorage.getItem(name) ?? "null")
-      return valid(kept) ? kept : first
-    } catch {
-      return first
-    }
-  })
-  const keep = (next: T) => {
-    setValue(next)
-    try {
-      localStorage.setItem(name, JSON.stringify(next))
-    } catch {
-      // Private windows may refuse; the choice then lasts for this page.
-    }
-  }
-  return [value, keep] as const
-}
-
-const sizes = [25, 50, 100]
-const isSize = (v: unknown): v is number => sizes.includes(v as number)
 const isColumns = (v: unknown): v is string[] =>
   Array.isArray(v) && v.every((c) => typeof c === "string" && c in columns)
 
@@ -198,7 +169,7 @@ function Transactions() {
   const search = Route.useSearch()
   const navigate = Route.useNavigate()
   const session = useQuery(sessionQuery)
-  const [size, setSize] = useKept("page-size", 50, isSize)
+  const [size, setSize] = usePageSize()
   const [shown, setShown] = useKept(
     "columns",
     Object.keys(columns).filter((c) => !columns[c].extra),
@@ -276,12 +247,15 @@ function Transactions() {
             value={states}
             onChange={(next) => go({ state: inOrder(next) })}
           />
-          <ClientFilter
-            clients={session.data?.clients ?? []}
+          <NameFilter
+            name="Client"
+            any="Any client"
+            names={session.data?.clients ?? []}
             value={client}
             onChange={(next) => go({ client: next })}
           />
           <DateFilter
+            name="Started"
             value={search}
             onChange={(next) =>
               go({ range: undefined, from: undefined, to: undefined, ...next })
@@ -405,10 +379,7 @@ function Transactions() {
                   {visibleColumns.map(([key, { cell, className }]) => (
                     <TableCell
                       key={key}
-                      className={cn(
-                        "px-3 py-1 first:pl-4 last:pr-4 lg:first:pl-6 lg:last:pr-6",
-                        className
-                      )}
+                      className={cn("py-1", edges, className)}
                     >
                       {cell(tx)}
                     </TableCell>
@@ -420,49 +391,17 @@ function Transactions() {
         </div>
       )}
       {rows && total > 0 && (
-        <footer className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-t px-4 py-1.5 text-muted-foreground lg:px-6">
-          <p role="status" className="tabular-nums">
-            {rows.length > 0 &&
-              `${((page - 1) * size + 1).toLocaleString("en")} to ${((page - 1) * size + rows.length).toLocaleString("en")} of `}
-            {total.toLocaleString("en")}
-          </p>
-          <div className="ml-auto flex items-center gap-2">
-            <label htmlFor="size" className="max-sm:sr-only">
-              Rows per page
-            </label>
-            <NativeSelect
-              id="size"
-              size="sm"
-              value={size}
-              onChange={(e) => {
-                setSize(Number(e.target.value))
-                go({})
-              }}
-            >
-              {sizes.map((n) => (
-                <NativeSelectOption key={n}>{n}</NativeSelectOption>
-              ))}
-            </NativeSelect>
-            <Button
-              variant="outline"
-              size="icon-sm"
-              aria-label="Previous page"
-              disabled={page === 1}
-              onClick={() => go({ page: page > 2 ? page - 1 : undefined })}
-            >
-              <ChevronLeft aria-hidden="true" />
-            </Button>
-            <Button
-              variant="outline"
-              size="icon-sm"
-              aria-label="Next page"
-              disabled={page * size >= total}
-              onClick={() => go({ page: page + 1 })}
-            >
-              <ChevronRight aria-hidden="true" />
-            </Button>
-          </div>
-        </footer>
+        <Pager
+          page={page}
+          size={size}
+          shown={rows.length}
+          total={total}
+          onPage={(next) => go({ page: next > 1 ? next : undefined })}
+          onSize={(next) => {
+            setSize(next)
+            go({})
+          }}
+        />
       )}
     </Page>
   )
@@ -479,7 +418,8 @@ function SortableHead({
 }) {
   const right = className?.includes("text-right")
   const head = cn(
-    "h-9 px-3 font-normal text-muted-foreground first:pl-4 last:pr-4 lg:first:pl-6 lg:last:pr-6",
+    "h-9 font-normal text-muted-foreground",
+    edges,
     right && "text-right"
   )
   if (!by) return <TableHead className={head}>{name}</TableHead>

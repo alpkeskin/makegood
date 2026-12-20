@@ -6,7 +6,14 @@ import {
   useNavigate,
   useRouter,
 } from "@tanstack/react-router"
-import { ChevronsUpDown, Inbox, Rows3 } from "lucide-react"
+import {
+  Bell,
+  ChevronsUpDown,
+  Inbox,
+  Rows3,
+  ScrollText,
+  Users,
+} from "lucide-react"
 import { useEffect, useState } from "react"
 import { Logo } from "@/components/logo"
 import { Loading, Problem } from "@/components/notice"
@@ -35,14 +42,17 @@ function App() {
   const router = useRouter()
   const signedOut =
     session.error instanceof ApiError && session.error.status === 401
+  const mustChange = session.data?.must_change
   useEffect(() => {
     // Read the address only now: it changes while the login page opens.
     const to = router.state.location.href
     if (signedOut)
       void navigate({ to: "/login", search: { to }, replace: true })
-  }, [signedOut, router, navigate])
+    else if (mustChange)
+      void navigate({ to: "/password", search: { to }, replace: true })
+  }, [signedOut, mustChange, router, navigate])
 
-  if (signedOut) return null
+  if (signedOut || mustChange) return null
   if (!session.data)
     return (
       <main className="grid h-dvh">
@@ -61,7 +71,7 @@ function App() {
       >
         Skip to content
       </a>
-      <Sidebar name={session.data.name} />
+      <Sidebar name={session.data.name} admin={session.data.role === "admin"} />
       <main
         id="content"
         tabIndex={-1}
@@ -74,10 +84,10 @@ function App() {
 }
 
 const place =
-  "flex h-8 items-center gap-2 rounded-md px-2 text-muted-foreground hover:bg-accent hover:text-foreground aria-[current=page]:bg-accent aria-[current=page]:font-medium aria-[current=page]:text-foreground pointer-coarse:h-11 [&_svg]:size-4"
+  "flex h-8 shrink-0 items-center gap-2 rounded-md px-2 text-muted-foreground hover:bg-accent hover:text-foreground aria-[current=page]:bg-accent aria-[current=page]:font-medium aria-[current=page]:text-foreground pointer-coarse:h-11 [&_svg]:size-4"
 
 /** On the left, or a bar on top where there is no room for it. */
-function Sidebar({ name }: { name: string }) {
+function Sidebar({ name, admin }: { name: string; admin: boolean }) {
   const waiting = useWaiting().data
   const count = waiting?.items.length ?? 0
   return (
@@ -91,7 +101,7 @@ function Sidebar({ name }: { name: string }) {
       </Link>
       <nav
         aria-label="Main"
-        className="order-last flex w-full gap-1 md:order-none md:flex-col"
+        className="order-last flex w-full flex-wrap gap-1 md:order-none md:flex-col"
       >
         <Link to="/" activeOptions={{ exact: true }} className={place}>
           <Inbox aria-hidden="true" />
@@ -110,6 +120,25 @@ function Sidebar({ name }: { name: string }) {
           <Rows3 aria-hidden="true" />
           Transactions
         </Link>
+        <Link to="/audit" className={place}>
+          <ScrollText aria-hidden="true" />
+          Audit log
+        </Link>
+        {admin && (
+          <>
+            <p className="mt-4 mb-1 px-2 text-xs text-muted-foreground max-md:hidden">
+              Settings
+            </p>
+            <Link to="/people" className={place}>
+              <Users aria-hidden="true" />
+              People
+            </Link>
+            <Link to="/notifications" className={place}>
+              <Bell aria-hidden="true" />
+              Notifications
+            </Link>
+          </>
+        )}
       </nav>
       <Account name={name} />
     </header>
@@ -158,6 +187,9 @@ function Account({ name }: { name: string }) {
           </DropdownMenuRadioItem>
         </DropdownMenuRadioGroup>
         <DropdownMenuSeparator />
+        <DropdownMenuItem onSelect={() => void navigate({ to: "/password" })}>
+          Change password
+        </DropdownMenuItem>
         <DropdownMenuItem
           disabled={signOut.isPending}
           onSelect={() => signOut.mutate()}

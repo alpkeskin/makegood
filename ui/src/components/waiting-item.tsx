@@ -20,6 +20,14 @@ export function WaitingItem({
           <Values of={op.input} large />
         </div>
       )}
+      {op?.approvals && (
+        <p className="mt-3">
+          Needs {op.approvals} people.{" "}
+          {op.approved_by?.length
+            ? `Approved so far by ${op.approved_by.map(visible).join(", ")}.`
+            : "Nobody has approved it yet."}
+        </p>
+      )}
       {op?.error && (
         <p className="mt-3 wrap-anywhere text-muted-foreground">
           Last reply: {visible(op.error)}

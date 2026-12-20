@@ -40,6 +40,7 @@ Changes take effect after a restart. Work in progress keeps the definition it wa
 | `compensate` | The operation that counteracts this one. Its input can use `input` and `output`. |
 | `unique` | At most one live or successful run per value. The value is free again when the operation failed or was compensated. |
 | `approval_above` | Input fields and limits, such as `{ input.amount: 500 }`. A person approves above the limit, and also when the field is missing or not a number. For a field inside a list, such as `input.items.amount`, every item is compared, not their sum. |
+| `second_approval_above` | Like `approval_above`, but two different people have to approve, such as `{ input.amount: 10000 }`. |
 | `retry` | `max_attempts` (default 3), `initial` (1s) and `max` (1m). The wait doubles each time. |
 | `timeout` | For one attempt. Default 30s. |
 | `status` | Changes what a status code means, such as `{ 404: applied }`. Values: `applied`, `not_applied`, `rejected`, `unknown`. |
@@ -50,7 +51,7 @@ Changes take effect after a restart. Work in progress keeps the definition it wa
 
 Look for something that only this action has, such as a reference the caller makes up. In the example that is `ref`. If the check looked for the title, it could find another customer's ticket with the same title. makegood would take that ticket for the lost one, and a rollback would close it. For the same reason, do not use `allow_repeat` with an operation whose check cannot tell the two apart.
 
-`approval_above` and `unique` apply when an operation runs forward, not when it compensates another.
+`approval_above`, `second_approval_above` and `unique` apply when an operation runs forward, not when it compensates another.
 
 ## Request
 

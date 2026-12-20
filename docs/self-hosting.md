@@ -12,16 +12,18 @@ database: makegood.db
 catalog: catalog.yaml
 clients:
   - { name: support-bot, role: agent, token: "file:agent.token" }
-  - { name: alice, role: operator, token: "env:ALICE_TOKEN" }
+  - { name: operator, role: operator, token: "file:operator.token" }
 ```
 
-Give each agent and each person their own client. Names appear in the history, so you can see who approved what. The command line acts as the first operator whose token it can read; `--client alice` picks one. Transaction keys belong to a client, so two clients can use the same key.
+Clients are programs with a token. An `agent` runs operations and sees only its own transactions. An `operator` has every right and serves the command line and scripts. A `viewer` sees everything and changes nothing, which is enough for monitoring. Give each agent its own client. Transaction keys belong to a client, so two clients can use the same key. The command line acts as the first operator whose token it can read; `--client NAME` picks one.
+
+People are not listed here. They have accounts with a password.
 
 Credentials for your APIs come from environment variables named in the catalog. makegood refuses to start when one is missing. Unfinished transactions keep the definitions they were accepted with, so after renaming a variable, keep the old name set as well until they are finished. It never stores, logs or returns their values.
 
 ## Web UI
 
-Releases include a page for people at the address in `listen`. Operators sign in with their own token and see what waits for them, what agents did, and where it broke. They can approve several steps at once, search and filter all transactions, share a filtered view by its address, and save it as a CSV file. The session is kept in memory for 12 hours, so a restart signs everyone out. The token itself is not kept in the browser.
+Releases include a page for people at the address in `listen`. People sign in with their name and password and see what waits for them, what agents did, and where it broke. They can approve several steps at once, search and filter all transactions, share a filtered view by its address, and save it as a CSV file. A session lasts 12 hours and is kept in memory, so a restart signs everyone out.
 
 Programs built with `go install` do not have the page. From a copy of the repository, build it in with Node 22 or newer:
 
@@ -31,9 +33,37 @@ npm --prefix ui run build
 go build -tags ui ./cmd/makegood
 ```
 
+## People
+
+While makegood runs, add the first admin on the server:
+
+```sh
+makegood user add alice --role admin
+```
+
+It prints a first password, which alice has to replace when signing in. Admins add everyone else in the web UI or with the same command.
+
+| Role | Sees | Decides about | Manages people |
+|---|---|---|---|
+| `viewer` | everything | nothing | no |
+| `approver` | everything | everything, or only the operations you choose, such as `payment.*` | no |
+| `admin` | everything | everything | yes |
+
+- An approver with chosen operations decides about a whole transaction (pause, undo, commit) only if all its operations are among them.
+- People cannot start work, so nobody approves what they started.
+- For large amounts, `second_approval_above` in the [catalog](catalog.md) asks for two different people.
+- Changed rights count from the next click. Disabling an account or resetting its password ends its sessions. Accounts are not deleted, because the records name them.
+- After five wrong passwords for a name from one address, makegood makes that address wait, longer each time. Behind a proxy all people share one address.
+- Forgotten password: an admin resets it, or `makegood user password NAME` on the server. There is no reset by e-mail.
+
+**Audit log** in the web UI lists every decision of a person, with filters and CSV export. Admins also see changes to accounts there. Unlike the history of a transaction it has no checksums.
+
+There is no single sign-on and no second factor yet.
+
 ## Security
 
-- makegood listens on localhost by default and has no TLS. To reach it from other machines, put a TLS proxy in front and allow requests to take more than 30 seconds. Let it set `X-Forwarded-Proto: https` and pass the `Host` header on, so that the session cookie only travels over TLS and the web UI can tell its own requests from those of other sites.
+- Passwords are stored as salted PBKDF2 hashes. Anyone with the operator token has every right, including over accounts. Keep it on the server.
+- makegood listens on localhost by default and has no TLS. Without it, passwords can be read on the way. To reach it from other machines, put a TLS proxy in front and allow requests to take more than 30 seconds. Let it set `X-Forwarded-Proto: https` and pass the `Host` header on, so that the session cookie only travels over TLS and the web UI can tell its own requests from those of other sites.
 - Do not give agents the API credentials as well. They could go around makegood.
 - Agents must not be able to read the operator token or `makegood.db`.
 - Inputs are stored in the database in plain form, including fields marked `sensitive`. Protect the file and its backups. makegood creates it readable only by its owner.
@@ -68,7 +98,61 @@ Logs are JSON lines on standard error. Each line about a transaction has `transa
 
 ## Watching
 
-`makegood list --state requires_attention` and `--state waiting` show what needs a person, like the first page of the web UI. For alerts, read `GET /v1/events` and look for `transaction.requires_attention` and `operation.approval_required`.
+### Notifications
+
+makegood can send a message when something needs a person, with a link to it:
+
+```yaml
+public_url: https://makegood.example.com   # where people open the web UI
+notify:
+  - name: payments
+    type: slack                    # or anything that takes Slack's incoming webhooks
+    url: env:SLACK_WEBHOOK_URL
+    operations: ["payment.*"]      # optional, only questions about these
+    remind_after: 4h               # optional, again for as long as nobody answers
+  - name: on-call
+    type: email
+    smtp: smtp.example.com:587     # needs TLS: STARTTLS, or port 465
+    user: makegood
+    password: env:SMTP_PASSWORD
+    from: makegood@example.com
+    to: [oncall@example.com]
+  - name: pager
+    type: webhook
+    url: env:PAGER_URL
+    secret: env:PAGER_SECRET       # optional
+```
+
+- Messages name the task, the client and the operation, and give the reason when a decision is needed, which can quote the answer of another system. They never contain inputs.
+- If a message cannot be delivered, makegood tries again until it can, at most five minutes apart, also after a restart. Questions answered in the meantime are left out. In rare cases a message arrives twice.
+- A new channel starts with what comes up from then on. With `remind_after` it also reminds of what was open already.
+- **Notifications** in the web UI shows admins whether each channel works and sends a test.
+
+A webhook gets JSON: `{"id", "type", "questions": [...]}`, where `type` is `questions`, `reminder` or `test`. Each question has `kind` (`approval` or `decision`), `transaction_id`, `task`, `client`, `operation_id`, `operation`, `approvals`, `reason`, `waiting_since` and `link`; empty ones are left out. With a `secret`, the header `Makegood-Signature: t=TIME,v1=HEX` carries the HMAC-SHA256 of `TIME.BODY`.
+
+### Metrics
+
+`GET /metrics` is in the Prometheus format. Give Prometheus the token of a client with role `viewer`. Worth an alert:
+
+| Metric | When |
+|---|---|
+| `makegood_oldest_question_seconds` | a question waits longer than you accept |
+| `makegood_notification_failures` | above 0 for a while: messages do not arrive |
+| `makegood_calls_total{outcome="unknown"}` | rises: a service stops answering |
+
+`makegood_transactions` counts transactions by state, and `makegood_calls_seconds_total` is the time spent in calls.
+
+`makegood list --state requires_attention` and `--state waiting` show what needs a person in a terminal.
+
+## Removing old details
+
+By default makegood keeps everything. With
+
+```yaml
+retention_days: 365
+```
+
+it removes the details of a transaction that many days after it ended: inputs, outputs, calls, history and metadata. The key, the state and the values of `unique` stay, so nothing can run a second time because its record was cleaned up. The audit log stays too, including the reasons people gave. This cannot be undone, and backups still have the details.
 
 ## Backup
 
@@ -79,3 +163,5 @@ After restoring an old backup, makegood does not know about calls made since the
 ## Upgrading
 
 Stop, replace the program, start. Until version 1.0, read the release notes first.
+
+Make a backup before. A newer version may change the database when it starts, and the older one then refuses to open it.

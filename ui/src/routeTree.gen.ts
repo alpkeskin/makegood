@@ -11,7 +11,11 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as AppRouteImport } from './routes/_app'
 import { Route as LoginRouteImport } from './routes/login'
+import { Route as PasswordRouteImport } from './routes/password'
 import { Route as AppIndexRouteImport } from './routes/_app/index'
+import { Route as AppAuditRouteImport } from './routes/_app/audit'
+import { Route as AppNotificationsRouteImport } from './routes/_app/notifications'
+import { Route as AppPeopleRouteImport } from './routes/_app/people'
 import { Route as AppTransactionsIndexRouteImport } from './routes/_app/transactions.index'
 import { Route as AppTransactionsIdRouteImport } from './routes/_app/transactions.$id'
 
@@ -24,9 +28,29 @@ const LoginRoute = LoginRouteImport.update({
   path: '/login',
   getParentRoute: () => rootRouteImport,
 } as any)
+const PasswordRoute = PasswordRouteImport.update({
+  id: '/password',
+  path: '/password',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AppIndexRoute = AppIndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppAuditRoute = AppAuditRouteImport.update({
+  id: '/audit',
+  path: '/audit',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppNotificationsRoute = AppNotificationsRouteImport.update({
+  id: '/notifications',
+  path: '/notifications',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppPeopleRoute = AppPeopleRouteImport.update({
+  id: '/people',
+  path: '/people',
   getParentRoute: () => AppRoute,
 } as any)
 const AppTransactionsIndexRoute = AppTransactionsIndexRouteImport.update({
@@ -43,11 +67,19 @@ const AppTransactionsIdRoute = AppTransactionsIdRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof AppIndexRoute
   '/login': typeof LoginRoute
+  '/password': typeof PasswordRoute
+  '/audit': typeof AppAuditRoute
+  '/notifications': typeof AppNotificationsRoute
+  '/people': typeof AppPeopleRoute
   '/transactions/$id': typeof AppTransactionsIdRoute
   '/transactions/': typeof AppTransactionsIndexRoute
 }
 export interface FileRoutesByTo {
   '/login': typeof LoginRoute
+  '/password': typeof PasswordRoute
+  '/audit': typeof AppAuditRoute
+  '/notifications': typeof AppNotificationsRoute
+  '/people': typeof AppPeopleRoute
   '/': typeof AppIndexRoute
   '/transactions/$id': typeof AppTransactionsIdRoute
   '/transactions': typeof AppTransactionsIndexRoute
@@ -56,19 +88,43 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/_app': typeof AppRouteWithChildren
   '/login': typeof LoginRoute
+  '/password': typeof PasswordRoute
+  '/_app/audit': typeof AppAuditRoute
+  '/_app/notifications': typeof AppNotificationsRoute
+  '/_app/people': typeof AppPeopleRoute
   '/_app/': typeof AppIndexRoute
   '/_app/transactions/$id': typeof AppTransactionsIdRoute
   '/_app/transactions/': typeof AppTransactionsIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/login' | '/transactions/$id' | '/transactions/'
+  fullPaths:
+    | '/'
+    | '/login'
+    | '/password'
+    | '/audit'
+    | '/notifications'
+    | '/people'
+    | '/transactions/$id'
+    | '/transactions/'
   fileRoutesByTo: FileRoutesByTo
-  to: '/login' | '/' | '/transactions/$id' | '/transactions'
+  to:
+    | '/login'
+    | '/password'
+    | '/audit'
+    | '/notifications'
+    | '/people'
+    | '/'
+    | '/transactions/$id'
+    | '/transactions'
   id:
     | '__root__'
     | '/_app'
     | '/login'
+    | '/password'
+    | '/_app/audit'
+    | '/_app/notifications'
+    | '/_app/people'
     | '/_app/'
     | '/_app/transactions/$id'
     | '/_app/transactions/'
@@ -77,6 +133,7 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   AppRoute: typeof AppRouteWithChildren
   LoginRoute: typeof LoginRoute
+  PasswordRoute: typeof PasswordRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -95,11 +152,39 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof LoginRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/password': {
+      id: '/password'
+      path: '/password'
+      fullPath: '/password'
+      preLoaderRoute: typeof PasswordRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/_app/': {
       id: '/_app/'
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof AppIndexRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/audit': {
+      id: '/_app/audit'
+      path: '/audit'
+      fullPath: '/audit'
+      preLoaderRoute: typeof AppAuditRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/notifications': {
+      id: '/_app/notifications'
+      path: '/notifications'
+      fullPath: '/notifications'
+      preLoaderRoute: typeof AppNotificationsRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/people': {
+      id: '/_app/people'
+      path: '/people'
+      fullPath: '/people'
+      preLoaderRoute: typeof AppPeopleRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/transactions/': {
@@ -120,12 +205,18 @@ declare module '@tanstack/react-router' {
 }
 
 interface AppRouteChildren {
+  AppAuditRoute: typeof AppAuditRoute
+  AppNotificationsRoute: typeof AppNotificationsRoute
+  AppPeopleRoute: typeof AppPeopleRoute
   AppIndexRoute: typeof AppIndexRoute
   AppTransactionsIdRoute: typeof AppTransactionsIdRoute
   AppTransactionsIndexRoute: typeof AppTransactionsIndexRoute
 }
 
 const AppRouteChildren: AppRouteChildren = {
+  AppAuditRoute: AppAuditRoute,
+  AppNotificationsRoute: AppNotificationsRoute,
+  AppPeopleRoute: AppPeopleRoute,
   AppIndexRoute: AppIndexRoute,
   AppTransactionsIdRoute: AppTransactionsIdRoute,
   AppTransactionsIndexRoute: AppTransactionsIndexRoute,
@@ -136,6 +227,7 @@ const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)
 const rootRouteChildren: RootRouteChildren = {
   AppRoute: AppRouteWithChildren,
   LoginRoute: LoginRoute,
+  PasswordRoute: PasswordRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
