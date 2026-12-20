@@ -10,7 +10,8 @@ import {
   writeOutputs,
 } from "./text"
 import { validateTo } from "./to"
-import { auditDetail, opChoice } from "./words"
+import type { Operation, Transaction } from "./api"
+import { auditDetail, opChoice, waitingIn } from "./words"
 
 test("hidden characters are spelled out", () => {
   expect(visible("pay \u202e005")).toBe("pay [U+202E]005")
@@ -101,4 +102,78 @@ test("audit details are readable and sign-in pages stay on this site", () => {
   expect(validateTo({ to: "/audit?q=1" })).toEqual({ to: "/audit?q=1" })
   for (const to of ["//evil.test", "/\\evil.test", "https://evil.test", 1])
     expect(validateTo({ to })).toStrictEqual({ to: undefined })
+})
+
+test("everything that waits for a person becomes a question", () => {
+  const ask = (tx: Partial<Transaction>, op?: Partial<Operation>) =>
+    waitingIn({
+      id: "t",
+      client: "bot",
+      state: "WAITING",
+      created_at: "",
+      operations: op && [
+        {
+          id: "r",
+          operation: "pay",
+          state: "PENDING",
+          effect: "compensatable",
+          ...op,
+        },
+      ],
+      ...tx,
+    }).map((w) => [w.id, w.kind, w.question.title, w.decisions])
+
+  const steps: [Partial<Operation>, string, string][] = [
+    [
+      { state: "AWAITING_APPROVAL", decisions: ["approve", "reject"] },
+      "approval",
+      "Run pay?",
+    ],
+    [
+      { state: "UNKNOWN", decisions: ["applied", "not_applied"] },
+      "outcome",
+      "Did pay happen?",
+    ],
+    [
+      { state: "COMPENSATING", decisions: ["applied", "not_applied", "kept"] },
+      "outcome",
+      "Was pay undone?",
+    ],
+    [
+      { state: "SUCCEEDED", decisions: ["applied"] },
+      "outcome",
+      "What did pay return?",
+    ],
+    [
+      { state: "SUCCEEDED", decisions: ["compensated", "kept"] },
+      "failure",
+      "pay has no automatic undo",
+    ],
+    [
+      {
+        state: "COMPENSATION_FAILED",
+        decisions: ["retry", "compensated", "kept"],
+      },
+      "failure",
+      "pay could not be undone",
+    ],
+  ]
+  for (const [op, kind, title] of steps)
+    expect(ask({}, op)).toEqual([["t/r", kind, title, []]])
+
+  // A failed step can be answered by undoing the rest.
+  expect(
+    ask(
+      { decisions: ["compensate"] },
+      { state: "FAILED", decisions: ["retry"] }
+    )
+  ).toEqual([["t/r", "failure", "pay failed", ["compensate"]]])
+  expect(ask({ decisions: ["commit", "compensate"] })).toEqual([
+    ["t/", "hold", "Keep what was done?", ["commit", "compensate"]],
+  ])
+  expect(ask({ decisions: ["resume", "compensate"] })).toEqual([
+    ["t/", "hold", "Resume this transaction?", ["resume", "compensate"]],
+  ])
+  // Pausing and undoing are always possible, so they are no question.
+  expect(ask({ decisions: ["pause", "compensate"] }, {})).toEqual([])
 })
