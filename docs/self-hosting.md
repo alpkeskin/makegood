@@ -112,6 +112,81 @@ docker exec makegood makegood user add alice --role admin
 
 `credentials` has the environment variables that your catalog names, one `NAME=value` per line. `--stop-timeout` does what `TimeoutStopSec` does above.
 
+### With Kubernetes
+
+One pod with the same image serves the web UI, the API and MCP. In `makegood.yaml`, keep the database on the volume and read the tokens from the environment:
+
+```yaml
+listen: 0.0.0.0:7979
+database: /data/makegood.db
+catalog: catalog.yaml
+clients:
+  - { name: agent, role: agent, token: "env:AGENT_TOKEN" }
+  - { name: operator, role: operator, token: "env:OPERATOR_TOKEN" }
+```
+
+Store it with your catalog, and the tokens with the credentials that the catalog names, here `PAYMENT_TOKEN`:
+
+```sh
+kubectl create configmap makegood --from-file=makegood.yaml --from-file=catalog.yaml
+kubectl create secret generic makegood \
+  --from-literal=AGENT_TOKEN="$(openssl rand -hex 32)" \
+  --from-literal=OPERATOR_TOKEN="$(openssl rand -hex 32)" \
+  --from-literal=PAYMENT_TOKEN="$PAYMENT_TOKEN"
+```
+
+Then apply this:
+
+```yaml
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: makegood }
+spec:
+  serviceName: makegood
+  replicas: 1 # never more: one process per database
+  selector: { matchLabels: { app: makegood } }
+  template:
+    metadata: { labels: { app: makegood } }
+    spec:
+      terminationGracePeriodSeconds: 60 # like TimeoutStopSec above
+      securityContext: { runAsNonRoot: true, runAsUser: 65532, fsGroup: 65532 }
+      containers:
+        - name: makegood
+          image: ghcr.io/alpkeskin/makegood:v0.1.0
+          args: [serve, --config, /etc/makegood/makegood.yaml]
+          envFrom: [{ secretRef: { name: makegood } }]
+          ports: [{ containerPort: 7979 }]
+          readinessProbe: { httpGet: { path: /, port: 7979 } }
+          volumeMounts:
+            - { name: config, mountPath: /etc/makegood }
+            - { name: data, mountPath: /data }
+      volumes: [{ name: config, configMap: { name: makegood } }]
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: { requests: { storage: 5Gi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: makegood }
+spec:
+  selector: { app: makegood }
+  ports: [{ port: 7979 }]
+```
+
+There is no default account. Once the pod is ready, add the first admin, who signs in with the printed password and replaces it:
+
+```sh
+kubectl rollout status statefulset/makegood
+kubectl exec makegood-0 -- makegood user add alice --role admin --config /etc/makegood/makegood.yaml
+kubectl port-forward service/makegood 7979   # then open http://127.0.0.1:7979
+```
+
+- Agents in the same namespace use `http://makegood:7979/mcp`. For people, put an Ingress with TLS in front, as described under [Security](#security).
+- Use a block storage volume, not NFS, where SQLite's locks are not reliable.
+- After changing the configuration or the catalog, run `kubectl rollout restart statefulset/makegood`.
+
 ### Stopping and logs
 
 On `SIGTERM` makegood starts nothing new and waits for calls in progress, up to their timeout. Set `TimeoutStopSec` above your longest one. If it is killed anyway, those calls are unknown at the next start and are settled by the usual rules.
