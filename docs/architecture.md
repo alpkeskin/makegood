@@ -13,7 +13,7 @@ programs ─ HTTP ┘                │
 | `engine` | States and rules. Decides the next step. It never touches the network, the database or the clock. |
 | `store` | Saves a transaction and its events in one database transaction. |
 | `catalog` | Loads and validates operations, fills in templates. |
-| `executor` | Makes one HTTP call and says what the result proves. |
+| `executor` | Makes one HTTP call, or calls one tool on an MCP server, and says what the result proves. |
 | `runner` | Takes due work, saves, calls, saves the result. |
 | `service` | Roles, ownership and duplicate rules, shared by HTTP and MCP. |
 | `api`, `mcp`, `cli` | Thin layers on top. |

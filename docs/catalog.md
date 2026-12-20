@@ -32,7 +32,8 @@ Changes take effect after a restart. Work in progress keeps the definition it wa
 | `description` | Shown to agents as the tool's description. |
 | `effect` | `none`, `reversible`, `compensatable` or `irreversible`. Without it the effect is treated as unspecified, which is as strict as irreversible. `reversible` and `compensatable` need `compensate`. |
 | `input` | A JSON Schema (draft 2020-12) for the input. Defaults at the top level are filled in. |
-| `request` | See below. |
+| `request` | The HTTP call. See [Request](#request). |
+| `tool` | A tool on an MCP server, in place of `request`. See [Tools of MCP servers](#tools-of-mcp-servers). |
 | `output` | The fields to keep from the response. Nothing else of it is stored. |
 | `idempotency` | `header` names the header for the key, `ttl` is how long the service remembers it. makegood makes the key and never uses it after `ttl`. A request that certainly did not take effect gets a new key when it is sent again after `ttl`, or when a person asks for the retry. |
 | `safe_to_repeat` | `true` if doing it twice is the same as doing it once. |
@@ -65,6 +66,57 @@ Look for something that only this action has, such as a reference the caller mak
 
 Redirects are not followed. Responses are read up to 1 MiB.
 
+## Tools of MCP servers
+
+Tools that you already use through MCP can be operations too. Agents then call them through makegood, which holds the credentials:
+
+```yaml
+servers:
+  tickets: { url: "https://mcp.example.com/mcp", bearer: env:TICKETS_TOKEN }
+  files: { command: [npx, -y, some-mcp-server], env: { API_KEY: env:FILES_KEY } }
+
+operations:
+  ticket.create:
+    effect: compensatable
+    input:
+      type: object
+      required: [ref, title]
+      properties: { ref: { type: string }, title: { type: string } }
+    tool: { server: tickets, name: create_ticket }
+    output: { id: "${response.id}" }
+    check: { operation: ticket.find, input: { ref: "${input.ref}" }, found: output.id, settle: 2m }
+    compensate: { operation: ticket.close, input: { id: "${output.id}" } }
+```
+
+| Field | Meaning |
+|---|---|
+| `servers.NAME.url` | A server over streamable HTTP, with `bearer` and `headers` as in a request. OAuth sign-in is not supported. |
+| `servers.NAME.command` | A program to start, with its arguments. It gets the variables in `env` and basics such as `PATH` and `HOME`, but not the credentials of other services. |
+| `tool.server`, `tool.name` | Which tool to call |
+| `tool.arguments` | What to send. The whole input if left out. |
+| `tool.on_error` | What it means when the tool reports an error: `unknown` (default), `rejected` or `not_applied`. |
+
+`${response}` is the tool's structured result, or its text. Text that is JSON can be looked into, such as `${response.id}`. A check needs JSON, because makegood cannot tell "no results" from a result in words.
+
+**A tool's error does not prove that nothing happened.** The tool may have failed halfway, so the outcome is unknown until a check answers it or a person does. Set `on_error: rejected` only if the tool reports errors before it changes anything.
+
+Every call opens its own session. A server started with `command` starts each time, inside `timeout`, and forgets what it kept in memory. `idempotency` and `status` need a `request`.
+
+### Write a draft
+
+`makegood import` asks a server for its tools and writes a catalog for them:
+
+```sh
+makegood import tickets --url https://mcp.example.com/mcp --bearer env:TICKETS_TOKEN > tickets.yaml
+makegood import files --env API_KEY=env:FILES_KEY -- npx -y some-mcp-server > files.yaml
+```
+
+The draft is valid, but not finished. MCP does not say what to do after a lost reply, or how to undo something. Delete the operations you do not need, then add `effect`, `check` and `compensate` to those that change something. Until then, their lost replies wait for a person and a rollback cannot undo them. Where a server claims that a tool only reads, the draft says `effect: none`. Check that claim.
+
+## Several files
+
+`catalog` in `makegood.yaml` can be a list, such as `catalog: [catalog.yaml, tickets.yaml]`. The files are read as one catalog and can refer to each other. No operation or server can be defined twice.
+
 ## Templates
 
 `${input.payment}` looks up a value. A template that is the whole text keeps the value's type, so `"${input.amount}"` sends a number. There are no functions or conditions. A template can only use an input that is required or has a default, so a missing value is found when the catalog is loaded.
@@ -74,6 +126,16 @@ Write dates and very large numbers in quotes, such as `"2024-06-01"`. YAML would
 ## Names
 
 Use letters, digits, `_` and `-`, with dots between parts. MCP does not allow dots, so `ticket.create` becomes the tool `ticket_create`.
+
+## Ready-made: GitHub
+
+[`catalogs/github.yaml`](../catalogs/github.yaml) opens and reads issues and writes comments. Download it next to your catalog, set `GITHUB_TOKEN`, and add it in `makegood.yaml`:
+
+```yaml
+catalog: [catalog.yaml, github.yaml]
+```
+
+GitHub offers no safe way to repeat these, so a lost reply waits for a person. A rollback closes the issue and deletes the comment. The comments at the top of the file say which token it needs and how it was tested.
 
 ## Example: Stripe refunds
 

@@ -52,6 +52,9 @@ func (h *HTTP) Do(ctx context.Context, c catalog.Call) engine.Result {
 	timeout := time.Duration(c.Def.Timeout)
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	if c.Def.Tool != nil {
+		return h.callTool(ctx, c)
+	}
 
 	// From the moment there is a connection, the request may have arrived.
 	var connected atomic.Bool
@@ -99,9 +102,16 @@ func interpret(c catalog.Call, resp *http.Response) engine.Result {
 		d.UseNumber()
 		readable = d.Decode(&body) == nil
 	}
+	_, expected := c.Def.Status[resp.StatusCode]
+	return read(c, r, body, readable || expected)
+}
+
+// read takes the outputs from the body of a reply that proves the effect, or
+// answers a check.
+func read(c catalog.Call, r engine.Result, body any, readable bool) engine.Result {
 	r.Output, r.OutputMissing = c.Def.ReadOutput(body)
 	if c.Found != "" {
-		if _, expected := c.Def.Status[resp.StatusCode]; !readable && !expected {
+		if !readable {
 			r.Outcome, r.Error = engine.Unknown, "the check returned something that is not JSON"
 			return r
 		}

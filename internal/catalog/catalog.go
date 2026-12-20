@@ -12,6 +12,7 @@ import (
 	"math"
 	"net/url"
 	"os"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -43,6 +44,25 @@ type Request struct {
 	Form    map[string]any    `yaml:"form" json:"form,omitempty"`
 }
 
+// Server is an MCP server whose tools can be operations. It is reached at a URL
+// or started as a program.
+type Server struct {
+	URL     string            `yaml:"url" json:"url,omitempty"`
+	Bearer  string            `yaml:"bearer" json:"bearer,omitempty"`
+	Headers map[string]string `yaml:"headers" json:"headers,omitempty"`
+	Command []string          `yaml:"command" json:"command,omitempty"`
+	Env     map[string]string `yaml:"env" json:"env,omitempty"`
+}
+
+// Tool is a tool on an MCP server, called in place of a request.
+type Tool struct {
+	ServerName string         `yaml:"server" json:"server_name"`
+	Server     *Server        `yaml:"-" json:"server"` // a copy, so accepted work keeps it
+	Name       string         `yaml:"name" json:"name"`
+	Arguments  map[string]any `yaml:"arguments" json:"arguments,omitempty"` // the whole input if left out
+	OnError    engine.Outcome `yaml:"on_error" json:"on_error,omitempty"`
+}
+
 type Link struct {
 	Operation string         `yaml:"operation" json:"operation"`
 	Input     map[string]any `yaml:"input" json:"input,omitempty"`
@@ -69,6 +89,7 @@ type Definition struct {
 	Expose        bool                   `yaml:"expose" json:"expose,omitempty"`
 	Input         map[string]any         `yaml:"input" json:"input"`
 	Request       Request                `yaml:"request" json:"request"`
+	Tool          *Tool                  `yaml:"tool" json:"tool,omitempty"`
 	Output        map[string]string      `yaml:"output" json:"output,omitempty"`
 	Status        map[int]engine.Outcome `yaml:"status" json:"status,omitempty"`
 	SafeToRepeat  bool                   `yaml:"safe_to_repeat" json:"safe_to_repeat,omitempty"`
@@ -113,7 +134,12 @@ func (c *Catalog) EnvVars() []string { return envVars(maps.Values(c.ops)) }
 func envVars(defs iter.Seq[*Definition]) []string {
 	set := map[string]bool{}
 	for d := range defs {
-		for _, v := range append(slices.Collect(maps.Values(d.Request.Headers)), d.Request.Bearer) {
+		values := append(slices.Collect(maps.Values(d.Request.Headers)), d.Request.Bearer)
+		if d.Tool != nil {
+			values = slices.AppendSeq(values, maps.Values(d.Tool.Server.Headers))
+			values = append(slices.AppendSeq(values, maps.Values(d.Tool.Server.Env)), d.Tool.Server.Bearer)
+		}
+		for _, v := range values {
 			if name, ok := strings.CutPrefix(v, "env:"); ok {
 				set[name] = true
 			}
@@ -122,57 +148,85 @@ func envVars(defs iter.Seq[*Definition]) []string {
 	return slices.Sorted(maps.Keys(set))
 }
 
-func Load(path string) (*Catalog, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	var file struct {
-		Operations map[string]*Definition `yaml:"operations"`
-	}
-	dec := yaml.NewDecoder(bytes.NewReader(raw))
-	dec.KnownFields(true)
-	if err := dec.Decode(&file); err != nil && !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	if len(file.Operations) == 0 {
-		return nil, fmt.Errorf("%s: no operations are defined", path)
-	}
-	var lines struct {
-		Operations yaml.Node `yaml:"operations"`
-	}
-	_ = yaml.Unmarshal(raw, &lines)
-
-	c := &Catalog{ops: file.Operations}
+// Load reads a catalog from one or more files, which can refer to each other.
+func Load(paths ...string) (*Catalog, error) {
+	c := &Catalog{ops: map[string]*Definition{}}
+	servers := map[string]*Server{}
+	where := map[string]string{} // file and line of each operation
+	var order []string
 	var errs []error
-	nodes := lines.Operations.Content
-	for i := 0; i+1 < len(nodes); i += 2 {
-		name := nodes[i].Value
-		fail := func(err error) { errs = append(errs, fmt.Errorf("%s:%d: %s: %w", path, nodes[i].Line, name, err)) }
+	fail := func(name string, err error) {
+		errs = append(errs, fmt.Errorf("%s: %s: %w", where[name], name, err))
+	}
+	for _, path := range paths {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		var file struct {
+			Servers    map[string]*Server     `yaml:"servers"`
+			Operations map[string]*Definition `yaml:"operations"`
+		}
+		dec := yaml.NewDecoder(bytes.NewReader(raw))
+		dec.KnownFields(true)
+		if err := dec.Decode(&file); err != nil && !errors.Is(err, io.EOF) {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		if len(file.Operations) == 0 {
+			return nil, fmt.Errorf("%s: no operations are defined", path)
+		}
+		for _, name := range slices.Sorted(maps.Keys(file.Servers)) {
+			if servers[name] != nil {
+				errs = append(errs, fmt.Errorf("%s: server %s is already defined in another file", path, name))
+			} else if err := file.Servers[name].validate(); err != nil {
+				errs = append(errs, fmt.Errorf("%s: server %s: %w", path, name, err))
+			}
+			servers[name] = file.Servers[name]
+		}
+		var lines struct {
+			Operations yaml.Node `yaml:"operations"`
+		}
+		_ = yaml.Unmarshal(raw, &lines)
+		for i, nodes := 0, lines.Operations.Content; i+1 < len(nodes); i += 2 {
+			name, at := nodes[i].Value, fmt.Sprintf("%s:%d", path, nodes[i].Line)
+			if earlier, taken := where[name]; taken {
+				errs = append(errs, fmt.Errorf("%s: %s is already defined at %s", at, name, earlier))
+				continue
+			}
+			where[name], c.ops[name] = at, file.Operations[name]
+			order = append(order, name)
+		}
+	}
+	for _, name := range order {
 		d := c.ops[name]
 		if d == nil {
-			fail(errors.New("the definition is empty"))
+			fail(name, errors.New("the definition is empty"))
 			continue
 		}
 		d.Name = name
 		d.setDefaults()
+		if d.Tool != nil {
+			if d.Tool.Server = servers[d.Tool.ServerName]; d.Tool.Server == nil {
+				fail(name, fmt.Errorf("tool: there is no server %q", d.Tool.ServerName))
+				continue
+			}
+		}
 		if err := d.validate(); err != nil {
-			fail(err)
+			fail(name, err)
 		}
 	}
 	if len(errs) > 0 {
 		return nil, errors.Join(errs...)
 	}
 	tools := map[string]string{}
-	for i := 0; i+1 < len(nodes); i += 2 {
-		name := nodes[i].Value
+	for _, name := range order {
 		err := c.validateLinks(c.ops[name])
 		if other, taken := tools[ToolName(name)]; taken {
 			err = errors.Join(err, fmt.Errorf("the name is too close to %s; '.' and '_' are the same in MCP tool names", other))
 		}
 		tools[ToolName(name)] = name
 		if err != nil {
-			errs = append(errs, fmt.Errorf("%s:%d: %s: %w", path, nodes[i].Line, name, err))
+			fail(name, err)
 		}
 	}
 	return c, errors.Join(errs...)
@@ -245,6 +299,9 @@ func (d *Definition) validate() error {
 		}
 	}
 	constants := []any{d.Input, d.Request.JSON, d.Request.Form}
+	if d.Tool != nil {
+		constants = append(constants, d.Tool.Arguments)
+	}
 	for _, l := range []*Link{d.Check, d.Compensate} {
 		if l != nil {
 			constants = append(constants, l.Input)
@@ -256,11 +313,23 @@ func (d *Definition) validate() error {
 	if _, err := d.schema(); err != nil {
 		return fmt.Errorf("input: %w", err)
 	}
-	if err := d.Request.validate(); err != nil {
-		return fmt.Errorf("request: %w", err)
-	}
-
 	uses := []any{d.Request.URL, d.Request.JSON, d.Request.Form, d.Unique}
+	hasRequest := !reflect.DeepEqual(d.Request, Request{})
+	switch {
+	case d.Tool != nil && hasRequest:
+		return errors.New("use request or tool, not both")
+	case d.Tool != nil:
+		if err := d.validateTool(); err != nil {
+			return err
+		}
+		uses = append(uses, d.Tool.Arguments)
+	case !hasRequest:
+		return errors.New("request or tool is needed")
+	default:
+		if err := d.Request.validate(); err != nil {
+			return fmt.Errorf("request: %w", err)
+		}
+	}
 	for _, v := range d.Request.Headers {
 		uses = append(uses, v)
 	}
@@ -386,17 +455,64 @@ func (r *Request) validate() error {
 	if r.Bearer != "" && !validEnv.MatchString(r.Bearer) {
 		return errors.New("bearer must be env: and the name of an environment variable")
 	}
-	for k, v := range r.Headers {
-		if strings.HasPrefix(v, "env:") || secretHeader.MatchString(k) {
-			if !validEnv.MatchString(v) {
-				return fmt.Errorf("header %s must be env: and the name of an environment variable", k)
-			}
-		}
+	if err := checkSecrets("header", r.Headers); err != nil {
+		return err
 	}
 	if r.JSON != nil && r.Form != nil {
 		return errors.New("use json or form, not both")
 	}
 	return nil
+}
+
+// checkSecrets refuses credentials written into the catalog.
+func checkSecrets(what string, values map[string]string) error {
+	for k, v := range values {
+		if (strings.HasPrefix(v, "env:") || secretHeader.MatchString(k)) && !validEnv.MatchString(v) {
+			return fmt.Errorf("%s %s must be env: and the name of an environment variable", what, k)
+		}
+	}
+	return nil
+}
+
+func (d *Definition) validateTool() error {
+	switch {
+	case d.Tool.Name == "":
+		return errors.New("tool: name is needed, the tool's name on the server")
+	case d.Idempotency != nil:
+		return errors.New("idempotency needs a request; MCP has no keys for tool calls")
+	case len(d.Status) > 0:
+		return errors.New("status needs a request; use tool.on_error")
+	}
+	switch d.Tool.OnError {
+	case "", engine.NotApplied, engine.Rejected, engine.Unknown:
+		return nil
+	}
+	return fmt.Errorf("tool: on_error %q is not one of not_applied, rejected, unknown", d.Tool.OnError)
+}
+
+func (s *Server) validate() error {
+	if s == nil || (s.URL == "") == (len(s.Command) == 0) {
+		return errors.New("either url or command is needed")
+	}
+	if len(s.Command) > 0 {
+		if s.Command[0] == "" {
+			return errors.New("command must start with a program")
+		}
+		if s.Bearer != "" || len(s.Headers) > 0 {
+			return errors.New("bearer and headers do not work with command; use env")
+		}
+		return checkSecrets("env", s.Env)
+	}
+	if len(s.Env) > 0 {
+		return errors.New("env only works with command")
+	}
+	for _, v := range append(slices.Collect(maps.Values(s.Headers)), s.URL) {
+		if strings.Contains(v, "${") {
+			return errors.New("templates are not allowed in a server")
+		}
+	}
+	r := Request{Method: "POST", URL: s.URL, Bearer: s.Bearer, Headers: s.Headers}
+	return r.validate()
 }
 
 // checkLookups makes sure templates only use values that will be there.

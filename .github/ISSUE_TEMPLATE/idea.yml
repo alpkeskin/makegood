@@ -1,0 +1,10 @@
+name: Something is missing
+description: A service, framework or feature you need
+labels: [enhancement]
+body:
+  - type: textarea
+    id: job
+    attributes:
+      label: What are you trying to do?
+      description: What does your agent do, in which systems, and what goes wrong today?
+    validations: { required: true }

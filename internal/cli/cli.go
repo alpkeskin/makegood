@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/url"
 	"runtime/debug"
+	"slices"
 	"strings"
 )
 
@@ -22,6 +23,10 @@ Run it
   makegood init [DIRECTORY]        create a configuration with an example catalog
   makegood validate                check the configuration and the catalog
   makegood serve                   start the server
+  makegood import NAME --url URL [--bearer env:VARIABLE]
+  makegood import NAME [--env NAME=env:VARIABLE,...] -- PROGRAM [ARGUMENT...]
+                                   write a draft catalog for the tools of an
+                                   MCP server, to review and complete
 
 Look inside
   makegood list [--state STATE] [--limit N]
@@ -102,6 +107,9 @@ func command(ctx context.Context, name string, args []string, out, errOut io.Wri
 	state, limit, reason, output, accept, apiOnly := new(string), new(int), new(string), new(string), new(string), new(bool)
 	role, operations := new(string), new(string)
 
+	address, bearer, env := new(string), new(string), new(string)
+	var program []string // what follows --, only for import
+
 	var want []string // names of the arguments
 	switch name {
 	case "help", "-h", "--help":
@@ -113,6 +121,12 @@ func command(ctx context.Context, name string, args []string, out, errOut io.Wri
 	case "init":
 		want = []string{"[DIRECTORY]"}
 	case "validate", "serve":
+	case "import":
+		want = []string{"NAME"}
+		address, bearer, env = fs.String("url", "", ""), fs.String("bearer", "", ""), fs.String("env", "", "")
+		if i := slices.Index(args, "--"); i >= 0 {
+			args, program = args[:i], args[i+1:]
+		}
 	case "demo":
 		apiOnly = fs.Bool("api", false, "")
 	case "list":
@@ -166,6 +180,8 @@ func command(ctx context.Context, name string, args []string, out, errOut io.Wri
 		return validate(*cfgPath, out)
 	case "serve":
 		return serve(ctx, *cfgPath, errOut)
+	case "import":
+		return importTools(ctx, given[0], *address, *bearer, *env, program, out, errOut)
 	case "demo":
 		return demo(ctx, *apiOnly, out)
 	}
