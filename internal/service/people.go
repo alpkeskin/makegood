@@ -112,6 +112,9 @@ func (a *Auth) CheckNames() error {
 	if err != nil {
 		return err
 	}
+	if a.isClient(sweepOwner) {
+		return fmt.Errorf("%s is a name makegood uses itself, for what sweep undoes; rename the client", sweepOwner)
+	}
 	for _, u := range list {
 		if a.isClient(u.Name) {
 			return fmt.Errorf("%s is both a client in the configuration and a person; rename the client", u.Name)
@@ -174,6 +177,9 @@ func (a *Auth) CreateUser(who Identity, name string, c UserChange, catalog []str
 	}
 	if a.isClient(name) {
 		return User{}, "", refuse("name_taken", "a client in the configuration is called %s", name)
+	}
+	if name == sweepOwner {
+		return User{}, "", refuse("name_taken", "%s is a name makegood uses itself", name)
 	}
 	password, now := rand.Text(), time.Now().UTC().Truncate(time.Second)
 	u := &store.User{Name: name, Role: string(Viewer), Password: hashPassword(password), MustChange: true, CreatedAt: now}

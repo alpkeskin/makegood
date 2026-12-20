@@ -1,0 +1,34 @@
+operations:
+  server.create:
+    effect: compensatable
+    input: { required: [name], properties: { name: { type: string } } }
+    request: { method: POST, url: https://cloud.test/servers, json: { name: "${input.name}" } }
+    output: { id: "${response.id}" }
+    check: { operation: server.find, input: { name: "${input.name}" }, found: output.id, settle: 1m }
+    compensate: { operation: server.delete, input: { id: "${output.id}" } }
+  server.find:
+    effect: none
+    input: { required: [name], properties: { name: { type: string } } }
+    request: { method: GET, url: "https://cloud.test/servers?name=${input.name}" }
+    output: { id: "${response.items.0.id}" }
+  server.delete:
+    effect: irreversible
+    safe_to_repeat: true
+    input: { required: [id], properties: { id: { type: string } } }
+    request: { method: DELETE, url: "https://cloud.test/servers/${input.id}" }
+  note.create:
+    effect: compensatable
+    input: { required: [name], properties: { name: { type: string } } }
+    request: { method: POST, url: https://cloud.test/notes, json: { name: "${input.name}" } }
+    output: { id: "${response.id}" }
+    check: { operation: note.find, input: { name: "${input.name}" }, found: output.id, settle: 1m }
+    compensate: { operation: note.delete, input: { name: "${input.name}" } }
+  note.find:
+    effect: none
+    input: { required: [name], properties: { name: { type: string } } }
+    request: { method: GET, url: "https://cloud.test/notes?name=${input.name}" }
+    output: { id: "${response.0.id}" }
+  note.delete:
+    effect: irreversible
+    input: { required: [name], properties: { name: { type: string } } }
+    request: { method: DELETE, url: "https://cloud.test/notes/${input.name}" }

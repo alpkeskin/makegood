@@ -1,0 +1,171 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+
+	"github.com/alpkeskin/makegood/internal/catalog"
+	"github.com/alpkeskin/makegood/internal/engine"
+	"github.com/alpkeskin/makegood/internal/store"
+	"github.com/alpkeskin/makegood/internal/sweep"
+)
+
+// Sweeper compares records with the services; nil when sweep is off.
+type Sweeper interface {
+	Pass(context.Context) sweep.Report
+	Last() sweep.Report
+}
+
+// sweepOwner owns the transactions that undo what sweep found.
+const sweepOwner = "sweep"
+
+// Finding is a finding with what a person may decide about it.
+type Finding struct {
+	store.Finding
+	CanUndo   bool     `json:"can_undo"`
+	Decisions []string `json:"decisions"`
+}
+
+type SweepPage struct {
+	Last     sweep.Report `json:"last"`
+	Findings []Finding    `json:"findings"`
+	Total    int          `json:"total"`
+}
+
+func (s *Service) view(f store.Finding) Finding {
+	v := Finding{Finding: f, CanUndo: s.catalog.CanUndo(f.Operation), Decisions: []string{}}
+	if f.State == "open" {
+		v.Decisions = decisions(f.Kind, v.CanUndo)
+	}
+	return v
+}
+
+func decisions(kind string, canUndo bool) []string {
+	if kind == "missing" {
+		return []string{"acknowledge"}
+	}
+	if canUndo {
+		return []string{"undo", "ignore"}
+	}
+	return []string{"ignore"}
+}
+
+func (s *Service) sweepOn() error {
+	if s.Sweep == nil {
+		return refuse("sweep_off", "sweep is off; turn it on with sweep: in makegood.yaml")
+	}
+	return nil
+}
+
+// Findings shows the last pass and the findings to people who see everything.
+func (s *Service) Findings(who Identity, f store.FindingFilter) (*SweepPage, error) {
+	if err := s.sweepOn(); err != nil {
+		return nil, err
+	}
+	if !who.seesAll() {
+		return nil, refuse("forbidden", "your role does not let you see what sweep found")
+	}
+	f.Limit = min(max(f.Limit, 1), maxPage)
+	list, total, err := s.store.Findings(f)
+	if err != nil {
+		return nil, err
+	}
+	page := &SweepPage{Last: s.Sweep.Last(), Findings: []Finding{}, Total: total}
+	for _, f := range list {
+		page.Findings = append(page.Findings, s.view(f))
+	}
+	return page, nil
+}
+
+// SweepNow runs one pass and waits for it.
+func (s *Service) SweepNow(ctx context.Context, who Identity) (sweep.Report, error) {
+	if err := s.sweepOn(); err != nil {
+		return sweep.Report{}, err
+	}
+	if !who.manages() {
+		return sweep.Report{}, refuse("forbidden", "your role does not let you run sweep")
+	}
+	return s.Sweep.Pass(ctx), nil
+}
+
+// DecideFinding records a decision. Undo opens a transaction that runs the
+// compensation for the found ID, with every guarantee other work has; deciding
+// twice returns that same transaction.
+func (s *Service) DecideFinding(who Identity, seq int64, decision string) (*Finding, error) {
+	if err := s.sweepOn(); err != nil {
+		return nil, err
+	}
+	if !who.manages() {
+		return nil, refuse("forbidden", "your role does not let you decide about findings")
+	}
+	f, err := s.store.Finding(seq)
+	if errors.Is(err, store.ErrNoFinding) {
+		return nil, refuse("finding_not_found", "there is no finding %d", seq)
+	}
+	if err != nil {
+		return nil, err
+	}
+	canUndo := s.catalog.CanUndo(f.Operation)
+	if !slices.Contains(decisions(f.Kind, canUndo), decision) {
+		why := ""
+		if decision == "undo" && f.Kind != "missing" {
+			why = fmt.Sprintf("; %s cannot be undone knowing only the ID, so undo it at the service and choose ignore", f.Operation)
+		}
+		return nil, refuse("invalid_request", "a %s finding takes %v, not %q%s", f.Kind, decisions(f.Kind, canUndo), decision, why)
+	}
+	undoTx := ""
+	if decision == "undo" {
+		if undoTx, err = s.undo(who, f); err != nil {
+			return nil, err
+		}
+	}
+	err = s.store.DecideFinding(seq, decision, who.Name, undoTx, s.now())
+	if errors.Is(err, store.ErrDecided) {
+		if again, _ := s.store.Finding(seq); again != nil && decision == "undo" && again.UndoTransaction == undoTx {
+			v := s.view(*again)
+			return &v, nil // the same undo, asked twice
+		}
+		return nil, refuse("decided", "somebody already decided about finding %d", seq)
+	}
+	if err != nil {
+		return nil, err
+	}
+	f, err = s.store.Finding(seq)
+	if err != nil {
+		return nil, err
+	}
+	v := s.view(*f)
+	return &v, nil
+}
+
+func (s *Service) undo(who Identity, f *store.Finding) (string, error) {
+	key := fmt.Sprintf("sweep-%d", f.Seq)
+	if id, err := s.store.FindKey(sweepOwner, key); err == nil {
+		return id, nil
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return "", err
+	}
+	op, err := s.catalog.UndoOperation(f.Operation, f.ResourceID)
+	if err != nil {
+		return "", refuse("invalid_request", "%s", err)
+	}
+	if err := catalog.Prepare(&engine.Transaction{}, &op); err != nil {
+		return "", refuse("invalid_input", "%s", err)
+	}
+	op.Prepared = true
+	now := s.now()
+	opt := engine.Options{Key: key, Owner: sweepOwner, IdleTimeout: defaultIdle,
+		Metadata: map[string]string{"finding": fmt.Sprint(f.Seq), "decided_by": who.Name, "resource": f.ResourceID}}
+	tx, err := engine.New(newID(now), opt, []engine.Operation{op}, now)
+	if err != nil {
+		return "", err
+	}
+	err = s.runner.Create(tx)
+	var taken *store.KeyTaken
+	if errors.As(err, &taken) {
+		return taken.ID, nil
+	}
+	return tx.ID, err
+}

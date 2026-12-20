@@ -29,6 +29,7 @@ type server struct {
 	t     *testing.T
 	url   string
 	svc   *service.Service
+	st    *store.Store
 	calls atomic.Int32
 	reply atomic.Pointer[func(catalog.Call) engine.Result]
 }
@@ -43,9 +44,11 @@ func lost(catalog.Call) engine.Result {
 	return engine.Result{Outcome: engine.Unknown, Error: "timeout"}
 }
 
-func newServer(t *testing.T) *server {
+func newServer(t *testing.T) *server { t.Helper(); return newServerWith(t, "testdata/catalog.yaml") }
+
+func newServerWith(t *testing.T, catalogPath string) *server {
 	t.Helper()
-	c, err := catalog.Load("testdata/catalog.yaml")
+	c, err := catalog.Load(catalogPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +56,7 @@ func newServer(t *testing.T) *server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &server{t: t}
+	s := &server{t: t, st: st}
 	s.answer(yes)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	run, err := runner.New(st, executor.Func(func(_ context.Context, call catalog.Call) engine.Result {
