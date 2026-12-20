@@ -164,6 +164,7 @@ func serve(ctx context.Context, path string, errOut io.Writer) error {
 	}
 	log := slog.New(slog.NewJSONHandler(errOut, nil))
 	auth := service.NewAuth(clients, st, log)
+	auth.TrustProxy = cfg.TrustedProxy
 	if err := auth.CheckNames(); err != nil {
 		return err
 	}

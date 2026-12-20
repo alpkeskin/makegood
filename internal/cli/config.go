@@ -42,6 +42,7 @@ type config struct {
 	PublicURL     string    `yaml:"public_url"`
 	Notify        []webhook `yaml:"notify"`
 	RetentionDays int       `yaml:"retention_days"`
+	TrustedProxy  bool      `yaml:"trusted_proxy"`
 
 	dir string
 }

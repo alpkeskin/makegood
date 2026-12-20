@@ -87,6 +87,8 @@ const (
 	freeTries = 5 // wrong passwords before someone has to wait
 	firstWait = 30 * time.Second
 	longest   = 15 * time.Minute
+
+	perAddress = 4 // passwords of one address that are checked or wait for it
 )
 
 type session struct {
@@ -109,9 +111,14 @@ type Auth struct {
 	origin  *http.CrossOriginProtection
 	log     *slog.Logger
 
+	// TrustProxy takes the address of a client from X-Forwarded-For. Without a
+	// proxy that sets it, anyone could claim any address.
+	TrustProxy bool
+
 	mu       sync.Mutex
 	sessions map[string]session
 	tries    map[string]tries
+	checking map[string]int // passwords by address, up to perAddress
 
 	people  sync.Mutex    // one change to accounts at a time
 	hashing chan struct{} // checking a password is slow on purpose; do not let it take every core
@@ -119,7 +126,7 @@ type Auth struct {
 
 func NewAuth(tokens map[string]Identity, st *store.Store, log *slog.Logger) *Auth {
 	a := &Auth{clients: map[[32]byte]Identity{}, store: st, log: log, origin: http.NewCrossOriginProtection(),
-		sessions: map[string]session{}, tries: map[string]tries{}, hashing: make(chan struct{}, 2)}
+		sessions: map[string]session{}, tries: map[string]tries{}, checking: map[string]int{}, hashing: make(chan struct{}, 2)}
 	for t, who := range tokens {
 		a.clients[sha256.Sum256([]byte(t))] = who
 	}
@@ -247,8 +254,13 @@ func (a *Auth) SignIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := cleanName(in.Name)
-	ok, wait, err := a.checkPassword(r, name, in.Password)
-	a.log.Info("sign-in", "name", Clean(name), "address", r.RemoteAddr, "accepted", ok)
+	var ok bool
+	var wait time.Duration
+	var err error
+	if validName.MatchString(name) { // nobody can have another one, so it costs no time or memory
+		ok, wait, err = a.checkPassword(r, name, in.Password)
+	}
+	a.log.Info("sign-in", "name", Clean(name), "address", a.address(r), "accepted", ok)
 	switch {
 	case err != nil:
 		refuseHTTP(w, http.StatusInternalServerError, "internal", "makegood cannot read its database")
@@ -264,17 +276,48 @@ func (a *Auth) SignIn(w http.ResponseWriter, r *http.Request) {
 func tooMany(w http.ResponseWriter, wait time.Duration) {
 	seconds := int(wait.Seconds()) + 1
 	w.Header().Set("Retry-After", strconv.Itoa(seconds))
-	refuseHTTP(w, http.StatusTooManyRequests, "too_many_attempts", "too many wrong passwords; try again in "+strconv.Itoa(seconds)+" seconds")
+	refuseHTTP(w, http.StatusTooManyRequests, "too_many_attempts", "too many attempts; try again in "+strconv.Itoa(seconds)+" seconds")
+}
+
+// address is where a request came from.
+func (a *Auth) address(r *http.Request) string {
+	if a.TrustProxy {
+		// The proxy adds the last one. Those before it are what the client claims.
+		all := strings.Join(r.Header.Values("X-Forwarded-For"), ",")
+		if last := strings.TrimSpace(all[strings.LastIndex(all, ",")+1:]); net.ParseIP(last) != nil {
+			return last
+		}
+	}
+	host, _, _ := net.SplitHostPort(r.RemoteAddr)
+	return host
+}
+
+// queue takes a place for checking a password, so that one address cannot keep
+// everyone else waiting. It returns nil when the address has enough of them.
+func (a *Auth) queue(address string) (leave func()) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.checking[address] >= perAddress {
+		return nil
+	}
+	a.checking[address]++
+	return func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.checking[address]--; a.checking[address] == 0 {
+			delete(a.checking, address)
+		}
+	}
 }
 
 // checkPassword also notes when the person signed in.
 func (a *Auth) checkPassword(r *http.Request, name, password string) (ok bool, wait time.Duration, err error) {
-	// With the address, so that a stranger cannot lock someone else out.
-	host, _, _ := net.SplitHostPort(r.RemoteAddr)
-	key := name + "\n" + host
-	if wait := a.try(key); wait > 0 {
-		return false, wait, nil
+	address := a.address(r)
+	leave := a.queue(address)
+	if leave == nil {
+		return false, time.Second, nil
 	}
+	defer leave()
 	u, err := a.store.User(name)
 	if err != nil {
 		return false, 0, err
@@ -287,6 +330,14 @@ func (a *Auth) checkPassword(r *http.Request, name, password string) (ok bool, w
 	case a.hashing <- struct{}{}:
 	case <-r.Context().Done():
 		return false, 0, nil
+	}
+	// Counted only now, so a flood of names fills the memory no faster than
+	// passwords are checked. With the address, so that a stranger elsewhere
+	// cannot lock someone out.
+	key := name + "\n" + address
+	if wait := a.try(key); wait > 0 {
+		<-a.hashing
+		return false, wait, nil
 	}
 	ok = samePassword(hash, password)
 	<-a.hashing

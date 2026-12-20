@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -9,6 +10,8 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 
@@ -186,6 +189,63 @@ func TestGuessingTakesTooLong(t *testing.T) {
 	}
 	if resp, _ := send(t, c, "POST", url+"/session", creds("bob", "wrong")); resp.StatusCode != 401 {
 		t.Errorf("others have to wait too: %s", resp.Status)
+	}
+}
+
+func TestAProxyTellsAddressesApart(t *testing.T) {
+	url, c, auth := start(t)
+	password := add(t, auth, "alice", service.Viewer)
+	from := func(address, password string) int {
+		resp, _ := send(t, c, "POST", url+"/session", creds("alice", password), "X-Forwarded-For", address)
+		return resp.StatusCode
+	}
+	auth.TrustProxy = true
+	for i := range 5 { // what the client claims comes first and changes nothing
+		if code := from(fmt.Sprintf("10.0.0.%d, 203.0.113.9", i), "wrong"); code != 401 {
+			t.Fatal(code)
+		}
+	}
+	if code := from("203.0.113.9", password); code != 429 {
+		t.Errorf("the stranger may go on guessing: %d", code)
+	}
+	if code := from("198.51.100.7", password); code != 204 {
+		t.Errorf("a stranger locked alice out: %d", code)
+	}
+
+	auth.TrustProxy = false
+	for i := range 5 {
+		from(fmt.Sprintf("192.0.2.%d", i), "wrong")
+	}
+	if code := from("192.0.2.99", "wrong"); code != 429 {
+		t.Errorf("a made-up address was believed: %d", code)
+	}
+}
+
+func TestAFloodDoesNotBlockSignIn(t *testing.T) {
+	url, c, auth := start(t)
+	auth.TrustProxy = true
+	password := add(t, auth, "alice", service.Viewer)
+	var flood sync.WaitGroup
+	var refused atomic.Int32
+	for i := range 200 {
+		flood.Go(func() {
+			req, _ := http.NewRequest("POST", url+"/session", strings.NewReader(creds(fmt.Sprint("x", i), "wrong")))
+			req.Header.Set("X-Forwarded-For", "203.0.113.9")
+			if resp, err := http.DefaultClient.Do(req); err == nil {
+				resp.Body.Close()
+				if resp.StatusCode == 429 {
+					refused.Add(1)
+				}
+			}
+		})
+	}
+	resp, _ := send(t, c, "POST", url+"/session", creds("alice", password), "X-Forwarded-For", "198.51.100.7")
+	if resp.StatusCode != 204 {
+		t.Errorf("alice got %s", resp.Status)
+	}
+	flood.Wait()
+	if refused.Load() == 0 {
+		t.Error("one address could queue as many passwords as it liked")
 	}
 }
 
