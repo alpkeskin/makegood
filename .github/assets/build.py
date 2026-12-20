@@ -251,8 +251,29 @@ def endings(fonts, theme):
     c.save(f"endings-{theme}.svg")
 
 
+def social(fonts):
+    """The card that shows up where the repository is shared. GitHub wants a PNG, made from this with Chrome:
+    chrome --headless --screenshot=social.png --window-size=1280,640 social.svg"""
+    c = Canvas(fonts, "dark", 1280, 640, "makegood. Finish what your AI agent started, or undo it.")
+    c.add(f'<rect x="-9" y="-9" width="1298" height="658" fill="{c.c["paper"]}"/>')
+    for row in range(6):
+        for col in range(3):
+            x, y = 896 + row % 2 * 108 + col * 216, 4 + row * 107
+            if (row, col) == (3, 0):
+                c.brick(x, y, 206, 97, "good")
+            else:
+                c.add(f'<rect x="{x}" y="{y}" width="206" height="97" rx="3" fill="#252c38"/>')
+    c.mark(80, 80, 6.4)
+    c.text(160, 129, "makegood", 52, "brand")
+    for i, line in enumerate(["Finish what your", "AI agent started,", "or undo it."]):
+        c.text(76, 290 + i * 92, line, 84, "brand")
+    c.text(80, 556, "Transactions for AI agents and MCP tool calls", 30, "text", c.c["muted"])
+    c.save("social.svg")
+
+
 if __name__ == "__main__":
     loaded = load_fonts()
     for t in THEMES:
         for draw in (logo, hero, retry, endings):
             draw(loaded, t)
+    social(loaded)
