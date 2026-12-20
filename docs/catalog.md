@@ -37,8 +37,8 @@ Changes take effect after a restart. Work in progress keeps the definition it wa
 | `output` | The fields to keep from the response. Nothing else of it is stored. |
 | `idempotency` | `header` names the header for the key, `ttl` is how long the service remembers it. makegood makes the key and never uses it after `ttl`. A request that certainly did not take effect gets a new key when it is sent again after `ttl`, or when a person asks for the retry. |
 | `safe_to_repeat` | `true` if doing it twice is the same as doing it once. |
-| `check` | How to find out whether it happened. `operation` must have `effect: none`. `found` names the output that proves it; null, `false`, `0` and anything empty mean "not there". If the service answers 404 for something that is not there, give the check operation `status: { 404: applied }`; otherwise a 404 counts as a failed check, and after `max_attempts` of them a person has to decide. The check must declare every output of the operation it checks. `settle` is the longest time a lost request can still take effect. **If it is too short, a duplicate is possible.** |
-| `compensate` | The operation that counteracts this one. Its input can use `input` and `output`. |
+| `check` | How to find out whether it happened. `operation` must have `effect: none`. `found` names the output that proves it; null, `false`, `0` and anything empty mean "not there". If the service answers 404 for something that is not there, give the check operation `status: { 404: applied }`; otherwise a 404 counts as a failed check, and after `max_attempts` of them a person has to decide. The check must declare every output of the operation it checks. `settle` is the longest time until a lost request has taken effect and shows up in the check's lookup. **If it is too short, a duplicate is possible.** See [Choosing settle](#choosing-settle). |
+| `compensate` | The operation that counteracts this one. Its input can use `input` and `output`. The check must not find what compensate removed: a check that still finds an undone effect says it is still there. |
 | `unique` | At most one live or successful run per value. The value is free again when the operation failed or was compensated. |
 | `approval_above` | Input fields and limits, such as `{ input.amount: 500 }`. A person approves above the limit, and also when the field is missing or not a number. For a field inside a list, such as `input.items.amount`, every item is compared, not their sum. |
 | `second_approval_above` | Like `approval_above`, but two different people have to approve, such as `{ input.amount: 10000 }`. |
@@ -47,6 +47,16 @@ Changes take effect after a restart. Work in progress keeps the definition it wa
 | `status` | Changes what a status code means, such as `{ 404: applied }`. Values: `applied`, `not_applied`, `rejected`, `unknown`. |
 | `sensitive` | Fields to hide in API replies and tools, such as `[input.email, output.token]`. They are still stored in the database. |
 | `expose` | Operations used only as a check or compensation are hidden from agents over MCP. `true` shows them. |
+
+### Choosing settle
+
+`settle` has to cover everything between sending a request and the check being able to see its effect:
+
+- the client's timeout, since a request can still arrive after makegood stopped waiting,
+- plus the longest time the service can work on one request, such as a proxy timeout or PHP's `max_execution_time`,
+- plus any lag of the lookup behind the write, such as a read replica or a queue.
+
+A "not found" before then means nothing. If the service gives no bound for one of these, declare no `check`: a lost reply then goes to a person, which is better than a duplicate.
 
 ### A check must recognise this one action
 

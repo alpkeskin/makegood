@@ -33,7 +33,7 @@ In this order:
 
 1. An idempotency key is declared and its `ttl` has not passed: send again with the same key.
 2. `safe_to_repeat: true`: send again.
-3. A `check` is declared: look. If the effect is there, the operation succeeded. If it is not, that counts only after `settle`, because the request may still be on its way.
+3. A `check` is declared: look. If the effect is there, the operation succeeded. If it is not, that counts only after `settle`, because the request may still be on its way, or done but not yet visible to the lookup.
 4. Otherwise the transaction becomes `REQUIRES_ATTENTION` and a person decides.
 
 While a transaction is being undone, step 3 comes first. Sending a request again could cause the very effect that is about to be undone.
