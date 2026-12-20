@@ -48,7 +48,7 @@ An agent wants a server with 128 GB, which needs a person. Alice approves it. Th
 
 ## Where it helps
 
-makegood works with any HTTP API you describe to it. Some examples:
+makegood works with any HTTP API or MCP server you describe to it. Some examples:
 
 | Your agent works in | It does | Then this happens | With makegood |
 |---|---|---|---|
@@ -126,7 +126,9 @@ operations:
     approval_above: { input.memory_gb: 64 }
 ```
 
-`server.find` and `server.delete` are described the same way. Services with idempotency keys do not need a check. The [catalog reference](docs/catalog.md) has every field.
+`server.find` and `server.delete` are described the same way. Services with idempotency keys do not need a check.
+
+Already using MCP servers? `makegood import` turns their tools into a [draft catalog](docs/catalog.md#tools-of-mcp-servers) for you to complete. For GitHub issues there is a [ready-made one](catalogs/github.yaml). The [catalog reference](docs/catalog.md) has every field.
 
 **2. Start it.** One binary, with SQLite inside:
 
@@ -143,7 +145,7 @@ claude mcp add --transport http makegood http://127.0.0.1:7979/mcp \
   --header "Authorization: Bearer $(cat agent.token)"
 ```
 
-There are examples for [LangGraph and the OpenAI Agents SDK](examples/README.md). Programs without MCP use the [HTTP API](docs/api.md). The [quickstart](docs/quickstart.md) takes about five minutes and needs no account anywhere.
+There are [examples](examples/README.md) for LangGraph, the OpenAI Agents SDK, Pydantic AI and the Claude Agent SDK. Programs without MCP use the [HTTP API](docs/api.md). The [quickstart](docs/quickstart.md) takes about five minutes and needs no account anywhere.
 
 ## Every transaction gets an ending
 

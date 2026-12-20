@@ -1,0 +1,112 @@
+# Issues and comments on GitHub.
+#
+# Set GITHUB_TOKEN to a fine-grained token with "Issues: read and write", and
+# only for the repositories that agents may use: the token is what limits them.
+#
+# GitHub has no idempotency keys, and no exact way to find an issue or a comment
+# again. If the reply to one is lost, makegood does not repeat it: a person
+# looks on GitHub and answers with makegood resolve.
+#
+# People who watch the repository are notified at once. Undoing does not take
+# that back.
+#
+# Compared with GitHub's published API description on 2026-12-20, and tested
+# with a stand-in for GitHub. Not yet tried with writes on GitHub itself.
+operations:
+  github.issue.create:
+    description: Open an issue on GitHub.
+    effect: compensatable
+    input:
+      type: object
+      additionalProperties: false
+      required: [owner, repo, title]
+      properties:
+        owner: { type: string, description: "The user or organization, such as octocat" }
+        repo: { type: string, description: The name of the repository without the owner }
+        title: { type: string, minLength: 1 }
+        body: { type: string, default: "", description: Markdown }
+    request:
+      method: POST
+      url: https://api.github.com/repos/${input.owner}/${input.repo}/issues
+      bearer: env:GITHUB_TOKEN
+      headers: { X-GitHub-Api-Version: "2022-11-28" }
+      json: { title: "${input.title}", body: "${input.body}" }
+    output: { number: "${response.number}", url: "${response.html_url}" }
+    # Issues cannot be deleted with this permission, so it is closed.
+    compensate:
+      operation: github.issue.close
+      input: { owner: "${input.owner}", repo: "${input.repo}", number: "${output.number}" }
+
+  github.issue.close:
+    description: Close an issue on GitHub as not planned.
+    effect: irreversible
+    safe_to_repeat: true
+    input:
+      type: object
+      additionalProperties: false
+      required: [owner, repo, number]
+      properties: { owner: { type: string }, repo: { type: string }, number: { type: integer } }
+    request:
+      method: PATCH
+      url: https://api.github.com/repos/${input.owner}/${input.repo}/issues/${input.number}
+      bearer: env:GITHUB_TOKEN
+      headers: { X-GitHub-Api-Version: "2022-11-28" }
+      json: { state: closed, state_reason: not_planned }
+
+  github.issue.get:
+    description: Read an issue or pull request on GitHub.
+    effect: none
+    input:
+      type: object
+      additionalProperties: false
+      required: [owner, repo, number]
+      properties: { owner: { type: string }, repo: { type: string }, number: { type: integer } }
+    request:
+      method: GET
+      url: https://api.github.com/repos/${input.owner}/${input.repo}/issues/${input.number}
+      bearer: env:GITHUB_TOKEN
+      headers: { X-GitHub-Api-Version: "2022-11-28" }
+    output:
+      title: "${response.title}"
+      body: "${response.body}"
+      state: "${response.state}"
+      url: "${response.html_url}"
+
+  github.comment.create:
+    description: Comment on an issue or pull request on GitHub.
+    effect: compensatable
+    input:
+      type: object
+      additionalProperties: false
+      required: [owner, repo, number, body]
+      properties:
+        owner: { type: string, description: "The user or organization, such as octocat" }
+        repo: { type: string, description: The name of the repository without the owner }
+        number: { type: integer, description: The number of the issue or pull request }
+        body: { type: string, minLength: 1, description: Markdown }
+    request:
+      method: POST
+      url: https://api.github.com/repos/${input.owner}/${input.repo}/issues/${input.number}/comments
+      bearer: env:GITHUB_TOKEN
+      headers: { X-GitHub-Api-Version: "2022-11-28" }
+      json: { body: "${input.body}" }
+    output: { id: "${response.id}", url: "${response.html_url}" }
+    compensate:
+      operation: github.comment.delete
+      input: { owner: "${input.owner}", repo: "${input.repo}", id: "${output.id}" }
+
+  github.comment.delete:
+    effect: irreversible
+    # Deleting again answers 404. GitHub also answers 404 when the token has no
+    # access, so that is not taken as proof, and a person has a look.
+    safe_to_repeat: true
+    input:
+      type: object
+      additionalProperties: false
+      required: [owner, repo, id]
+      properties: { owner: { type: string }, repo: { type: string }, id: { type: integer } }
+    request:
+      method: DELETE
+      url: https://api.github.com/repos/${input.owner}/${input.repo}/issues/comments/${input.id}
+      bearer: env:GITHUB_TOKEN
+      headers: { X-GitHub-Api-Version: "2022-11-28" }

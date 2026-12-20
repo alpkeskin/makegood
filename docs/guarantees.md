@@ -14,6 +14,7 @@ These hold as long as the disk keeps what it confirmed and the catalog tells the
 ## What it cannot guarantee
 
 - **Exactly-once effects everywhere.** This needs help from the other service: idempotency keys, or a reliable way to look. Without either, a lost reply ends with a person.
+- **Knowing what a failed MCP tool did.** A tool that reports an error may have done part of its work. Without a check, that ends with a person too.
 - **Isolation.** Others can see the steps in between, such as a ticket that is closed again a minute later.
 - **A real rollback.** A compensation is a new action and may not undo every side effect.
 - **Protection from a wrong catalog.** If `settle` is too short, `ttl` is longer than the service's real memory, or `safe_to_repeat` is not true, a duplicate is possible.

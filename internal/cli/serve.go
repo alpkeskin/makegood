@@ -72,7 +72,7 @@ func validate(path string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	c, err := catalog.Load(cfg.Catalog)
+	c, err := catalog.Load(cfg.Catalog...)
 	if err != nil {
 		return err
 	}
@@ -139,7 +139,7 @@ func serve(ctx context.Context, path string, errOut io.Writer) error {
 	if err != nil {
 		return err
 	}
-	c, err := catalog.Load(cfg.Catalog)
+	c, err := catalog.Load(cfg.Catalog...)
 	if err != nil {
 		return err
 	}

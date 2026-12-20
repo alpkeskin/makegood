@@ -19,6 +19,8 @@ Clients are programs with a token. An `agent` runs operations and sees only its 
 
 People are not listed here. They have accounts with a password.
 
+`catalog` can also be a [list of files](catalog.md#several-files).
+
 Credentials for your APIs come from environment variables named in the catalog. makegood refuses to start when one is missing. Unfinished transactions keep the definitions they were accepted with, so after renaming a variable, keep the old name set as well until they are finished. It never stores, logs or returns their values.
 
 ## Web UI
@@ -99,7 +101,7 @@ Every release is also an image for amd64 and arm64, with the web UI. It works in
 
 ```sh
 mkdir makegood
-docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/makegood:/data" ghcr.io/alpkeskin/makegood:v0.1.1 init
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/makegood:/data" ghcr.io/alpkeskin/makegood:v0.2.0 init
 ```
 
 In `makegood/makegood.yaml`, set `listen: 0.0.0.0:7979`, because localhost inside a container cannot be reached from outside. Then start it, here for this machine only:
@@ -107,9 +109,11 @@ In `makegood/makegood.yaml`, set `listen: 0.0.0.0:7979`, because localhost insid
 ```sh
 docker run -d --name makegood --restart unless-stopped --stop-timeout 60 \
   --user "$(id -u):$(id -g)" -v "$PWD/makegood:/data" --env-file credentials \
-  -p 127.0.0.1:7979:7979 ghcr.io/alpkeskin/makegood:v0.1.1
+  -p 127.0.0.1:7979:7979 ghcr.io/alpkeskin/makegood:v0.2.0
 docker exec makegood makegood user add alice --role admin
 ```
+
+The image has neither Node nor Python. To use [MCP servers that run as a program](catalog.md#tools-of-mcp-servers), build an image that adds what they need, or reach them over HTTP.
 
 `credentials` has the environment variables that your catalog names, one `NAME=value` per line. `--stop-timeout` does what `TimeoutStopSec` does above.
 
@@ -153,7 +157,7 @@ spec:
       securityContext: { runAsNonRoot: true, runAsUser: 65532, fsGroup: 65532 }
       containers:
         - name: makegood
-          image: ghcr.io/alpkeskin/makegood:v0.1.1
+          image: ghcr.io/alpkeskin/makegood:v0.2.0
           args: [serve, --config, /etc/makegood/makegood.yaml]
           envFrom: [{ secretRef: { name: makegood } }]
           ports: [{ containerPort: 7979 }]

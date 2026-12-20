@@ -33,10 +33,21 @@ type webhook struct {
 	RemindAfter string   `yaml:"remind_after"`
 }
 
+// paths is one path or a list of them.
+type paths []string
+
+func (p *paths) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind == yaml.ScalarNode {
+		*p = paths{n.Value}
+		return nil
+	}
+	return n.Decode((*[]string)(p))
+}
+
 type config struct {
 	Listen   string   `yaml:"listen"`
 	Database string   `yaml:"database"`
-	Catalog  string   `yaml:"catalog"`
+	Catalog  paths    `yaml:"catalog"`
 	Clients  []client `yaml:"clients"`
 
 	PublicURL     string    `yaml:"public_url"`
@@ -55,7 +66,7 @@ func loadConfig(path string) (*config, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &config{Listen: "127.0.0.1:7979", Database: "makegood.db", Catalog: "catalog.yaml", dir: filepath.Dir(path)}
+	c := &config{Listen: "127.0.0.1:7979", Database: "makegood.db", Catalog: paths{"catalog.yaml"}, dir: filepath.Dir(path)}
 	d := yaml.NewDecoder(bytes.NewReader(raw))
 	d.KnownFields(true)
 	if err := d.Decode(c); err != nil && err != io.EOF {
@@ -67,7 +78,13 @@ func loadConfig(path string) (*config, error) {
 	if c.RetentionDays < 0 {
 		return nil, fmt.Errorf("%s: retention_days must be 0 to keep everything, or a number of days", path)
 	}
-	c.Database, c.Catalog = c.path(c.Database), c.path(c.Catalog)
+	if len(c.Catalog) == 0 || slices.Contains(c.Catalog, "") {
+		return nil, fmt.Errorf("%s: catalog must name at least one file", path)
+	}
+	c.Database = c.path(c.Database)
+	for i, p := range c.Catalog {
+		c.Catalog[i] = c.path(p)
+	}
 	return c, nil
 }
 
