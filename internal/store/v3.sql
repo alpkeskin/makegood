@@ -21,4 +21,25 @@ INSERT INTO resources (name, id, transaction_id, operation_id, state, updated_at
     WHERE o.state IN ('SUCCEEDED', 'COMPENSATED') AND o.data ->> '$.definition.main.check.found' LIKE 'output.%')
   WHERE coalesce(id, '') <> '';
 
+-- What sweep found, and what people decided about it.
+CREATE TABLE findings (
+  seq              INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind             TEXT NOT NULL,    -- still_there, missing, unknown or duplicate
+  operation        TEXT NOT NULL,
+  resource_id      TEXT NOT NULL,
+  other_id         TEXT NOT NULL,
+  transaction_id   TEXT NOT NULL,
+  operation_id     TEXT NOT NULL,
+  state            TEXT NOT NULL,    -- pending, open, resolved or gone
+  open_seq         INTEGER NOT NULL, -- the order in which findings opened, 0 before
+  first_seen       INTEGER NOT NULL, -- unix nanoseconds
+  last_seen        INTEGER NOT NULL,
+  decision         TEXT NOT NULL,
+  decided_by       TEXT NOT NULL,
+  decided_at       INTEGER NOT NULL,
+  undo_transaction TEXT NOT NULL,
+  UNIQUE (kind, operation, resource_id)
+) STRICT;
+CREATE INDEX findings_open ON findings (open_seq) WHERE open_seq > 0;
+
 PRAGMA user_version = 3;
