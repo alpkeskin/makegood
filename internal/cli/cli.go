@@ -32,6 +32,8 @@ Look inside
   makegood list [--state STATE] [--limit N]
   makegood show TRANSACTION
   makegood events TRANSACTION
+  makegood sweep                   compare makegood's records with the services
+                                   now, and show the differences that are open
 
 Decide
   makegood approve TRANSACTION OPERATION
@@ -131,6 +133,7 @@ func command(ctx context.Context, name string, args []string, out, errOut io.Wri
 		apiOnly = fs.Bool("api", false, "")
 	case "list":
 		state, limit = fs.String("state", "", ""), fs.Int("limit", 20, "")
+	case "sweep":
 	case "show", "events", "compensate", "pause", "resume":
 		want = []string{"TRANSACTION"}
 	case "commit":
@@ -198,6 +201,8 @@ func command(ctx context.Context, name string, args []string, out, errOut io.Wri
 	switch name {
 	case "list":
 		return r.list(out, *state, *limit, *asJSON)
+	case "sweep":
+		return r.sweep(out, *asJSON)
 	case "show":
 		return r.show(out, given[0], *asJSON)
 	case "events":

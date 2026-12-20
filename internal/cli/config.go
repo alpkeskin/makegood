@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 
@@ -33,6 +34,12 @@ type webhook struct {
 	RemindAfter string   `yaml:"remind_after"`
 }
 
+// sweepConfig turns sweep on.
+type sweepConfig struct {
+	Every time.Duration `yaml:"every"`
+	Limit int           `yaml:"limit"` // resources re-checked per operation and pass
+}
+
 // paths is one path or a list of them.
 type paths []string
 
@@ -50,10 +57,11 @@ type config struct {
 	Catalog  paths    `yaml:"catalog"`
 	Clients  []client `yaml:"clients"`
 
-	PublicURL     string    `yaml:"public_url"`
-	Notify        []webhook `yaml:"notify"`
-	RetentionDays int       `yaml:"retention_days"`
-	TrustedProxy  bool      `yaml:"trusted_proxy"`
+	PublicURL     string       `yaml:"public_url"`
+	Notify        []webhook    `yaml:"notify"`
+	RetentionDays int          `yaml:"retention_days"`
+	TrustedProxy  bool         `yaml:"trusted_proxy"`
+	Sweep         *sweepConfig `yaml:"sweep"`
 
 	dir string
 }
@@ -77,6 +85,15 @@ func loadConfig(path string) (*config, error) {
 	}
 	if c.RetentionDays < 0 {
 		return nil, fmt.Errorf("%s: retention_days must be 0 to keep everything, or a number of days", path)
+	}
+	if s := c.Sweep; s != nil && (s.Every < time.Minute || s.Limit < 0) {
+		if s.Every == 0 {
+			return nil, fmt.Errorf("%s: sweep: every is needed, such as 1h", path)
+		}
+		if s.Limit < 0 {
+			return nil, fmt.Errorf("%s: sweep: limit must be 0 for the default of 500, or more", path)
+		}
+		return nil, fmt.Errorf("%s: sweep: every must be at least 1m, since each pass asks the services", path)
 	}
 	if len(c.Catalog) == 0 || slices.Contains(c.Catalog, "") {
 		return nil, fmt.Errorf("%s: catalog must name at least one file", path)

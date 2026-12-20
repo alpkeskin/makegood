@@ -208,7 +208,8 @@ func (s *Store) RemoveChannel(name string, note AuditEntry) error {
 type Cursor struct {
 	Name        string    `json:"-"`
 	Seq         int64     `json:"seq"`
-	Attempts    int       `json:"attempts,omitempty"` // failed ones for the next message
+	FindingSeq  int64     `json:"finding_seq,omitempty"` // how far it has read the findings of sweep, in the order they opened
+	Attempts    int       `json:"attempts,omitempty"`    // failed ones for the next message
 	NextAt      time.Time `json:"next_at,omitzero"`
 	Error       string    `json:"error,omitempty"`
 	DeliveredAt time.Time `json:"delivered_at,omitzero"`
@@ -228,6 +229,9 @@ func (s *Store) Cursor(name string) (Cursor, error) {
 		return c, err
 	}
 	if err := s.db.QueryRow(s.db.d.stmt("lastEventSeq")).Scan(&c.Seq); err != nil {
+		return c, err
+	}
+	if err := s.db.QueryRow(`SELECT coalesce(max(open_seq), 0) FROM findings`).Scan(&c.FindingSeq); err != nil {
 		return c, err
 	}
 	return c, s.SaveCursor(c)

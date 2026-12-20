@@ -78,6 +78,10 @@ func title(m Message) string {
 	switch {
 	case m.Type == "test":
 		return "Test message from makegood"
+	case m.Type == "findings" && len(m.Findings) == 1:
+		return "sweep found 1 difference"
+	case m.Type == "findings":
+		return fmt.Sprintf("sweep found %d differences", len(m.Findings))
 	case m.Type == "reminder" && n == 1:
 		return "1 question still waits for a person"
 	case m.Type == "reminder":
@@ -129,6 +133,13 @@ func slackText(m Message) string {
 	if m.Type == "test" {
 		b.WriteString("\n" + testBody)
 	}
+	for i, f := range m.Findings {
+		if i == listed {
+			fmt.Fprintf(&b, "\nand %d more", len(m.Findings)-listed)
+			break
+		}
+		fmt.Fprintf(&b, "\n<%s|%s>: %s", f.Link, safe(f.Operation+" "+f.ResourceID), safe(f.words()))
+	}
 	for i, q := range m.Questions {
 		if i == listed {
 			fmt.Fprintf(&b, "\nand %d more", len(m.Questions)-listed)
@@ -137,4 +148,16 @@ func slackText(m Message) string {
 		fmt.Fprintf(&b, "\n<%s|%s>: %s", q.Link, safe(q.title()), safe(q.detail()))
 	}
 	return b.String()
+}
+
+func (f Finding) words() string {
+	switch f.Kind {
+	case "still_there":
+		return "still there after it was undone"
+	case "missing":
+		return "makegood's records say it exists, the service does not have it"
+	case "duplicate":
+		return "duplicate of " + f.OtherID
+	}
+	return "not in makegood's records"
 }

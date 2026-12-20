@@ -316,3 +316,38 @@ func TestSlackText(t *testing.T) {
 		t.Errorf("%q", body.Text)
 	}
 }
+
+func (w *world) found(kind, operation, id string, settle time.Duration) {
+	w.t.Helper()
+	if _, err := w.st.Sighted(store.Finding{Kind: kind, Operation: operation, ResourceID: id, OtherID: "srv_1"}, w.now, settle); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+func TestFindingsArriveOnce(t *testing.T) {
+	w := newWorld(t)
+	w.found("missing", "server.create", "before", 0) // before the channel existed
+	n := w.start(Channel{Type: "webhook", Operations: []string{"server.*"}})
+	w.found("duplicate", "server.create", "srv_2", 0)
+	w.found("unknown", "server.create", "srv_3", time.Minute) // not open yet
+	w.found("missing", "note.create", "n1", 0)                // for someone else
+	w.pass(n)
+	w.pass(n)
+	if len(w.got) != 1 || w.got[0].Type != "findings" || len(w.got[0].Findings) != 1 {
+		t.Fatalf("%+v", w.got)
+	}
+	f := w.got[0].Findings[0]
+	if f.Kind != "duplicate" || f.ResourceID != "srv_2" || f.OtherID != "srv_1" || f.Link != "https://mg.test/sweep" {
+		t.Errorf("%+v", f)
+	}
+	w.now = w.now.Add(time.Minute)
+	w.found("unknown", "server.create", "srv_3", time.Minute)
+	w.pass(w.start(Channel{Type: "webhook", Operations: []string{"server.*"}})) // after a restart
+	if len(w.got) != 2 || w.got[1].Findings[0].ResourceID != "srv_3" {
+		t.Fatalf("%+v", w.got)
+	}
+	text := slackText(w.got[0])
+	if !strings.Contains(text, "sweep found 1 difference") || !strings.Contains(text, "srv_2") || !strings.Contains(text, "duplicate of srv_1") {
+		t.Errorf("%s", text)
+	}
+}
