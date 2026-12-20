@@ -346,6 +346,17 @@ operations:
 	if in, _ := Masked(&use); string(in) != `{"a":{"x.y":"***"},"b":"T1"}` || !strings.Contains(string(use.Input), "s3cret") {
 		t.Fatalf("shown %s, stored %s", in, use.Input)
 	}
+	list, _ := c.Operation("l", "use", json.RawMessage(`[{"b":"${operations.mk.output.tok}"}]`))
+	list.DependsOn = []string{"mk"}
+	if err := CheckReferences([]engine.Operation{mk, list}); err == nil {
+		t.Error("an input that is not an object was accepted")
+	}
+	if err := Prepare(tx, &list); err == nil {
+		t.Error("an input that is not an object was prepared")
+	}
+	if in, _ := Masked(&list); strings.Contains(string(in), "s3cret") { // must not panic either
+		t.Errorf("shown %s", in)
+	}
 	bad, _ := c.Operation("v", "use", json.RawMessage(`{"n":"${operations.mk.output.tok}"}`))
 	if err := Prepare(tx, &bad); err == nil || strings.Contains(err.Error(), "s3cret") {
 		t.Fatalf("%v", err)

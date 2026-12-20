@@ -229,6 +229,9 @@ func CheckReferences(ops []engine.Operation) error {
 		if err != nil {
 			return bad("input is not valid JSON")
 		}
+		if _, ok := v.(map[string]any); !ok {
+			return bad("input must be a JSON object")
+		}
 		paths, err := Lookups(v)
 		if err != nil {
 			return bad("%v", err)
@@ -392,6 +395,9 @@ func mask(raw json.RawMessage, paths [][]string) json.RawMessage {
 }
 
 func hide(v any, path []string) {
+	if len(path) == 0 {
+		return // saved by an earlier version for an input that was not an object, and never filled in
+	}
 	if list, ok := v.([]any); ok {
 		for _, x := range list {
 			hide(x, path)
