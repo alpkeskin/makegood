@@ -35,6 +35,17 @@ Agents do more than answer. They create servers, send e-mails, update records an
 
 makegood runs them as one transaction. It writes every action down before it happens, finishes or undoes the work when the agent is gone, and never blindly repeats an action whose outcome is unknown.
 
+## See it work
+
+An agent wants a server with 128 GB, which needs a person. Alice approves it. The server is created, but pointing the domain at it fails, so makegood deletes the server again and the e-mail is never sent:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/ui-dark.gif">
+  <img alt="Recording of the web page. Alice opens the task launch-analytics and approves server.create. The server is created, domain.point fails, the server is deleted again, and email.send never runs. The transaction ends as undone." src=".github/assets/ui-light.gif" width="100%">
+</picture>
+
+<sub>The real web page, recorded with practice services in place of a cloud provider.</sub>
+
 ## Where it helps
 
 makegood works with any HTTP API you describe to it. Some examples:
