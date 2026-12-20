@@ -1,0 +1,142 @@
+package store
+
+import (
+	"database/sql"
+	"strconv"
+	"strings"
+)
+
+// dialect holds what differs between SQLite and Postgres. Shared SQL is written
+// once with ? and ?N placeholders; q turns it into the dialect's form.
+type dialect struct {
+	name  string
+	stmts map[string]string // the statements that differ, by name
+}
+
+var (
+	sqlite   = &dialect{name: "sqlite", stmts: sqliteStmts}
+	postgres = &dialect{name: "postgres", stmts: postgresStmts}
+)
+
+var sqliteStmts = map[string]string{
+	// %s is a parameter holding a JSON array of strings.
+	"jsonList":      `SELECT value FROM json_each(%s)`,
+	"metadataMatch": `EXISTS (SELECT 1 FROM json_each(t.data, '$.metadata') WHERE instr(lower(value), lower(?4)))`,
+	"duration":      `julianday(data ->> '$.completed_at') - julianday(data ->> '$.created_at')`,
+	"erasable":      `SELECT id FROM transactions WHERE final = 1 AND erased = 0 AND julianday(data ->> '$.completed_at') < julianday(?) ORDER BY id LIMIT ?`,
+	"eraseData":     `json_set(json_remove(data, '$.metadata', '$.reason', '$.held_reason', '$.accept_failed'), '$.erased_at', ?2)`,
+	"waitingSince":  `SELECT min(data ->> '$.waiting_since') FROM transactions WHERE final = 0 AND state IN ('WAITING', 'REQUIRES_ATTENTION')`,
+	"lastEventSeq":  `SELECT coalesce(max(seq), 0) FROM sqlite_sequence WHERE name = 'events'`,
+}
+
+var postgresStmts = map[string]string{}
+
+func (d *dialect) stmt(name string) string {
+	s, ok := d.stmts[name]
+	if !ok {
+		panic("store: no " + d.name + " statement " + name)
+	}
+	return s
+}
+
+// q rewrites shared SQL for the dialect: for Postgres, ? and ?N become $N and
+// instr becomes strpos. Text in quotes is left alone.
+func (d *dialect) q(query string) string {
+	if d != postgres {
+		return query
+	}
+	var b strings.Builder
+	n, quoted := 0, false
+	for i := 0; i < len(query); i++ {
+		c := query[i]
+		switch {
+		case c == '\'':
+			quoted = !quoted
+		case quoted:
+		case c == '?':
+			j := i + 1
+			for j < len(query) && query[j] >= '0' && query[j] <= '9' {
+				j++
+			}
+			if j > i+1 {
+				b.WriteString("$" + query[i+1:j])
+			} else {
+				n++
+				b.WriteString("$" + strconv.Itoa(n))
+			}
+			i = j - 1
+			continue
+		case strings.HasPrefix(query[i:], "instr(") && (i == 0 || !isWord(query[i-1])):
+			b.WriteString("strpos(")
+			i += len("instr(") - 1
+			continue
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
+func isWord(c byte) bool {
+	return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+}
+
+// conn and tx pass every query through the dialect.
+type conn struct {
+	*sql.DB
+	d *dialect
+}
+
+func (c conn) Exec(query string, args ...any) (sql.Result, error) {
+	return c.DB.Exec(c.d.q(query), args...)
+}
+
+func (c conn) Query(query string, args ...any) (*sql.Rows, error) {
+	return c.DB.Query(c.d.q(query), args...)
+}
+
+func (c conn) QueryRow(query string, args ...any) *sql.Row {
+	return c.DB.QueryRow(c.d.q(query), args...)
+}
+
+type dbtx struct {
+	*sql.Tx
+	d *dialect
+}
+
+func (t dbtx) Exec(query string, args ...any) (sql.Result, error) {
+	return t.Tx.Exec(t.d.q(query), args...)
+}
+
+func (t dbtx) Query(query string, args ...any) (*sql.Rows, error) {
+	return t.Tx.Query(t.d.q(query), args...)
+}
+
+func (t dbtx) QueryRow(query string, args ...any) *sql.Row {
+	return t.Tx.QueryRow(t.d.q(query), args...)
+}
+
+// begin opens a write transaction. Every write goes through it.
+func (s *Store) begin() (dbtx, error) {
+	q, err := s.db.DB.Begin()
+	return dbtx{q, s.db.d}, err
+}
+
+// one runs a single write statement in its own transaction.
+func (s *Store) one(query string, args ...any) error {
+	q, err := s.begin()
+	if err != nil {
+		return err
+	}
+	defer q.Rollback()
+	if _, err := q.Exec(query, args...); err != nil {
+		return err
+	}
+	return q.Commit()
+}
+
+func flag(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
