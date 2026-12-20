@@ -9,9 +9,11 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/alpkeskin/makegood/internal/engine"
 	"github.com/alpkeskin/makegood/internal/service"
+	"github.com/alpkeskin/makegood/internal/store"
 )
 
 const maxRequest = 1 << 20
@@ -107,20 +109,48 @@ func (a *api) get(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) list(w http.ResponseWriter, r *http.Request) {
-	limit, err := number(r, "limit")
+	req, err := listRequest(r)
 	if err != nil {
 		a.fail(w, err)
 		return
 	}
-	state := engine.TxState(strings.ToUpper(r.URL.Query().Get("state")))
-	if state != "" && !state.Valid() {
-		a.fail(w, &service.Error{Code: "invalid_request", Message: "there is no transaction state " + string(state)})
-		return
+	txs, err := a.svc.List(identity(r), req)
+	page := map[string]any{"transactions": txs}
+	if err == nil && r.URL.Query().Get("counts") == "true" {
+		page["counts"], err = a.svc.Count(identity(r), req)
 	}
+	a.reply(w, http.StatusOK, page, err)
+}
+
+func listRequest(r *http.Request) (service.ListRequest, error) {
 	q := r.URL.Query()
-	txs, err := a.svc.List(identity(r), service.ListRequest{State: state, Client: q.Get("client"), Before: q.Get("before"),
-		Limit: int(limit), Operations: q.Get("operations") == "true"})
-	a.reply(w, http.StatusOK, map[string]any{"transactions": txs}, err)
+	req := service.ListRequest{Client: q.Get("client"), Search: strings.TrimSpace(q.Get("q")), Before: q.Get("before"),
+		Sort: q.Get("sort"), Operations: q.Get("operations") == "true"}
+	if !store.CanSort(req.Sort) {
+		return req, &service.Error{Code: "invalid_request", Message: "sort must be created, task, client or duration, with a - in front for the reverse"}
+	}
+	if list := q.Get("state"); list != "" {
+		for _, name := range strings.Split(strings.ToUpper(list), ",") {
+			state := engine.TxState(name)
+			if !state.Valid() {
+				return req, &service.Error{Code: "invalid_request", Message: "there is no transaction state " + name}
+			}
+			req.States = append(req.States, state)
+		}
+	}
+	for name, into := range map[string]*time.Time{"since": &req.Since, "until": &req.Until} {
+		if s := q.Get(name); s != "" {
+			t, err := time.Parse(time.RFC3339, s)
+			if err != nil {
+				return req, &service.Error{Code: "invalid_request", Message: name + " must be a time such as 2026-01-31T00:00:00Z"}
+			}
+			*into = t
+		}
+	}
+	limit, err := number(r, "limit")
+	offset, err2 := number(r, "offset")
+	req.Limit, req.Offset = int(limit), int(offset)
+	return req, errors.Join(err, err2)
 }
 
 func (a *api) events(w http.ResponseWriter, r *http.Request) {

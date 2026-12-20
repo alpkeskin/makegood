@@ -8,7 +8,7 @@ import {
   Scripts,
   createRootRouteWithContext,
 } from "@tanstack/react-router"
-import { themeScript } from "@/components/theme-toggle"
+import { themeScript } from "@/components/theme"
 import appCss from "../styles.css?url"
 
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
@@ -28,9 +28,11 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     shellComponent: Shell,
     component: Root,
     notFoundComponent: () => (
-      <main className="mx-auto max-w-5xl px-5 py-20">
-        <h1 className="text-3xl font-bold">There is nothing at this address</h1>
-        <Link to="/" className="mt-4 inline-block underline">
+      <main className="grid min-h-dvh place-content-center p-8 text-center">
+        <h1 className="text-base font-semibold">
+          There is nothing at this address
+        </h1>
+        <Link to="/" className="mt-2 underline underline-offset-4">
           See what is waiting for you
         </Link>
       </main>

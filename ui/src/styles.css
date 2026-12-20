@@ -10,6 +10,10 @@
   --font-heading: var(--font-sans);
   --font-sans: "Archivo Variable", sans-serif;
   --font-mono: "Martian Mono Variable", monospace;
+  --text-xs: 0.75rem;
+  --text-sm: 0.8125rem;
+  --text-sm--line-height: 1.25rem;
+  --color-sidebar: var(--sidebar);
   --color-mortar: var(--mortar);
   --color-repair: var(--repair);
   --color-on-repair: var(--on-repair);
@@ -47,8 +51,9 @@
   --card-foreground: #16181d;
   --popover: #ffffff;
   --popover-foreground: #16181d;
-  --primary: #ffc61a;
-  --primary-foreground: #16181d;
+  --primary: #16181d;
+  --primary-foreground: #ffffff;
+  --sidebar: #f8f8fa;
   --secondary: #f1f2f5;
   --secondary-foreground: #16181d;
   --muted: #f1f2f5;
@@ -56,10 +61,10 @@
   --accent: #f1f2f5;
   --accent-foreground: #16181d;
   --destructive: #b3261e;
-  --border: #d5d9e0;
-  --input: #7d8594;
+  --border: #e4e6eb;
+  --input: #d0d4dc;
   --ring: #16181d;
-  --radius: 0.125rem;
+  --radius: 0.375rem;
   --mortar: #7d8594;
   --repair: #ffc61a;
   --on-repair: #16181d;
@@ -72,8 +77,9 @@
   --card-foreground: #e8ebf0;
   --popover: #161b23;
   --popover-foreground: #e8ebf0;
-  --primary: #ffc61a;
+  --primary: #e8ebf0;
   --primary-foreground: #16181d;
+  --sidebar: #090c11;
   --secondary: #1c222c;
   --secondary-foreground: #e8ebf0;
   --muted: #1c222c;
@@ -81,8 +87,8 @@
   --accent: #1c222c;
   --accent-foreground: #e8ebf0;
   --destructive: #ff8f85;
-  --border: #2b323d;
-  --input: #76808f;
+  --border: #212731;
+  --input: #343c49;
   --ring: #e8ebf0;
   --mortar: #76808f;
   --repair: #ffc61a;
@@ -101,12 +107,10 @@
     color-scheme: dark;
   }
   body {
-    @apply bg-background text-foreground;
+    @apply bg-background text-sm text-foreground;
   }
-  h1,
-  h2 {
-    font-stretch: 108%;
-    text-wrap: balance;
+  .font-mono {
+    font-size-adjust: 0.52; /* as tall as Archivo beside it */
   }
   a:focus-visible,
   summary:focus-visible {
@@ -114,7 +118,8 @@
   }
   button:not(:disabled),
   summary,
-  select {
+  select,
+  [role^="menuitem"] {
     cursor: pointer;
   }
 }

@@ -11,24 +11,19 @@ export const sessionQuery = queryOptions({
   refetchInterval: 60_000,
 })
 
-export const waitingLimit = 100
-
 const waitingQuery = queryOptions({
   queryKey: ["tx", "waiting"],
   refetchInterval: every5s,
   queryFn: async () => {
-    const lists = await Promise.all(
-      ["requires_attention", "waiting"].map((state) =>
-        api.list({ state, limit: waitingLimit })
-      )
-    )
+    const limit = 200
+    const { transactions } = await api.list({
+      state: "REQUIRES_ATTENTION,WAITING",
+      sort: "created", // whoever has waited longest comes first
+      limit,
+    })
     return {
-      more: lists.some((l) => l.length === waitingLimit),
-      // Whoever has waited longest comes first.
-      items: lists
-        .flat()
-        .sort((a, b) => a.id.localeCompare(b.id))
-        .flatMap(waitingIn),
+      more: transactions.length === limit,
+      items: transactions.flatMap(waitingIn),
     }
   },
 })

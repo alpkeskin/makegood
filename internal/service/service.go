@@ -126,8 +126,11 @@ func (r *BeginRequest) options(owner string) (engine.Options, error) {
 func newID(now time.Time) string {
 	var b [8]byte
 	_, _ = rand.Read(b[:])
-	return fmt.Sprintf("tx_%012x%s", now.UnixMilli(), hex.EncodeToString(b[:]))
+	return idAt(now) + hex.EncodeToString(b[:])
 }
+
+// idAt is how the IDs of that millisecond begin.
+func idAt(t time.Time) string { return fmt.Sprintf("tx_%012x", max(0, t.UnixMilli())) }
 
 // build turns a request into an operation. Input that is already final is
 // validated now, so mistakes are refused instead of failing later.
@@ -253,19 +256,39 @@ func page(limit int) int {
 // ListRequest chooses transactions. Client is for operators; agents always see
 // only their own.
 type ListRequest struct {
-	State      engine.TxState
-	Client     string
-	Before     string
-	Limit      int
-	Operations bool // include the operations
+	States       []engine.TxState
+	Client       string
+	Search       string
+	Since, Until time.Time // when they were created, without Until itself
+	Before       string
+	Sort         string
+	Limit        int
+	Offset       int
+	Operations   bool // include the operations
 }
 
-func (s *Service) List(who Identity, r ListRequest) ([]*Transaction, error) {
-	f := store.ListFilter{State: r.State, Owner: r.Client, Before: r.Before, Limit: page(r.Limit)}
+func (r *ListRequest) filter(who Identity) store.ListFilter {
+	f := store.ListFilter{States: r.States, Owner: r.Client, Search: r.Search, Before: r.Before, Sort: r.Sort,
+		Limit: page(r.Limit), Offset: r.Offset}
 	if !who.Operator {
 		f.Owner = who.Name
 	}
-	rows, err := s.store.List(f)
+	if !r.Since.IsZero() {
+		f.From = idAt(r.Since)
+	}
+	if end := idAt(r.Until); !r.Until.IsZero() && (f.Before == "" || end < f.Before) {
+		f.Before = end
+	}
+	return f
+}
+
+// Count says how many transactions there are in each state, whatever States says.
+func (s *Service) Count(who Identity, r ListRequest) (map[engine.TxState]int, error) {
+	return s.store.Count(r.filter(who))
+}
+
+func (s *Service) List(who Identity, r ListRequest) ([]*Transaction, error) {
+	rows, err := s.store.List(r.filter(who))
 	out := make([]*Transaction, 0, len(rows))
 	for i := range rows {
 		tx := &rows[i]

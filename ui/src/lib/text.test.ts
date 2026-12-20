@@ -1,5 +1,14 @@
 import { expect, test } from "vitest"
-import { ago, parseExact, show, visible, writeOutputs } from "./text"
+import { bounds, isDay } from "./dates"
+import {
+  ago,
+  csvLine,
+  duration,
+  parseExact,
+  show,
+  visible,
+  writeOutputs,
+} from "./text"
 
 test("hidden characters are spelled out", () => {
   expect(visible("pay \u202e005")).toBe("pay [U+202E]005")
@@ -33,4 +42,27 @@ test("times read naturally", () => {
   expect(ago(t, at - 5000)).toBe("just now")
   expect(ago(t, at + 119_000)).toBe("1 min ago")
   expect(ago(t, at + 86_400_000)).toBe("1 day ago")
+})
+
+test("a CSV cell cannot become a formula or break its row", () => {
+  expect(csvLine(["=1+1", ' @x"y', -5, undefined, "a,b"])).toBe(
+    '"\'=1+1","\' @x""y","-5","","a,b"\r\n'
+  )
+})
+
+test("durations read well at every size", () => {
+  expect([850, 59_949, 59_950, 3_599_999, 90_000_000].map(duration)).toEqual([
+    "850 ms",
+    "59.9 s",
+    "1 min",
+    "1 h 0 min",
+    "1 d 1 h",
+  ])
+})
+
+test("a day filter covers the whole last day", () => {
+  const { since, until } = bounds({ from: "2026-12-31", to: "2026-12-31" })
+  expect(since).toBe(new Date(2026, 11, 31).toISOString())
+  expect(until).toBe(new Date(2027, 0, 1).toISOString())
+  expect(isDay("2026-13-01")).toBe(false)
 })

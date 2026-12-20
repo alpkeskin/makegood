@@ -30,15 +30,15 @@ function Login() {
     },
   })
   return (
-    <main className="mx-auto grid min-h-dvh max-w-md content-center px-5 py-10">
+    <main className="mx-auto grid min-h-dvh max-w-sm content-center px-5 py-10">
       <Logo />
-      <h1 className="mt-10 text-3xl font-bold">Sign in to decide</h1>
-      <p className="mt-2 text-muted-foreground">
+      <h1 className="mt-8 text-lg font-semibold">Sign in to decide</h1>
+      <p className="mt-1 text-muted-foreground">
         Agents do the work. The decisions here need a person with an operator
         token.
       </p>
       <form
-        className="mt-8 grid gap-3"
+        className="mt-6 grid gap-2.5"
         onSubmit={(e) => {
           e.preventDefault()
           signIn.mutate(token)

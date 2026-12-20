@@ -50,6 +50,52 @@ export function ago(time: string, now = Date.now()): string {
   return days === 1 ? "1 day ago" : `${days} days ago`
 }
 
+/** For tables: the year only when it is another one. */
+export function when(time: string, now = new Date()): string {
+  const date = new Date(time)
+  return date.toLocaleString("en-GB", {
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    ...(date.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }),
+  })
+}
+
+export function duration(ms: number): string {
+  if (ms < 1000) return `${ms} ms`
+  if (ms < 59_950) return `${(ms / 1000).toFixed(1)} s`
+  const minutes = Math.round(ms / 60_000)
+  if (minutes < 60) return `${minutes} min`
+  if (minutes < 1440) return `${Math.floor(minutes / 60)} h ${minutes % 60} min`
+  return `${Math.floor(minutes / 1440)} d ${Math.floor((minutes % 1440) / 60)} h`
+}
+
+/** An input on one line, for lists. The full one is always a click away. */
+export function brief(value: unknown): string {
+  if (value === null || value === undefined) return ""
+  const short = (v: unknown) =>
+    visible(typeof v === "string" ? v : JSON.stringify(v)).replace(/\s+/g, " ")
+  if (typeof value !== "object" || Array.isArray(value)) return short(value)
+  return Object.entries(value)
+    .map(([name, v]) => `${visible(name)}: ${short(v)}`)
+    .join(", ")
+}
+
+/**
+ * One line of a CSV file. Agents write some of the text, so nothing in it may
+ * run as a formula in the spreadsheet of whoever opens the file.
+ */
+export function csvLine(cells: (string | number | undefined)[]): string {
+  const quoted = cells.map((cell) => {
+    let text = visible(String(cell ?? ""))
+    if (typeof cell !== "number" && /^\s*[=+\-@\t]/.test(text))
+      text = `'${text}`
+    return `"${text.replaceAll('"', '""')}"`
+  })
+  return quoted.join(",") + "\r\n"
+}
+
 export function clock(time: string): string {
   return new Date(time).toLocaleString("en-GB", {
     dateStyle: "medium",

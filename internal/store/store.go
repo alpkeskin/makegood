@@ -363,25 +363,73 @@ func scanJSON(row *sql.Rows, v any) error {
 	return json.Unmarshal([]byte(data), v)
 }
 
+// ListFilter chooses transactions. IDs sort by creation time, so From and Before
+// also limit when they were created.
 type ListFilter struct {
 	Owner  string
-	State  engine.TxState
-	Before string // an ID; IDs sort by creation time
+	States []engine.TxState // any of them, or all when empty
+	Search string           // part of the key, the ID, an operation's name or a metadata value
+	From   string           // the first ID
+	Before string           // the ID after the last
+	Sort   string           // a key of listOrders; newest first when empty
 	Limit  int
+	Offset int
 }
 
-// List returns the newest transactions first, without their operations.
+// shortcut: a search and Count read every matching row, 0.25 s for 100,000 transactions; add a search index beyond that
+const listWhere = ` FROM transactions AS t WHERE (?1 = '' OR owner = ?1) AND (?2 = '' OR id >= ?2) AND (?3 = '' OR id < ?3)
+	AND (?4 = '' OR instr(lower(key), lower(?4)) OR instr(id, lower(?4))
+		OR EXISTS (SELECT 1 FROM operations WHERE transaction_id = t.id AND instr(lower(name), lower(?4)))
+		OR EXISTS (SELECT 1 FROM json_each(t.data, '$.metadata') WHERE instr(lower(value), lower(?4))))`
+
+const (
+	listTask     = `CASE key WHEN '' THEN id ELSE key END COLLATE NOCASE`
+	listDuration = `julianday(data ->> '$.completed_at') - julianday(data ->> '$.created_at')`
+)
+
+var listOrders = map[string]string{
+	"": "id DESC", "-created": "id DESC", "created": "id",
+	"task": listTask + ", id DESC", "-task": listTask + " DESC, id DESC",
+	"client": "owner COLLATE NOCASE, id DESC", "-client": "owner COLLATE NOCASE DESC, id DESC",
+	"duration": listDuration + " NULLS LAST, id DESC", "-duration": listDuration + " DESC NULLS LAST, id DESC",
+}
+
+// CanSort reports whether List knows this order.
+func CanSort(order string) bool { _, ok := listOrders[order]; return ok }
+
+// List returns transactions without their operations.
 func (s *Store) List(f ListFilter) ([]engine.Transaction, error) {
+	states, err := json.Marshal(f.States)
+	if err != nil {
+		return nil, err
+	}
 	var out []engine.Transaction
-	err := scan(s.db, func(row *sql.Rows) error {
+	err = scan(s.db, func(row *sql.Rows) error {
 		var tx engine.Transaction
 		if err := scanJSON(row, &tx); err != nil {
 			return err
 		}
 		out = append(out, tx)
 		return nil
-	}, `SELECT data FROM transactions WHERE (?1 = '' OR owner = ?1) AND (?2 = '' OR state = ?2) AND (?3 = '' OR id < ?3)
-		ORDER BY id DESC LIMIT ?4`, f.Owner, f.State, f.Before, f.Limit)
+	}, `SELECT data`+listWhere+` AND (?5 = 0 OR state IN (SELECT value FROM json_each(?6)))
+		ORDER BY `+listOrders[f.Sort]+` LIMIT ?7 OFFSET ?8`,
+		f.Owner, f.From, f.Before, f.Search, len(f.States), string(states), f.Limit, f.Offset)
+	return out, err
+}
+
+// Count says how many transactions there are in each state. It ignores States,
+// so that the numbers do not change with the state someone looks at.
+func (s *Store) Count(f ListFilter) (map[engine.TxState]int, error) {
+	out := map[engine.TxState]int{}
+	err := scan(s.db, func(row *sql.Rows) error {
+		var state engine.TxState
+		var n int
+		if err := row.Scan(&state, &n); err != nil {
+			return err
+		}
+		out[state] = n
+		return nil
+	}, `SELECT state, count(*)`+listWhere+` GROUP BY state`, f.Owner, f.From, f.Before, f.Search)
 	return out, err
 }
 

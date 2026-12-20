@@ -21,6 +21,32 @@ export const txWords: Record<TxState, string> = {
   CANCELLED: "Cancelled before any effect",
 }
 
+/** The same in a word or two, for tables. */
+export const txLabels: Record<TxState, string> = {
+  REQUIRES_ATTENTION: "Needs decision",
+  WAITING: "Waiting",
+  CREATED: "Open",
+  RUNNING: "In progress",
+  COMPENSATING: "Undoing",
+  COMPLETED: "Completed",
+  COMPENSATED: "Undone",
+  FAILED: "Failed",
+  PARTIALLY_FAILED: "Partly failed",
+  CANCELLED: "Cancelled",
+}
+
+export const txStates = Object.keys(txLabels) as TxState[]
+
+/** Ready-made answers to what people look for most. */
+export const views: { name: string; states: TxState[] }[] = [
+  { name: "All", states: [] },
+  { name: "Needs a person", states: ["REQUIRES_ATTENTION", "WAITING"] },
+  { name: "Active", states: ["CREATED", "RUNNING", "COMPENSATING"] },
+  { name: "Completed", states: ["COMPLETED"] },
+  { name: "Undone", states: ["COMPENSATED", "CANCELLED"] },
+  { name: "Failed", states: ["FAILED", "PARTIALLY_FAILED"] },
+]
+
 export const opWords: Record<OpState, string> = {
   PENDING: "Not started",
   AWAITING_APPROVAL: "Waiting for approval",
@@ -83,6 +109,9 @@ export function ask(op: Operation): Question {
   }
 }
 
+export const undoable = (op: Operation) =>
+  op.effect === "compensatable" || op.effect === "reversible"
+
 export function opChoice(op: Operation, decision: OpDecision): Choice {
   const undoing = op.state === "COMPENSATING"
   switch (decision) {
@@ -90,10 +119,9 @@ export function opChoice(op: Operation, decision: OpDecision): Choice {
       return {
         label: "Approve",
         main: true,
-        consequence:
-          op.effect === "compensatable" || op.effect === "reversible"
-            ? "makegood runs it right away. If the transaction is undone later, this step is undone too."
-            : "makegood runs it right away. It has no automatic undo.",
+        consequence: undoable(op)
+          ? "makegood runs it right away. If the transaction is undone later, this step is undone too."
+          : "makegood runs it right away. It has no automatic undo.",
       }
     case "reject":
       return {
@@ -184,8 +212,27 @@ export function txChoice(decision: TxDecision): Choice {
   }
 }
 
+export const kinds = {
+  approval: "Approvals",
+  outcome: "Unknown outcomes",
+  failure: "Failures",
+  hold: "On hold",
+}
+export type Kind = keyof typeof kinds
+
+function kindOf(op: Operation): Kind {
+  if (op.state === "AWAITING_APPROVAL") return "approval"
+  if (op.state === "FAILED" || op.state === "COMPENSATION_FAILED")
+    return "failure"
+  return op.state === "SUCCEEDED" && !op.decisions?.includes("applied")
+    ? "failure" // an effect that stayed behind
+    : "outcome"
+}
+
 /** Everything in a transaction that waits for an answer. */
 export type Waiting = {
+  id: string
+  kind: Kind
   tx: Transaction
   op?: Operation
   question: Question
@@ -197,6 +244,8 @@ export function waitingIn(tx: Transaction): Waiting[] {
   const items = (tx.operations ?? [])
     .filter((op) => op.decisions?.length)
     .map<Waiting>((op) => ({
+      id: `${tx.id}/${op.id}`,
+      kind: kindOf(op),
       tx,
       op,
       question: ask(op),
@@ -205,6 +254,8 @@ export function waitingIn(tx: Transaction): Waiting[] {
     }))
   if (has("commit"))
     items.push({
+      id: `${tx.id}/`,
+      kind: "hold",
       tx,
       question: {
         title: "Keep what was done?",
@@ -214,6 +265,8 @@ export function waitingIn(tx: Transaction): Waiting[] {
     })
   if (has("resume"))
     items.push({
+      id: `${tx.id}/`,
+      kind: "hold",
       tx,
       question: {
         title: "Resume this transaction?",

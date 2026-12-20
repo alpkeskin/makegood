@@ -22,9 +22,9 @@ import { Values } from "@/components/values"
 import type { OpDecision, Operation, Transaction, TxDecision } from "@/lib/api"
 import { api } from "@/lib/api"
 import type { Entry } from "@/lib/text"
-import { writeOutputs } from "@/lib/text"
-import type { Choice } from "@/lib/words"
-import { opChoice, txChoice } from "@/lib/words"
+import { visible, writeOutputs } from "@/lib/text"
+import type { Choice, Waiting } from "@/lib/words"
+import { opChoice, txChoice, undoable } from "@/lib/words"
 
 /**
  * A refusal whose question has already left the page, because someone else
@@ -44,7 +44,7 @@ export function Refused() {
   return (
     <div
       role="alert"
-      className="mb-8 flex flex-wrap items-center justify-between gap-3 border border-destructive p-4"
+      className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-destructive bg-destructive/5 px-4 py-2 lg:px-6"
     >
       <p>
         <strong>Your answer did not count:</strong> {decision}
@@ -120,20 +120,18 @@ function Confirm({
           {choice.label}
         </Button>
       </DialogTrigger>
-      <DialogContent className="max-h-[90dvh] overflow-y-auto p-6 sm:max-w-lg">
-        <form onSubmit={submit} className="grid min-w-0 gap-5">
+      <DialogContent className="max-h-[90dvh] overflow-y-auto p-5 sm:max-w-lg">
+        <form onSubmit={submit} className="grid min-w-0 gap-4">
           <DialogHeader>
-            <DialogTitle className="pr-10 text-xl leading-tight font-bold">
+            <DialogTitle className="pr-10 leading-tight font-semibold">
               {choice.label}
               {operation && (
-                <span className="mt-1 block font-mono text-sm font-normal break-all">
+                <span className="mt-1 block font-mono text-xs font-normal break-all">
                   {operation.operation}
                 </span>
               )}
             </DialogTitle>
-            <DialogDescription className="text-base">
-              {choice.consequence}
-            </DialogDescription>
+            <DialogDescription>{choice.consequence}</DialogDescription>
           </DialogHeader>
           {operation && <Values of={operation.input} />}
           {outputs.map((name) => {
@@ -258,5 +256,142 @@ export function TxButton({
       choice={txChoice(decision)}
       act={() => api.decide(tx.id, decision)}
     />
+  )
+}
+
+export type Asked = Waiting & { op: Operation }
+
+/**
+ * One answer to several requests for approval. Every one of them is shown
+ * again, and those that makegood refused stay on the screen. Keep it outside
+ * the list: the rows are gone before the refusals have been read.
+ */
+export function DecideAll({
+  items: asked,
+  decision,
+  onClose,
+}: {
+  items: Asked[] // as they were when the dialog opened
+  decision: "approve" | "reject"
+  onClose: (answered: boolean) => void
+}) {
+  const [reason, setReason] = useState("")
+  const [answered, setAnswered] = useState(0)
+  const [opener] = useState(() => document.activeElement as HTMLElement | null)
+  const client = useQueryClient()
+  const label = decision === "approve" ? "Approve" : "Reject"
+  const lasting = asked.filter(({ op }) => !undoable(op)).length
+
+  const send = useMutation({
+    mutationFn: async (all: Asked[]) => {
+      const refused: { item: Asked; message: string }[] = []
+      for (const [i, item] of all.entries()) {
+        try {
+          await api.decideOperation(item.tx.id, item.op.id, decision, {
+            reason: reason.trim(),
+          })
+        } catch (error) {
+          refused.push({ item, message: (error as Error).message })
+        }
+        setAnswered(i + 1)
+      }
+      return refused
+    },
+    onSuccess: (refused) => {
+      if (refused.length === 0) onClose(true)
+    },
+    onSettled: () => void client.invalidateQueries({ queryKey: ["tx"] }),
+  })
+  const refused = send.data?.length ? send.data : undefined
+
+  return (
+    <Dialog
+      open
+      onOpenChange={() => {
+        if (!send.isPending) onClose(send.isSuccess)
+      }}
+    >
+      <DialogContent
+        className="flex max-h-[90dvh] flex-col p-5 sm:max-w-xl"
+        onCloseAutoFocus={(e) => {
+          e.preventDefault()
+          const back = opener?.isConnected
+            ? opener
+            : document.getElementById("content")
+          back?.focus()
+        }}
+      >
+        <DialogHeader>
+          <DialogTitle className="pr-10 leading-tight font-semibold">
+            {refused
+              ? `${refused.length} of ${asked.length} answers did not count`
+              : `${label} ${asked.length} ${asked.length === 1 ? "step" : "steps"}`}
+          </DialogTitle>
+          <DialogDescription>
+            {refused
+              ? "The others did. These are still as they were, or someone else answered first."
+              : decision === "reject"
+                ? "None of these will run. The agent, or the rule each transaction was started with, decides what happens to the other steps."
+                : `makegood runs these right away, or once a transaction on hold is resumed. ${lasting === 0 ? "All of them can be undone later." : lasting === asked.length ? "None of them has an automatic undo." : `${lasting} of them ${lasting === 1 ? "has" : "have"} no automatic undo.`}`}
+          </DialogDescription>
+        </DialogHeader>
+        <ul
+          className="min-h-0 overflow-y-auto rounded-md border"
+          tabIndex={0}
+          aria-label="Steps"
+        >
+          {(refused ?? asked.map((item) => ({ item, message: "" }))).map(
+            ({ item, message }) => (
+              <li key={item.id} className="border-b p-3 last:border-b-0">
+                <p className="mb-1.5 flex flex-wrap justify-between gap-x-4">
+                  <span className="font-mono text-xs font-semibold break-all">
+                    {item.op.operation}
+                  </span>
+                  <span className="text-xs break-all text-muted-foreground">
+                    <bdi>{visible(item.tx.key ?? item.tx.id)}</bdi>
+                  </span>
+                </p>
+                {message ? (
+                  <p role="alert" className="text-destructive">
+                    {message}
+                  </p>
+                ) : (
+                  <Values of={item.op.input} />
+                )}
+              </li>
+            )
+          )}
+        </ul>
+        {decision === "reject" && !refused && (
+          <div className="grid gap-2">
+            <Label htmlFor="reason-all">
+              Reason (optional, the agents can read it)
+            </Label>
+            <Textarea
+              id="reason-all"
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+            />
+          </div>
+        )}
+        <div className="flex flex-wrap justify-end gap-2">
+          <DialogClose asChild>
+            <Button type="button" variant="ghost" disabled={send.isPending}>
+              {refused ? "Close" : "Not now"}
+            </Button>
+          </DialogClose>
+          {!refused && (
+            <Button
+              disabled={send.isPending}
+              onClick={() => send.mutate(asked)}
+            >
+              {send.isPending
+                ? `Sending ${answered} of ${asked.length}`
+                : `${label} ${asked.length}`}
+            </Button>
+          )}
+        </div>
+      </DialogContent>
+    </Dialog>
   )
 }

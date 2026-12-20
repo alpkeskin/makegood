@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -372,6 +373,42 @@ func TestListAndEventPages(t *testing.T) {
 	}
 	if r = s.do("tok-op", "GET", "/v1/events?after=1", ""); r.get("events.0.transaction_id") != second {
 		t.Fatal(r.Body)
+	}
+}
+
+func TestListFilters(t *testing.T) {
+	s := newServer(t)
+	old := s.begin("tok-a", `{"key":"old"}`)
+	time.Sleep(5 * time.Millisecond)
+	split := url.QueryEscape(time.Now().Format(time.RFC3339Nano))
+	time.Sleep(5 * time.Millisecond)
+	recent := s.begin("tok-a", `{"key":"recent"}`)
+	s.begin("tok-b", `{"key":"old too"}`)
+	for path, want := range map[string]any{
+		"?q=old&client=agent-a":                   old,
+		"?sort=created":                           old,
+		"?client=agent-a":                         recent,
+		"?client=agent-a&offset=1":                old,
+		"?client=agent-a&until=" + split:          old,
+		"?sort=created&since=" + split:            recent,
+		"?until=" + split + "&before=" + old:      nil,
+		"?state=created,running&client=agent-a":   recent,
+		"?state=completed,running&client=agent-a": nil,
+	} {
+		if r := s.do("tok-op", "GET", "/v1/transactions"+path, ""); r.get("transactions.0.id") != want {
+			t.Errorf("%s: want %v, got %s", path, want, r.Body)
+		}
+	}
+	// The counts ignore the state filter, and never tell an agent about others.
+	const counts = "/v1/transactions?counts=true&state=completed"
+	if r := s.do("tok-op", "GET", counts, ""); r.get("counts.CREATED") != float64(3) {
+		t.Error(r.Body)
+	}
+	if r := s.do("tok-b", "GET", counts+"&client=agent-a", ""); r.get("counts.CREATED") != float64(1) {
+		t.Error(r.Body)
+	}
+	for _, bad := range []string{"sort=state", "since=yesterday", "until=1", "offset=-1", "state=created,nope", "state=,"} {
+		s.want(s.do("tok-op", "GET", "/v1/transactions?"+bad, ""), 400, "invalid_request")
 	}
 }
 

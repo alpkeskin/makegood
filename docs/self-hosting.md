@@ -21,7 +21,7 @@ Credentials for your APIs come from environment variables named in the catalog. 
 
 ## Web UI
 
-Releases include a page for people at the address in `listen`. Operators sign in with their own token and see what waits for them, what agents did, and where it broke. The session is kept in memory for 12 hours, so a restart signs everyone out. The token itself is not kept in the browser.
+Releases include a page for people at the address in `listen`. Operators sign in with their own token and see what waits for them, what agents did, and where it broke. They can approve several steps at once, search and filter all transactions, share a filtered view by its address, and save it as a CSV file. The session is kept in memory for 12 hours, so a restart signs everyone out. The token itself is not kept in the browser.
 
 Programs built with `go install` do not have the page. From a copy of the repository, build it in with Node 22 or newer:
 

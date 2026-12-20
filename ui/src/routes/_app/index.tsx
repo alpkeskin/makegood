@@ -1,47 +1,320 @@
-import { createFileRoute } from "@tanstack/react-router"
-import { useEffect } from "react"
-import { Loading, Problem, Stale } from "@/components/notice"
+import { Link, createFileRoute } from "@tanstack/react-router"
+import { ChevronLeft } from "lucide-react"
+import { useEffect, useState } from "react"
+import type { Asked } from "@/components/decide"
+import { DecideAll } from "@/components/decide"
+import { SearchBox } from "@/components/filters"
+import { Empty, Loading, Problem, Stale } from "@/components/notice"
+import { Page, moveBetweenRows } from "@/components/page"
+import { Mark } from "@/components/state"
+import { Steps } from "@/components/steps"
+import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
 import { WaitingItem } from "@/components/waiting-item"
 import { useWaiting } from "@/lib/queries"
+import { ago, brief, clock, visible } from "@/lib/text"
+import { cn } from "@/lib/utils"
+import type { Kind, Waiting } from "@/lib/words"
+import { kinds } from "@/lib/words"
 
-export const Route = createFileRoute("/_app/")({ component: WaitingPage })
+type Search = { kind?: Kind; item?: string }
 
-function WaitingPage() {
+export const Route = createFileRoute("/_app/")({
+  validateSearch: (search: Record<string, unknown>): Search => ({
+    ...(typeof search.kind === "string" && search.kind in kinds
+      ? { kind: search.kind as Kind }
+      : {}),
+    ...(typeof search.item === "string" ? { item: search.item } : {}),
+  }),
+  component: InboxPage,
+})
+
+const marks = {
+  approval: "AWAITING_APPROVAL",
+  outcome: "UNKNOWN",
+  failure: "FAILED",
+  hold: "WAITING",
+} as const
+
+const toApprove = (i: Waiting): i is Asked =>
+  i.kind === "approval" && i.op !== undefined
+
+const textOf = ({ tx, op, question }: Waiting) =>
+  [tx.key, tx.id, tx.client, op?.operation, question.title, brief(op?.input)]
+    .join(" ")
+    .toLowerCase()
+
+function InboxPage() {
   const { data, error, refetch } = useWaiting()
-  const count = data?.items.length ?? 0
+  const { kind, item: wanted } = Route.useSearch()
+  const navigate = Route.useNavigate()
+  const [q, setQ] = useState("")
+  const [picked, setPicked] = useState<string[]>([])
+  const [deciding, setDeciding] = useState<{
+    decision: "approve" | "reject"
+    items: Asked[]
+  }>()
+  const [place, setPlace] = useState(0)
+  const all = data?.items ?? []
   // The tab says it too, for people who keep it open in the background.
   useEffect(() => {
-    document.title = `${count > 0 ? `(${count}) ` : ""}Waiting for you · makegood`
-  }, [count])
+    document.title = `${all.length > 0 ? `(${all.length}) ` : ""}Inbox · makegood`
+  }, [all.length])
 
   if (!data)
-    return error ? (
-      <Problem error={error} retry={() => void refetch()} />
-    ) : (
-      <Loading>Looking for what needs you</Loading>
+    return (
+      <Page title="Inbox">
+        {error ? (
+          <Problem error={error} retry={() => void refetch()} />
+        ) : (
+          <Loading>Looking for what needs you</Loading>
+        )}
+      </Page>
     )
+
+  const items = all.filter(
+    (i) => (!kind || i.kind === kind) && textOf(i).includes(q.toLowerCase())
+  )
+  const found = items.findIndex((i) => i.id === wanted)
+  // An answered question makes way for the one that takes its place.
+  const at = found >= 0 ? found : Math.min(place, items.length - 1)
+  const current = at >= 0 ? items[at] : undefined
+  const approvals = items.filter(toApprove)
+  const chosen = approvals.filter((i) => picked.includes(i.id))
+
   return (
-    <>
+    <Page title="Inbox">
       {error && <Stale />}
-      <h1 className="text-4xl font-extrabold">
-        {count === 0 ? "Nothing is waiting for you" : "Waiting for you"}
-      </h1>
-      <p className="mt-2 mb-10 max-w-prose text-muted-foreground">
-        {count === 0
-          ? "When an agent needs an approval, or nobody can tell what happened, the question appears here by itself."
-          : "Agents cannot go on until you answer. The oldest comes first."}
-      </p>
-      {data.items.map((item) => (
-        <WaitingItem
-          key={`${item.tx.id}/${item.op?.id ?? ""}/${item.question.title}`}
-          item={item}
+      {deciding && (
+        <DecideAll
+          {...deciding}
+          onClose={(answered) => {
+            setDeciding(undefined)
+            if (answered) setPicked([])
+          }}
         />
-      ))}
-      {data.more && (
-        <p className="border-t pt-5 text-muted-foreground">
-          There is more. The rest appears as you answer these.
-        </p>
       )}
-    </>
+      {all.length === 0 ? (
+        <Empty title="Nothing is waiting for you">
+          When an agent needs an approval, or nobody can tell what happened, the
+          question appears here by itself.
+        </Empty>
+      ) : (
+        <div className="flex min-h-0 flex-1">
+          <section
+            aria-label="Questions"
+            className={cn(
+              "flex w-full min-w-0 flex-col lg:w-96 lg:shrink-0 lg:border-r",
+              found >= 0 && "max-lg:hidden"
+            )}
+          >
+            <div className="grid shrink-0 gap-2 border-b px-4 py-2">
+              <nav aria-label="Kinds" className="-mx-2 flex flex-wrap">
+                {[undefined, ...(Object.keys(kinds) as Kind[])].map((k) => {
+                  const n = k
+                    ? all.filter((i) => i.kind === k).length
+                    : all.length
+                  if (n === 0 && k !== kind) return null
+                  return (
+                    <Button
+                      key={k ?? "all"}
+                      variant={k === kind ? "secondary" : "ghost"}
+                      size="sm"
+                      aria-pressed={k === kind}
+                      className={cn(
+                        "px-2",
+                        k !== kind && "font-normal text-muted-foreground"
+                      )}
+                      onClick={() =>
+                        void navigate({ search: { kind: k }, replace: true })
+                      }
+                    >
+                      {k ? kinds[k] : "All"}
+                      <span className="font-normal text-muted-foreground tabular-nums">
+                        {n}
+                      </span>
+                    </Button>
+                  )
+                })}
+              </nav>
+              <SearchBox label="Search questions" value={q} onChange={setQ} />
+              {approvals.length > 0 && (
+                <div className="flex min-h-7 items-center gap-2">
+                  <label className="mr-auto flex items-center gap-2.5 text-muted-foreground">
+                    <Checkbox
+                      checked={
+                        chosen.length === 0
+                          ? false
+                          : chosen.length === approvals.length ||
+                            "indeterminate"
+                      }
+                      onCheckedChange={(on) =>
+                        setPicked(on === true ? approvals.map((i) => i.id) : [])
+                      }
+                    />
+                    {chosen.length > 0
+                      ? `${chosen.length} selected`
+                      : `Select all approvals`}
+                  </label>
+                  {chosen.length > 0 &&
+                    (["reject", "approve"] as const).map((d) => (
+                      <Button
+                        key={d}
+                        size="sm"
+                        variant={d === "approve" ? "default" : "outline"}
+                        onClick={() =>
+                          setDeciding({ decision: d, items: chosen })
+                        }
+                      >
+                        {d === "approve" ? "Approve" : "Reject"}
+                      </Button>
+                    ))}
+                </div>
+              )}
+            </div>
+            <ul
+              className="min-h-0 flex-1 overflow-y-auto"
+              onKeyDown={moveBetweenRows}
+            >
+              {items.map((item, i) => (
+                <Row
+                  key={item.id}
+                  item={item}
+                  current={i === at}
+                  picked={picked.includes(item.id)}
+                  onPick={(on) =>
+                    setPicked(
+                      on
+                        ? [...picked, item.id]
+                        : picked.filter((id) => id !== item.id)
+                    )
+                  }
+                  onOpen={() => setPlace(i)}
+                />
+              ))}
+              {items.length === 0 && (
+                <li>
+                  <Empty title="No question matches" />
+                </li>
+              )}
+              {data.more && (
+                <li className="p-4 text-muted-foreground">
+                  There is more. The rest appears as you answer these.
+                </li>
+              )}
+            </ul>
+          </section>
+          {current && (
+            <section
+              aria-label="Selected question"
+              className={cn(
+                "min-w-0 flex-1 overflow-y-auto",
+                found < 0 && "max-lg:hidden"
+              )}
+            >
+              <Detail key={current.id} item={current} />
+            </section>
+          )}
+        </div>
+      )}
+    </Page>
+  )
+}
+
+function Row({
+  item: { id, kind, tx, op, question },
+  current,
+  picked,
+  onPick,
+  onOpen,
+}: {
+  item: Waiting
+  current: boolean
+  picked: boolean
+  onPick: (on: boolean) => void
+  onOpen: () => void
+}) {
+  return (
+    <li
+      data-row
+      className={cn(
+        "relative grid grid-cols-[1rem_minmax(0,1fr)] gap-x-3 border-b px-4 py-2.5 hover:bg-muted/50",
+        current && "lg:bg-accent lg:hover:bg-accent"
+      )}
+    >
+      <span className="z-10 mt-0.5">
+        {kind === "approval" ? (
+          <Checkbox
+            checked={picked}
+            onCheckedChange={(on) => onPick(on === true)}
+            aria-label={`Select ${op?.operation} of ${visible(tx.key ?? tx.id)}`}
+          />
+        ) : (
+          <Mark state={marks[kind]} />
+        )}
+      </span>
+      <Link
+        from="/"
+        to="/"
+        search={(old) => ({ ...old, item: id })}
+        aria-current={current ? "true" : undefined}
+        onClick={onOpen}
+        className="min-w-0 after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-ring"
+      >
+        <span className="flex gap-3">
+          <span className="truncate font-medium">{question.title}</span>
+          <time
+            dateTime={tx.created_at}
+            title={`Started ${clock(tx.created_at)}`}
+            className="ml-auto shrink-0 text-xs leading-5 text-muted-foreground"
+          >
+            {ago(tx.created_at)}
+          </time>
+        </span>
+        <span className="block truncate text-muted-foreground">
+          {brief(op?.input) || question.body}
+        </span>
+        <span className="block truncate text-xs text-muted-foreground">
+          {visible(tx.key ?? tx.id)}, {visible(tx.client)}
+        </span>
+      </Link>
+    </li>
+  )
+}
+
+function Detail({ item }: { item: Waiting }) {
+  const { tx } = item
+  return (
+    <div className="mx-auto max-w-3xl px-4 py-5 lg:px-8 lg:py-8">
+      <Link
+        from="/"
+        to="/"
+        search={(old) => ({ ...old, item: undefined })}
+        className="mb-4 -ml-1 inline-flex min-h-11 items-center gap-1 text-muted-foreground lg:hidden"
+      >
+        <ChevronLeft aria-hidden="true" className="size-4" />
+        All questions
+      </Link>
+      <p className="mb-4 text-muted-foreground">
+        <Link
+          to="/transactions/$id"
+          params={{ id: tx.id }}
+          className="font-medium break-all text-foreground underline decoration-border underline-offset-4 hover:decoration-foreground"
+        >
+          <bdi>{visible(tx.key ?? tx.id)}</bdi>
+        </Link>{" "}
+        by {visible(tx.client)}, started{" "}
+        <time dateTime={tx.created_at} title={clock(tx.created_at)}>
+          {ago(tx.created_at)}
+        </time>
+      </p>
+      <WaitingItem item={item} />
+      {tx.operations && tx.operations.length > 0 && (
+        <section className="mt-10">
+          <h2 className="mb-2 font-semibold">All steps of this transaction</h2>
+          <Steps operations={tx.operations} />
+        </section>
+      )}
+    </div>
   )
 }

@@ -6,20 +6,28 @@ import {
   useNavigate,
   useRouter,
 } from "@tanstack/react-router"
-import { useEffect } from "react"
-import { Refused } from "@/components/decide"
+import { ChevronsUpDown, Inbox, Rows3 } from "lucide-react"
+import { useEffect, useState } from "react"
 import { Logo } from "@/components/logo"
 import { Loading, Problem } from "@/components/notice"
-import { ThemeToggle } from "@/components/theme-toggle"
+import type { Theme } from "@/components/theme"
+import { setTheme, theme } from "@/components/theme"
 import { Button } from "@/components/ui/button"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { ApiError, api } from "@/lib/api"
 import { sessionQuery, useWaiting } from "@/lib/queries"
 import { visible } from "@/lib/text"
 
 export const Route = createFileRoute("/_app")({ component: App })
-
-const nav =
-  "flex min-h-11 items-center border-b-4 border-transparent text-muted-foreground hover:text-foreground aria-[current=page]:border-foreground aria-[current=page]:font-semibold aria-[current=page]:text-foreground"
 
 function App() {
   const session = useQuery(sessionQuery)
@@ -37,7 +45,7 @@ function App() {
   if (signedOut) return null
   if (!session.data)
     return (
-      <main className="mx-auto max-w-5xl px-5 py-10">
+      <main className="grid h-dvh">
         {session.error ? (
           <Problem error={session.error} retry={() => void session.refetch()} />
         ) : (
@@ -46,26 +54,72 @@ function App() {
       </main>
     )
   return (
-    <>
+    <div className="flex h-dvh flex-col md:flex-row">
       <a
         href="#content"
-        className="sr-only focus:not-sr-only focus:absolute focus:bg-background focus:p-3"
+        className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:bg-background focus:p-3"
       >
         Skip to content
       </a>
-      <Header name={session.data.name} />
-      <main id="content" className="mx-auto max-w-5xl px-5 pt-10 pb-24">
-        <Refused />
+      <Sidebar name={session.data.name} />
+      <main
+        id="content"
+        tabIndex={-1}
+        className="flex min-h-0 min-w-0 flex-1 flex-col outline-none"
+      >
         <Outlet />
       </main>
-    </>
+    </div>
   )
 }
 
-function Header({ name }: { name: string }) {
-  const waiting = useWaiting()
+const place =
+  "flex h-8 items-center gap-2 rounded-md px-2 text-muted-foreground hover:bg-accent hover:text-foreground aria-[current=page]:bg-accent aria-[current=page]:font-medium aria-[current=page]:text-foreground pointer-coarse:h-11 [&_svg]:size-4"
+
+/** On the left, or a bar on top where there is no room for it. */
+function Sidebar({ name }: { name: string }) {
+  const waiting = useWaiting().data
+  const count = waiting?.items.length ?? 0
+  return (
+    <header className="flex shrink-0 flex-wrap items-center gap-1 border-b bg-sidebar px-2 py-1 md:w-56 md:flex-col md:flex-nowrap md:items-stretch md:border-r md:border-b-0 md:p-2">
+      <Link
+        to="/"
+        className="flex h-10 items-center rounded-md px-2 md:mb-2 pointer-coarse:h-11"
+        aria-label="makegood, start page"
+      >
+        <Logo />
+      </Link>
+      <nav
+        aria-label="Main"
+        className="order-last flex w-full gap-1 md:order-none md:flex-col"
+      >
+        <Link to="/" activeOptions={{ exact: true }} className={place}>
+          <Inbox aria-hidden="true" />
+          Inbox
+          {count > 0 && (
+            <span
+              className="rounded-sm bg-repair px-1.5 text-xs font-semibold text-on-repair tabular-nums md:ml-auto"
+              title="Questions that wait for a person"
+            >
+              {count}
+              {waiting?.more && "+"}
+            </span>
+          )}
+        </Link>
+        <Link to="/transactions" className={place}>
+          <Rows3 aria-hidden="true" />
+          Transactions
+        </Link>
+      </nav>
+      <Account name={name} />
+    </header>
+  )
+}
+
+function Account({ name }: { name: string }) {
   const client = useQueryClient()
   const navigate = useNavigate()
+  const [chosen, setChosen] = useState(theme)
   const signOut = useMutation({
     mutationFn: api.signOut,
     onSuccess: () => {
@@ -73,38 +127,44 @@ function Header({ name }: { name: string }) {
       client.clear()
     },
   })
-  const count = waiting.data?.items.length ?? 0
   return (
-    <header className="border-b">
-      <div className="mx-auto flex max-w-5xl flex-wrap items-center gap-x-4 px-5 sm:gap-x-8">
-        <Link to="/" className="py-3" aria-label="makegood, start page">
-          <Logo />
-        </Link>
-        <nav
-          aria-label="Main"
-          className="order-last flex w-full gap-6 sm:order-none sm:w-auto"
+    <DropdownMenu modal={false}>
+      <DropdownMenuTrigger asChild>
+        <Button
+          variant="ghost"
+          className="ml-auto max-w-40 px-2 md:mt-auto md:ml-0 md:max-w-none md:justify-between"
         >
-          <Link to="/" activeOptions={{ exact: true }} className={nav}>
-            Waiting for you{count > 0 && ` (${count})`}
-          </Link>
-          <Link to="/transactions" className={nav}>
-            All transactions
-          </Link>
-        </nav>
-        <div className="-mr-2 ml-auto flex items-center [&>button]:px-2 sm:[&>button]:px-4">
-          <ThemeToggle />
-          <Button
-            variant="ghost"
-            disabled={signOut.isPending}
-            onClick={() => signOut.mutate()}
-          >
-            Sign out
-            <span className="hidden text-muted-foreground lg:inline">
-              {visible(name)}
-            </span>
-          </Button>
-        </div>
-      </div>
-    </header>
+          <span className="truncate">{visible(name)}</span>
+          <ChevronsUpDown
+            aria-hidden="true"
+            className="text-muted-foreground"
+          />
+          <span className="sr-only">account and theme</span>
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent className="w-52">
+        <DropdownMenuLabel>Theme</DropdownMenuLabel>
+        <DropdownMenuRadioGroup
+          value={chosen}
+          onValueChange={(next) => {
+            setTheme(next as Theme)
+            setChosen(next as Theme)
+          }}
+        >
+          <DropdownMenuRadioItem value="light">Light</DropdownMenuRadioItem>
+          <DropdownMenuRadioItem value="dark">Dark</DropdownMenuRadioItem>
+          <DropdownMenuRadioItem value="system">
+            Same as this device
+          </DropdownMenuRadioItem>
+        </DropdownMenuRadioGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem
+          disabled={signOut.isPending}
+          onSelect={() => signOut.mutate()}
+        >
+          Sign out
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   )
 }

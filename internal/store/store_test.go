@@ -224,7 +224,7 @@ func TestDueAndList(t *testing.T) {
 	if len(list) != 1 || list[0].ID != "t1" {
 		t.Fatalf("%+v", list)
 	}
-	if list, _ = s.List(ListFilter{State: engine.Completed, Limit: 10}); len(list) != 0 {
+	if list, _ = s.List(ListFilter{States: []engine.TxState{engine.Completed}, Limit: 10}); len(list) != 0 {
 		t.Fatal("state filter ignored")
 	}
 	if list, _ = s.List(ListFilter{Owner: "o2", Limit: 10}); len(list) != 0 {
@@ -253,5 +253,56 @@ func TestDueInTheFarFuture(t *testing.T) {
 	must(t, err)
 	if len(ids) != 0 || !next.After(t0.AddDate(200, 0, 0)) {
 		t.Fatalf("due now %v, next %v", ids, next)
+	}
+}
+
+func TestListSearchSortCount(t *testing.T) {
+	s, _ := open(t)
+	for i, id := range []string{"t1", "t2", "t3", "t4"} {
+		tx := newTx(t, id, []string{"Beta", "alpha", "", "100%"}[i], "")
+		tx.Owner = []string{"o1", "o1", "O0", "o2"}[i]
+		if i < 3 { // t3 took 1 s, t2 2 s, t1 3 s; t4 is not finished
+			tx.State, tx.CompletedAt = engine.Completed, tx.CreatedAt.Add(time.Duration(3-i)*time.Second)
+		}
+		must(t, s.Create(tx, nil, time.Time{}))
+	}
+	done := []engine.TxState{engine.Completed, engine.Failed}
+	for _, c := range []struct {
+		f    ListFilter
+		want string
+	}{
+		{ListFilter{}, "t4 t3 t2 t1"},
+		{ListFilter{Sort: "created"}, "t1 t2 t3 t4"},
+		{ListFilter{Sort: "task"}, "t4 t2 t1 t3"},
+		{ListFilter{Sort: "-task"}, "t3 t1 t2 t4"},
+		{ListFilter{Sort: "client"}, "t3 t2 t1 t4"},
+		{ListFilter{Sort: "duration"}, "t3 t2 t1 t4"},
+		{ListFilter{Sort: "-duration"}, "t1 t2 t3 t4"},
+		{ListFilter{Offset: 1, Limit: 2}, "t3 t2"},
+		{ListFilter{States: done}, "t3 t2 t1"},
+		{ListFilter{From: "t2", Before: "t4"}, "t3 t2"},
+		{ListFilter{Search: "ALPH"}, "t2"},
+		{ListFilter{Search: "T3"}, "t3"},
+		{ListFilter{Search: "%"}, "t4"}, // not a wildcard
+		{ListFilter{Search: "SVC.b"}, "t4 t3 t2 t1"},
+		{ListFilter{Search: "nothing"}, ""},
+	} {
+		if c.f.Limit == 0 {
+			c.f.Limit = 10
+		}
+		list, err := s.List(c.f)
+		must(t, err)
+		var ids []string
+		for _, tx := range list {
+			ids = append(ids, tx.ID)
+		}
+		if got := strings.Join(ids, " "); got != c.want {
+			t.Errorf("%+v: %s, want %s", c.f, got, c.want)
+		}
+	}
+	n, err := s.Count(ListFilter{States: done, Search: "v"})
+	must(t, err)
+	if n[engine.Completed] != 3 || len(n) != 2 {
+		t.Errorf("%v", n)
 	}
 }

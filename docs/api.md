@@ -9,7 +9,7 @@ Bodies are JSON, up to 1 MiB. Unknown fields are refused.
 | Request | Who | Purpose |
 |---|---|---|
 | `POST /v1/transactions` | all | Begin, or submit with `operations` |
-| `GET /v1/transactions?state=&client=&before=&limit=` | all | List, newest first. `operations=true` includes their operations. `client` is for operators |
+| `GET /v1/transactions` | all | List, newest first. See [Listing](#listing) |
 | `GET /v1/transactions/{id}` | all | Show one |
 | `POST /v1/transactions/{id}/operations` | all | Run an operation in an interactive transaction |
 | `POST /v1/transactions/{id}/commit` | all | Finish. Body: `{"accept_failed": ["op2"]}` if needed |
@@ -52,6 +52,22 @@ The answer comes when the operation is finished, needs a person, or after 30 sec
 ### Decisions
 
 For operators, a transaction and its operations carry `decisions`: what a person can do at this moment. On a transaction they are `commit`, `compensate`, `pause` and `resume`. On an operation they are `approve`, `reject` and `retry`, or an `outcome` for `resolve`. `outputs` names the values that `applied` needs. A list has them only with `operations=true`. They can be out of date by the time you answer; makegood then refuses with `409`.
+
+### Listing
+
+`GET /v1/transactions` takes these, all optional:
+
+| Parameter | Meaning |
+|---|---|
+| `state` | One state, or several with commas: `failed,partially_failed` |
+| `q` | Part of the key, the ID, an operation's name or a metadata value |
+| `client` | One client. For operators; agents always see only their own |
+| `since`, `until` | When it was created, such as `2026-01-31T00:00:00Z`. `until` itself is not included |
+| `sort` | `created`, `task` (the key), `client` or `duration`, with `-` in front for the reverse. `-created` if left out |
+| `limit`, `offset` | Up to 500, 100 if left out, and how many to skip |
+| `before` | Only those older than this ID. To read everything, pass the last ID of each page: unlike `offset`, new transactions do not move the pages |
+| `operations=true` | Include their operations |
+| `counts=true` | Add `counts`: how many match in each state. It ignores `state` |
 
 ### Errors
 

@@ -73,6 +73,7 @@ export type Transaction = {
   metadata?: Record<string, string>
   created_at: string
   completed_at?: string
+  duration_ms?: number
   operations?: Operation[]
   decisions?: TxDecision[]
 }
@@ -83,6 +84,20 @@ export type HistoryEvent = {
   type: string
   time: string
   data?: Record<string, unknown>
+}
+
+export type Page = {
+  transactions: Transaction[]
+  /** How many there are per state, whatever states were asked for. */
+  counts?: Partial<Record<TxState, number>>
+}
+
+export type Filter = {
+  state?: string // one or more, with commas
+  client?: string
+  q?: string
+  since?: string
+  until?: string
 }
 
 export type Session = { name: string; clients: string[] }
@@ -130,20 +145,19 @@ export const api = {
     request<void>("POST", "/session", JSON.stringify({ token })),
   signOut: () => request<void>("DELETE", "/session"),
 
-  list: async (filter: {
-    state?: string
-    client?: string
-    before?: string
-    limit: number
-  }) => {
+  list: (
+    ask: Filter & {
+      before?: string
+      sort?: string
+      offset?: number
+      limit: number
+      counts?: boolean
+    }
+  ) => {
     const query = new URLSearchParams({ operations: "true" })
-    for (const [name, value] of Object.entries(filter))
+    for (const [name, value] of Object.entries(ask))
       if (value) query.set(name, String(value))
-    const page = await request<{ transactions: Transaction[] }>(
-      "GET",
-      `/v1/transactions?${query}`
-    )
-    return page.transactions
+    return request<Page>("GET", `/v1/transactions?${query}`)
   },
   get: (id: string) => request<Transaction>("GET", tx(id)),
   history: async (id: string) => {
