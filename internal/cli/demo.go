@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/alpkeskin/makegood/internal/fakeapi"
@@ -208,10 +209,9 @@ func child(ctx context.Context, cfgPath, address string) (stop func(), err error
 // demoNaive is what a program without a memory does: no reply, so try again.
 func demoNaive(say func(string, ...any)) (int, error) {
 	api := fakeapi.New()
-	first := true
+	var lost atomic.Bool
 	api.Applied = func(string, string) {
-		if first {
-			first = false
+		if !lost.Swap(true) {
 			panic(http.ErrAbortHandler) // the connection dies before the reply
 		}
 	}
