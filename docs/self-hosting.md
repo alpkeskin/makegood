@@ -53,7 +53,7 @@ It prints a first password, which alice has to replace when signing in. Admins a
 - People cannot start work, so nobody approves what they started.
 - For large amounts, `second_approval_above` in the [catalog](catalog.md) asks for two different people.
 - Changed rights count from the next click. Disabling an account or resetting its password ends its sessions. Accounts are not deleted, because the records name them.
-- After five wrong passwords for a name from one address, makegood makes that address wait, longer each time. Behind a proxy all people share one address.
+- After five wrong passwords for a name from one address, makegood makes that address wait, longer each time. Behind a proxy all people share one address, and a stranger could lock someone out, unless you set `trusted_proxy`. See [Security](#security).
 - Forgotten password: an admin resets it, or `makegood user password NAME` on the server. There is no reset by e-mail.
 
 **Audit log** in the web UI lists every decision of a person, with filters and CSV export. Admins also see changes to accounts there. Unlike the history of a transaction it has no checksums.
@@ -64,6 +64,7 @@ There is no single sign-on and no second factor yet.
 
 - Passwords are stored as salted PBKDF2 hashes. Anyone with the operator token has every right, including over accounts. Keep it on the server.
 - makegood listens on localhost by default and has no TLS. Without it, passwords can be read on the way. To reach it from other machines, put a TLS proxy in front and allow requests to take more than 30 seconds. Let it set `X-Forwarded-Proto: https` and pass the `Host` header on, so that the session cookie only travels over TLS and the web UI can tell its own requests from those of other sites.
+- Behind that proxy, set `trusted_proxy: true` in `makegood.yaml`. makegood then limits wrong passwords by the last address in `X-Forwarded-For`, so the proxy has to add the address of the client there. Leave it out if makegood can also be reached without the proxy, because anyone could then claim any address.
 - Do not give agents the API credentials as well. They could go around makegood.
 - Agents must not be able to read the operator token or `makegood.db`.
 - Inputs are stored in the database in plain form, including fields marked `sensitive`. Protect the file and its backups. makegood creates it readable only by its owner.
@@ -98,7 +99,7 @@ Every release is also an image for amd64 and arm64, with the web UI. It works in
 
 ```sh
 mkdir makegood
-docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/makegood:/data" ghcr.io/alpkeskin/makegood:v0.1.0 init
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/makegood:/data" ghcr.io/alpkeskin/makegood:v0.1.1 init
 ```
 
 In `makegood/makegood.yaml`, set `listen: 0.0.0.0:7979`, because localhost inside a container cannot be reached from outside. Then start it, here for this machine only:
@@ -106,7 +107,7 @@ In `makegood/makegood.yaml`, set `listen: 0.0.0.0:7979`, because localhost insid
 ```sh
 docker run -d --name makegood --restart unless-stopped --stop-timeout 60 \
   --user "$(id -u):$(id -g)" -v "$PWD/makegood:/data" --env-file credentials \
-  -p 127.0.0.1:7979:7979 ghcr.io/alpkeskin/makegood:v0.1.0
+  -p 127.0.0.1:7979:7979 ghcr.io/alpkeskin/makegood:v0.1.1
 docker exec makegood makegood user add alice --role admin
 ```
 
@@ -152,7 +153,7 @@ spec:
       securityContext: { runAsNonRoot: true, runAsUser: 65532, fsGroup: 65532 }
       containers:
         - name: makegood
-          image: ghcr.io/alpkeskin/makegood:v0.1.0
+          image: ghcr.io/alpkeskin/makegood:v0.1.1
           args: [serve, --config, /etc/makegood/makegood.yaml]
           envFrom: [{ secretRef: { name: makegood } }]
           ports: [{ containerPort: 7979 }]
