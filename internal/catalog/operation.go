@@ -53,6 +53,7 @@ func (c *Catalog) Operation(id, name string, input json.RawMessage) (engine.Oper
 	s := snapshot{Main: d}
 	if d.Check != nil {
 		s.Check = c.ops[d.Check.Operation]
+		op.IDOutput = strings.TrimPrefix(d.Check.Found, "output.")
 	}
 	if d.Compensate != nil {
 		s.Undo = c.ops[d.Compensate.Operation]

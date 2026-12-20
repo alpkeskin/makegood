@@ -131,6 +131,7 @@ type Operation struct {
 	Compensation  Policy          `json:"compensation"`
 	Definition    json.RawMessage `json:"definition,omitempty"` // opaque to the engine
 	Outputs       []string        `json:"outputs,omitempty"`    // names of the declared outputs
+	IDOutput      string          `json:"id_output,omitempty"`  // the output that names what it created, from the check's found
 	State         OpState         `json:"state"`
 	Prepared      bool            `json:"prepared,omitempty"`     // input is final
 	MaskedInput   [][]string      `json:"masked_input,omitempty"` // fields filled from sensitive outputs

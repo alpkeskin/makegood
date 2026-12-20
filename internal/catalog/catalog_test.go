@@ -459,3 +459,17 @@ func TestApprovalLooksInsideLists(t *testing.T) {
 		}
 	}
 }
+
+func TestIDOutputComesFromTheCheck(t *testing.T) {
+	c := design(t)
+	op, err := c.Operation("t1", "ticket.create", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if op.IDOutput != "id" {
+		t.Errorf("IDOutput %q", op.IDOutput)
+	}
+	if op, _ = c.Operation("r1", "payment.refund", nil); op.IDOutput != "" {
+		t.Errorf("without a check: %q", op.IDOutput)
+	}
+}

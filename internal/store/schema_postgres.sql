@@ -1,4 +1,4 @@
--- The same tables as SQLite version 2. JSON stays text, because the event hash
+-- The same tables as SQLite version 3. JSON stays text, because the event hash
 -- is computed over the exact text.
 CREATE TABLE makegood_meta (
   one     INTEGER PRIMARY KEY CHECK (one = 1),
@@ -89,4 +89,18 @@ CREATE TABLE cursors (
   data TEXT NOT NULL
 );
 
-INSERT INTO makegood_meta (one, version, epoch) VALUES (1, 2, 0);
+-- What makegood created, kept after retention erased the details.
+CREATE TABLE resources (
+  name           TEXT NOT NULL,
+  id             TEXT NOT NULL,
+  transaction_id TEXT NOT NULL,
+  operation_id   TEXT NOT NULL,
+  state          TEXT NOT NULL,   -- live or undone
+  updated_at     BIGINT NOT NULL, -- unix nanoseconds
+  checked_at     BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (transaction_id, operation_id)
+);
+CREATE INDEX resources_name ON resources (name, id);
+CREATE INDEX resources_due ON resources (name, checked_at);
+
+INSERT INTO makegood_meta (one, version, epoch) VALUES (1, 3, 0);

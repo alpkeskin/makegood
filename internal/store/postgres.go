@@ -16,7 +16,7 @@ import (
 //go:embed schema_postgres.sql
 var postgresSchema string
 
-const postgresVersion = 2
+const postgresVersion = 3
 
 // lockClass is the first half of the advisory lock's key; the second is the
 // schema, so that one makegood runs per schema.
