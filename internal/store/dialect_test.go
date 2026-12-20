@@ -17,4 +17,9 @@ func TestRebind(t *testing.T) {
 			t.Errorf("sqlite.q changed %q to %q", in, got)
 		}
 	}
+	for key := range sqlite.stmts {
+		if postgres.stmts[key] == "" {
+			t.Errorf("postgres has no statement %s", key)
+		}
+	}
 }

@@ -536,6 +536,9 @@ func (s *Store) Events(f EventFilter) ([]Event, error) {
 }
 
 func (s *Store) events(f EventFilter, each func(e Event, at, data string) error) error {
+	if f.Limit < 0 {
+		f.Limit = math.MaxInt64 // Postgres does not take -1 for no limit
+	}
 	return scan(s.db, func(row *sql.Rows) error {
 		var e Event
 		var at, data string

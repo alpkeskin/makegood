@@ -29,7 +29,15 @@ var sqliteStmts = map[string]string{
 	"lastEventSeq":  `SELECT coalesce(max(seq), 0) FROM sqlite_sequence WHERE name = 'events'`,
 }
 
-var postgresStmts = map[string]string{}
+var postgresStmts = map[string]string{
+	"jsonList":      `SELECT jsonb_array_elements_text(%s::jsonb)`,
+	"metadataMatch": `EXISTS (SELECT 1 FROM jsonb_each_text(t.data::jsonb -> 'metadata') AS m WHERE strpos(lower(m.value), lower(?4)) > 0)`,
+	"duration":      `(data::jsonb ->> 'completed_at')::timestamptz - (data::jsonb ->> 'created_at')::timestamptz`,
+	"erasable":      `SELECT id FROM transactions WHERE final = 1 AND erased = 0 AND (data::jsonb ->> 'completed_at')::timestamptz < ?::timestamptz ORDER BY id LIMIT ?`,
+	"eraseData":     `((data::jsonb - 'metadata' - 'reason' - 'held_reason' - 'accept_failed') || jsonb_build_object('erased_at', ?2::text))::text`,
+	"waitingSince":  `SELECT min(data::jsonb ->> 'waiting_since') FROM transactions WHERE final = 0 AND state IN ('WAITING', 'REQUIRES_ATTENTION')`,
+	"lastEventSeq":  `SELECT coalesce(pg_sequence_last_value(pg_get_serial_sequence('events', 'seq')::regclass), 0)`,
+}
 
 func (d *dialect) stmt(name string) string {
 	s, ok := d.stmts[name]

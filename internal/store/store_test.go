@@ -240,7 +240,11 @@ func TestFailedWriteChangesNothing(t *testing.T) {
 	s, _ := open(t)
 	tx := newTx(t, "t1", "", "")
 	must(t, s.Create(tx, tx.TakeEvents(), time.Time{}))
-	_, err := s.db.Exec(`PRAGMA query_only = 1`)
+	stop := `PRAGMA query_only = 1`
+	if s.Dialect() == "postgres" {
+		stop = `ALTER TABLE transactions ADD CONSTRAINT no_writes CHECK (false) NOT VALID`
+	}
+	_, err := s.db.Exec(stop)
 	must(t, err)
 	v := tx.Version
 	if s.Save(tx, nil, time.Time{}) == nil || tx.Version != v {
