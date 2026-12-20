@@ -1,7 +1,7 @@
 name: Release
 on:
   push: { tags: ["v*"] }
-permissions: { contents: write }
+permissions: { contents: write, packages: write }
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -13,6 +13,20 @@ jobs:
         with: { node-version: 22 }
       - run: go test -count=1 ./...
       - run: ./scripts/build.sh "$GITHUB_REF_NAME"
+      - name: Push the container image
+        run: |
+          image=ghcr.io/$GITHUB_REPOSITORY
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          latest="--tag $image:latest"
+          case $GITHUB_REF_NAME in *-*) latest= ;; esac # v1.0.0-rc.1 is not the latest
+          docker buildx create --use
+          docker buildx build --push --platform linux/amd64,linux/arm64 \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.version=$GITHUB_REF_NAME" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label org.opencontainers.image.licenses=Apache-2.0 \
+            --tag "$image:$GITHUB_REF_NAME" $latest .
+        env: { GH_TOKEN: "${{ github.token }}" }
       # A draft, so a person looks at it before anyone can download it.
       - run: gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag --generate-notes
         env: { GH_TOKEN: "${{ github.token }}" }

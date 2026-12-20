@@ -92,6 +92,28 @@ TimeoutStopSec=60
 WantedBy=multi-user.target
 ```
 
+### With Docker
+
+Every release is also an image for amd64 and arm64, with the web UI. It works in `/data`. This writes the configuration to `./makegood`:
+
+```sh
+mkdir makegood
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/makegood:/data" ghcr.io/alpkeskin/makegood:v0.1.0 init
+```
+
+In `makegood/makegood.yaml`, set `listen: 0.0.0.0:7979`, because localhost inside a container cannot be reached from outside. Then start it, here for this machine only:
+
+```sh
+docker run -d --name makegood --restart unless-stopped --stop-timeout 60 \
+  --user "$(id -u):$(id -g)" -v "$PWD/makegood:/data" --env-file credentials \
+  -p 127.0.0.1:7979:7979 ghcr.io/alpkeskin/makegood:v0.1.0
+docker exec makegood makegood user add alice --role admin
+```
+
+`credentials` has the environment variables that your catalog names, one `NAME=value` per line. `--stop-timeout` does what `TimeoutStopSec` does above.
+
+### Stopping and logs
+
 On `SIGTERM` makegood starts nothing new and waits for calls in progress, up to their timeout. Set `TimeoutStopSec` above your longest one. If it is killed anyway, those calls are unknown at the next start and are settled by the usual rules.
 
 Logs are JSON lines on standard error. Each line about a transaction has `transaction_id`, and `operation_id` where it applies.

@@ -75,6 +75,8 @@ go install github.com/alpkeskin/makegood/cmd/makegood@latest
 makegood demo
 ```
 
+Or without Go: `docker run --rm ghcr.io/alpkeskin/makegood demo`.
+
 The demo really kills makegood in the middle of that refund, starts it again and counts the refunds: one with makegood, two with a plain retry. It needs no account and no configuration.
 
 <details>
@@ -183,6 +185,6 @@ Read [guarantees and limits](docs/guarantees.md) before you trust it with action
 
 ## Status
 
-Version 0.1 is in development. The catalog, the API and the database can still change.
+makegood is young. Until version 1.0, the catalog, the API and the database can still change.
 
 Contributions are welcome; start with [CONTRIBUTING.md](CONTRIBUTING.md). makegood is licensed under [Apache-2.0](LICENSE).
