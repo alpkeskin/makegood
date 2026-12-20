@@ -117,8 +117,18 @@ func (t dbtx) QueryRow(query string, args ...any) *sql.Row {
 
 // begin opens a write transaction. Every write goes through it.
 func (s *Store) begin() (dbtx, error) {
-	q, err := s.db.DB.Begin()
-	return dbtx{q, s.db.d}, err
+	b, err := s.db.DB.Begin()
+	if err != nil {
+		return dbtx{}, err
+	}
+	q := dbtx{b, s.db.d}
+	if s.db.d == postgres {
+		if err := s.fence(q); err != nil {
+			b.Rollback()
+			return dbtx{}, err
+		}
+	}
+	return q, nil
 }
 
 // one runs a single write statement in its own transaction.

@@ -3,6 +3,7 @@ package store
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -18,6 +19,9 @@ var t0 = time.Date(2026, 1, 1, 0, 0, 0, 123456789, time.UTC)
 func open(t *testing.T) (*Store, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "a b?#%.db")
+	if os.Getenv("MAKEGOOD_TEST_POSTGRES") != "" {
+		path = pgURL(t)
+	}
 	s, err := Open(path)
 	if err != nil {
 		t.Fatal(err)

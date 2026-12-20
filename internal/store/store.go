@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -46,11 +47,23 @@ func (e *UniqueTaken) Error() string {
 	return fmt.Sprintf("another %s for the same target already ran or is running", e.Name)
 }
 
-type Store struct{ db conn }
+type Store struct {
+	db conn
+
+	// Postgres only
+	lock     *sql.Conn // holds the advisory lock
+	epoch    int64
+	lost     chan struct{}
+	loseOnce sync.Once
+	stop     chan struct{}
+}
 
 // Open opens or creates the database and locks it for this process. The lock
 // disappears with the process, so a crash never leaves it behind.
 func Open(path string) (*Store, error) {
+	if strings.HasPrefix(path, "postgres://") || strings.HasPrefix(path, "postgresql://") {
+		return openPostgres(path)
+	}
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
@@ -72,7 +85,7 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	s := &Store{db: conn{db, sqlite}}
+	s := &Store{db: conn{db, sqlite}, lost: make(chan struct{}), stop: make(chan struct{})}
 	if err := s.init(); err != nil {
 		db.Close()
 		if strings.Contains(err.Error(), "SQLITE_BUSY") || strings.Contains(err.Error(), "locked") {
@@ -105,7 +118,20 @@ func (s *Store) init() error {
 	return fmt.Errorf("the database has version %d, this makegood knows version %d", v, schemaVersion)
 }
 
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error {
+	close(s.stop)
+	if s.lock != nil {
+		s.lock.Close() // ends the session, which gives up the lock
+	}
+	return s.db.Close()
+}
+
+// Lost is closed when this process no longer owns the database: its lock's
+// connection died, or another process took over. Never for SQLite.
+func (s *Store) Lost() <-chan struct{} { return s.lost }
+
+// Dialect is "sqlite" or "postgres".
+func (s *Store) Dialect() string { return s.db.d.name }
 
 func dueValue(t time.Time) any {
 	if t.IsZero() {
