@@ -106,18 +106,14 @@ func TestNotifyConfig(t *testing.T) {
 	path := filepath.Join(dir, "makegood.yaml")
 	base, _ := os.ReadFile(path)
 	const public = "public_url: https://mg.example.com\n"
-	mail := "type: email, smtp: \"mail.example.com:587\", from: mg@example.com"
 	for body, want := range map[string]string{
-		public + "notify: [{ name: a, type: slack, url: env:MG_HOOK, operations: [\"payment.*\"], remind_after: 4h }]": "",
-		public + "notify: [{ name: a, " + mail + ", to: [a@example.com] }]":                                            "",
-		"notify: [{ name: a, type: slack, url: env:MG_HOOK }]":                                                         "public_url",
-		public + "notify: [{ name: a, type: slack, url: \"https://hooks.example.com/x\" }]":                            "file: or env:",
-		public + "notify: [{ name: a, type: slack, url: env:MG_EMPTY }]":                                               "is empty",
-		public + "notify: [{ name: a, type: sms }]":                                                                    "type must be",
-		public + "notify: [{ name: a, type: slack, url: env:MG_HOOK, remind_after: 5s }]":                              "at least 1m",
-		public + "notify: [{ name: a, type: slack, url: env:MG_HOOK, operations: [x.y] }]":                             "no operation",
-		public + "notify: [{ name: a, " + mail + ", to: [\"A <a@example.com>\"] }]":                                    "plain mail address",
-		public + "notify: [{ name: a, " + mail + " }]":                                                                 "to is empty",
+		public + "notify: [{ name: a, url: env:MG_HOOK, operations: [\"payment.*\"], remind_after: 4h }]": "",
+		"notify: [{ name: a, url: env:MG_HOOK }]":                                                         "public_url",
+		public + "notify: [{ name: a, url: \"https://hooks.example.com/x\" }]":                            "file: or env:",
+		public + "notify: [{ name: a, url: env:MG_EMPTY }]":                                               "does not hold",
+		public + "notify: [{ name: a, url: env:MG_HOOK, secret: env:MG_EMPTY }]":                          "is empty",
+		public + "notify: [{ name: a, url: env:MG_HOOK, remind_after: 5s }]":                              "at least 1m",
+		public + "notify: [{ name: a, url: env:MG_HOOK, operations: [x.y] }]":                             "no operation",
 		"retention_days: -1": "retention_days",
 	} {
 		write(t, path, string(base)+body+"\n")

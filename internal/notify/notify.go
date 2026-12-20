@@ -6,8 +6,10 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -27,14 +29,10 @@ const (
 // Channel is one place to send messages to.
 type Channel struct {
 	Name        string
-	Type        string // slack, webhook or email
+	Type        string // slack or webhook
 	URL         string
-	Secret      string // signs what a webhook gets
-	To          []string
-	From        string
-	SMTP        string // host:port
-	User        string
-	Password    string
+	Secret      string        // signs what a webhook gets
+	Link        string        // where people reach makegood
 	Operations  []string      // patterns; empty means all
 	RemindAfter time.Duration // zero for never
 }
@@ -65,48 +63,93 @@ type channel struct {
 	cursor store.Cursor
 	pos    int64     // read so far without finding anything to send
 	looked time.Time // for old questions
+	stop   func()    // ends its work and waits for that; nil when it does not run
 }
 
 type Notifier struct {
 	store    *store.Store
-	link     string // where people reach makegood
+	mu       sync.Mutex // for the two below
 	channels []*channel
+	ctx      context.Context // nil unless Run works
 	now      func() time.Time
 	log      *slog.Logger
 }
 
-func New(st *store.Store, publicURL string, channels []Channel, now func() time.Time, log *slog.Logger) (*Notifier, error) {
-	n := &Notifier{store: st, link: publicURL, now: now, log: log}
-	for _, c := range channels {
-		cursor, err := st.Cursor(c.Name)
+// New takes the webhooks of the configuration. The Slack channels are in the
+// database, because admins manage them in the web UI.
+func New(st *store.Store, webhooks []Channel, now func() time.Time, log *slog.Logger) (*Notifier, error) {
+	n := &Notifier{store: st, now: now, log: log}
+	saved, err := st.Channels()
+	if err != nil {
+		return nil, err
+	}
+	for _, s := range saved {
+		webhooks = append(webhooks, slack(s))
+	}
+	for _, w := range webhooks {
+		if n.find(w.Name) >= 0 {
+			return nil, fmt.Errorf("%s is both a Slack channel and a webhook in the configuration; rename the webhook", w.Name)
+		}
+		c, err := n.load(w)
 		if err != nil {
 			return nil, err
 		}
-		n.channels = append(n.channels, &channel{Channel: c, cursor: cursor, pos: cursor.Seq})
+		n.channels = append(n.channels, c)
 	}
 	return n, nil
 }
 
+func (n *Notifier) load(c Channel) (*channel, error) {
+	cursor, err := n.store.Cursor(c.Name)
+	return &channel{Channel: c, cursor: cursor, pos: cursor.Seq}, err
+}
+
 // Run works until ctx ends. One slow channel does not hold up the others.
 func (n *Notifier) Run(ctx context.Context) {
-	var all sync.WaitGroup
+	n.mu.Lock()
+	n.ctx = ctx
 	for _, c := range n.channels {
-		all.Go(func() {
-			tick := time.NewTicker(every)
-			defer tick.Stop()
-			for {
-				if err := n.pass(ctx, c); err != nil && ctx.Err() == nil {
-					n.log.Error("notifications", "channel", c.Name, "error", err)
-				}
-				select {
-				case <-tick.C:
-				case <-ctx.Done():
-					return
-				}
-			}
-		})
+		n.launch(c)
 	}
-	all.Wait()
+	n.mu.Unlock()
+	<-ctx.Done()
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.ctx = nil
+	for _, c := range n.channels {
+		c.halt()
+	}
+}
+
+// launch needs n.mu.
+func (n *Notifier) launch(c *channel) {
+	if n.ctx == nil {
+		return
+	}
+	ctx, cancel := context.WithCancel(n.ctx)
+	done := make(chan struct{})
+	c.stop = func() { cancel(); <-done }
+	go func() {
+		defer close(done)
+		tick := time.NewTicker(every)
+		defer tick.Stop()
+		for ctx.Err() == nil {
+			if err := n.pass(ctx, c); err != nil && ctx.Err() == nil {
+				n.log.Error("notifications", "channel", c.Name, "error", err)
+			}
+			select {
+			case <-tick.C:
+			case <-ctx.Done():
+			}
+		}
+	}()
+}
+
+func (c *channel) halt() {
+	if c.stop != nil {
+		c.stop()
+		c.stop = nil
+	}
 }
 
 type key struct{ tx, op string }
@@ -245,7 +288,7 @@ func (n *Notifier) questions(c *channel, tx *engine.Transaction) (out []Question
 		return nil
 	}
 	q := Question{TransactionID: tx.ID, Task: service.Clean(tx.Key), Client: service.Clean(tx.Owner), WaitingSince: tx.WaitingSince,
-		Link: n.link + "/transactions/" + tx.ID}
+		Link: c.Link + "/transactions/" + tx.ID}
 	mine := func(op engine.Operation) bool {
 		return len(c.Operations) == 0 || service.Matches(c.Operations, op.Name)
 	}
@@ -299,39 +342,64 @@ func (n *Notifier) keep(c *channel, next store.Cursor) error {
 type Status struct {
 	Name        string    `json:"name"`
 	Type        string    `json:"type"`
-	To          []string  `json:"to,omitempty"`
 	Operations  []string  `json:"operations,omitempty"`
 	RemindAfter string    `json:"remind_after,omitempty"`
+	Link        string    `json:"link"`
+	AddressEnd  string    `json:"address_end,omitempty"` // to tell one Slack webhook from another
 	DeliveredAt time.Time `json:"delivered_at,omitzero"`
 	Failures    int       `json:"failures"` // in a row
 	Error       string    `json:"error,omitempty"`
 	NextAt      time.Time `json:"next_at,omitzero"`
 }
 
+func (c *channel) status() Status {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s := Status{Name: c.Name, Type: c.Type, Operations: c.Operations, Link: c.Link, DeliveredAt: c.cursor.DeliveredAt,
+		Failures: c.cursor.Attempts, Error: c.cursor.Error, NextAt: c.cursor.NextAt}
+	if c.Type == "slack" {
+		s.AddressEnd = c.URL[max(0, len(c.URL)-4):]
+	}
+	if c.RemindAfter > 0 {
+		s.RemindAfter = c.RemindAfter.String() // 4h0m0s
+		if strings.HasSuffix(s.RemindAfter, "m0s") {
+			s.RemindAfter = strings.TrimSuffix(s.RemindAfter, "0s")
+		}
+		if strings.HasSuffix(s.RemindAfter, "h0m") {
+			s.RemindAfter = strings.TrimSuffix(s.RemindAfter, "0m")
+		}
+	}
+	return s
+}
+
 func (n *Notifier) Status() []Status {
+	n.mu.Lock()
+	defer n.mu.Unlock()
 	out := []Status{}
 	for _, c := range n.channels {
-		c.mu.Lock()
-		s := Status{Name: c.Name, Type: c.Type, To: c.To, Operations: c.Operations, DeliveredAt: c.cursor.DeliveredAt,
-			Failures: c.cursor.Attempts, Error: c.cursor.Error, NextAt: c.cursor.NextAt}
-		c.mu.Unlock()
-		if c.RemindAfter > 0 {
-			s.RemindAfter = c.RemindAfter.String()
-		}
-		out = append(out, s)
+		out = append(out, c.status())
 	}
+	slices.SortFunc(out, func(a, b Status) int { return strings.Compare(a.Name, b.Name) })
 	return out
 }
 
-// ErrNoChannel means that the configuration has no channel with this name.
-var ErrNoChannel = errors.New("there is no such channel")
-
 // Test sends a message that says it is a test.
-func (n *Notifier) Test(ctx context.Context, name string) error {
-	for _, c := range n.channels {
-		if c.Name == name {
-			return c.send(ctx, Message{ID: rand.Text(), Type: "test", Questions: []Question{}})
-		}
+func (n *Notifier) Test(ctx context.Context, who service.Identity, name string) error {
+	if err := service.OnlyAdmins(who); err != nil {
+		return err
 	}
-	return ErrNoChannel
+	n.mu.Lock()
+	i := n.find(name)
+	var c Channel
+	if i >= 0 {
+		c = n.channels[i].Channel
+	}
+	n.mu.Unlock()
+	if i < 0 {
+		return refuse("channel_not_found", "there is no channel called "+name)
+	}
+	if err := c.send(ctx, Message{ID: rand.Text(), Type: "test", Questions: []Question{}}); err != nil {
+		return refuse("delivery_failed", "the test message did not arrive: "+err.Error())
+	}
+	return nil
 }

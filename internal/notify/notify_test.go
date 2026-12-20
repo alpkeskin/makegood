@@ -1,25 +1,24 @@
 package notify
 
 import (
-	"bufio"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/alpkeskin/makegood/internal/engine"
+	"github.com/alpkeskin/makegood/internal/service"
 	"github.com/alpkeskin/makegood/internal/store"
 )
 
@@ -57,8 +56,8 @@ func newWorld(t *testing.T) *world {
 
 func (w *world) start(c Channel) *Notifier {
 	w.t.Helper()
-	c.Name, c.URL = "ops", w.url
-	n, err := New(w.st, "https://mg.test", []Channel{c}, func() time.Time { return w.now }, slog.New(slog.DiscardHandler))
+	c.Name, c.URL, c.Link = "ops", w.url, "https://mg.test"
+	n, err := New(w.st, []Channel{c}, func() time.Time { return w.now }, slog.New(slog.DiscardHandler))
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -156,7 +155,7 @@ func TestUnreachableDoesNotShowTheAddress(t *testing.T) {
 	w := newWorld(t)
 	w.url = "http://127.0.0.1:1/secret-path"
 	n := w.start(Channel{Type: "slack"})
-	if err := n.Test(context.Background(), "ops"); err == nil || strings.Contains(err.Error(), "secret-path") {
+	if err := n.Test(context.Background(), boss, "ops"); err == nil || strings.Contains(err.Error(), "secret-path") {
 		t.Error(err)
 	}
 }
@@ -185,6 +184,120 @@ func TestReminders(t *testing.T) {
 	}
 }
 
+var boss = service.Identity{Name: "ann", Role: service.Admin}
+
+type viaTest struct{ to string }
+
+func (v viaTest) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Host != "hooks.slack.com" {
+		return nil, fmt.Errorf("a request to %s", r.URL.Host)
+	}
+	to, _ := url.Parse(v.to)
+	r = r.Clone(r.Context())
+	r.URL.Scheme, r.URL.Host = to.Scheme, to.Host
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+func TestManageSlack(t *testing.T) {
+	w := newWorld(t)
+	client.Transport = viaTest{w.url}
+	t.Cleanup(func() { client.Transport = nil })
+	n, err := New(w.st, []Channel{{Name: "pager", Type: "webhook", URL: w.url}}, func() time.Time { return w.now }, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := func(s string) *string { return &s }
+	names := []string{"payment.refund", "mail.send"}
+	good := SlackChange{URL: p("https://hooks.slack.com/services/T0/B0/abcdefgh"), Link: p("https://mg.test/"), RemindAfter: p("4h"), Operations: &[]string{"payment.*"}}
+	with := func(change func(*SlackChange)) SlackChange { c := good; change(&c); return c }
+	for what, c := range map[string]SlackChange{
+		"no address":      with(func(c *SlackChange) { c.URL = nil }),
+		"inner network":   with(func(c *SlackChange) { c.URL = p("http://169.254.169.254/services/T0/B0/abcdefgh") }),
+		"lookalike":       with(func(c *SlackChange) { c.URL = p("https://hooks.slack.com.evil.test/services/T0/B0/abcdefgh") }),
+		"hidden host":     with(func(c *SlackChange) { c.URL = p("https://hooks.slack.com@evil.test/services/T0/B0/abcdefgh") }),
+		"other port":      with(func(c *SlackChange) { c.URL = p("https://hooks.slack.com:8443/services/T0/B0/abcdefgh") }),
+		"no link":         with(func(c *SlackChange) { c.Link = nil }),
+		"script link":     with(func(c *SlackChange) { c.Link = p("javascript:alert(1)") }),
+		"too often":       with(func(c *SlackChange) { c.RemindAfter = p("5s") }),
+		"wrong operation": with(func(c *SlackChange) { c.Operations = &[]string{"paymnt.*"} }),
+	} {
+		if _, err := n.AddSlack(boss, "x", c, names); err == nil {
+			t.Errorf("%s was accepted", what)
+		}
+	}
+	for _, name := range []string{"", "../x", "a\nb", "pager"} {
+		if _, err := n.AddSlack(boss, name, good, names); err == nil {
+			t.Errorf("the name %q was accepted", name)
+		}
+	}
+	if _, err := n.AddSlack(service.Identity{Name: "bob", Role: service.Approver}, "x", good, names); err == nil {
+		t.Error("an approver added a channel")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	ran := make(chan struct{})
+	go func() { n.Run(ctx); close(ran) }()
+	s, err := n.AddSlack(boss, "#approvals", good, names)
+	if err != nil || s.AddressEnd != "efgh" || s.RemindAfter != "4h" || s.Link != "https://mg.test" {
+		t.Fatalf("%+v %v", s, err)
+	}
+	if err := n.Test(ctx, boss, "#approvals"); err != nil {
+		t.Error(err)
+	}
+	if s, err = n.ChangeSlack(boss, "#approvals", SlackChange{RemindAfter: p(""), Operations: &[]string{}}, names); err != nil || s.RemindAfter != "" || s.AddressEnd != "efgh" || len(s.Operations) != 0 {
+		t.Errorf("%+v %v", s, err)
+	}
+	if _, err := n.ChangeSlack(boss, "pager", SlackChange{}, names); err == nil {
+		t.Error("a webhook of the configuration was changed")
+	}
+	cancel()
+	<-ran
+
+	// After a restart it is still there, until someone removes it.
+	again := func() *Notifier {
+		n, err := New(w.st, nil, func() time.Time { return w.now }, slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	n = again()
+	if list := n.Status(); len(list) != 1 || list[0].Name != "#approvals" {
+		t.Fatalf("%+v", list)
+	}
+	if _, err := New(w.st, []Channel{{Name: "#approvals", Type: "webhook"}}, time.Now, slog.New(slog.DiscardHandler)); err == nil {
+		t.Error("two channels have the same name")
+	}
+	w.ask("a", "payment.refund")
+	if c, _ := w.st.Cursor("#approvals"); c.Seq != 0 {
+		t.Fatalf("%+v", c)
+	}
+	if err := n.RemoveSlack(boss, "#approvals"); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := w.st.Cursor("#approvals"); err != nil || !c.DeliveredAt.IsZero() || c.Seq == 0 {
+		t.Errorf("its position was kept: %+v %v", c, err)
+	}
+	if list := again().Status(); len(list) != 0 {
+		t.Errorf("%+v", list)
+	}
+	entries, _, err := w.st.AuditLog(store.AuditFilter{Accounts: true, Limit: 10})
+	if err != nil || len(entries) != 3 || entries[0].Type != "channel.removed" || strings.Contains(fmt.Sprint(entries), "hooks.slack") {
+		t.Errorf("%+v %v", entries, err)
+	}
+}
+
+func TestSlackSaysWhy(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(404)
+		fmt.Fprint(w, "no_service")
+	}))
+	defer s.Close()
+	if err := (&Channel{Type: "slack", URL: s.URL}).send(context.Background(), Message{Type: "test"}); err == nil || !strings.Contains(err.Error(), "no_service") {
+		t.Error(err)
+	}
+}
+
 func TestSlackText(t *testing.T) {
 	w := newWorld(t)
 	n := w.start(Channel{Type: "slack"})
@@ -198,63 +311,5 @@ func TestSlackText(t *testing.T) {
 	_ = json.Unmarshal([]byte(w.raw[0]), &body)
 	if want := "*1 question waits for a person*\n<https://mg.test/transactions/a|Approve payment.refund>: &lt;!channel&gt; &amp; ?x, started by bot"; body.Text != want {
 		t.Errorf("%q", body.Text)
-	}
-}
-
-func TestMail(t *testing.T) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	seen := make(chan string, 1)
-	go func() {
-		conn, err := l.Accept()
-		if err != nil {
-			return
-		}
-		defer conn.Close()
-		in := bufio.NewReader(conn)
-		var all strings.Builder
-		fmt.Fprint(conn, "220 test\r\n")
-		for data := false; ; {
-			line, err := in.ReadString('\n')
-			if err != nil {
-				break
-			}
-			all.WriteString(line)
-			switch {
-			case data && line == ".\r\n":
-				data = false
-				fmt.Fprint(conn, "250 ok\r\n")
-			case data:
-			case line == "DATA\r\n":
-				data = true
-				fmt.Fprint(conn, "354 go\r\n")
-			case line == "QUIT\r\n":
-				fmt.Fprint(conn, "221 bye\r\n")
-				seen <- all.String()
-				return
-			default:
-				fmt.Fprint(conn, "250 ok\r\n")
-			}
-		}
-	}()
-	c := &channel{Channel: Channel{Type: "email", SMTP: l.Addr().String(), From: "mg@example.com", To: []string{"a@example.com", "b@example.com"}}}
-	m := Message{Type: "questions", Questions: []Question{{Kind: "approval", Operation: "payment.refund", Task: "görev", Client: "bot", Link: "https://mg.test/transactions/a"}}}
-	if err := c.send(context.Background(), m); err != nil {
-		t.Fatal(err)
-	}
-	mail := <-seen
-	for _, want := range []string{"RCPT TO:<a@example.com>", "RCPT TO:<b@example.com>", "Subject: makegood: 1 question waits for a person\r\n"} {
-		if !strings.Contains(mail, want) {
-			t.Errorf("%q is missing in %s", want, mail)
-		}
-	}
-	_, rest, _ := strings.Cut(mail, "\r\n\r\n")
-	body, _, _ := strings.Cut(rest, "\r\n.\r\n")
-	text, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(body, "\r\n", ""))
-	if err != nil || !strings.Contains(string(text), "Approve payment.refund: görev, started by bot\r\nhttps://mg.test/transactions/a") {
-		t.Errorf("%q %v", text, err)
 	}
 }

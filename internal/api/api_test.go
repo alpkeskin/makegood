@@ -72,7 +72,7 @@ func newServer(t *testing.T) *server {
 		"tok-view": {Name: "eve", Role: service.Viewer}, "tok-pay": {Name: "pat", Role: service.Approver, Operations: []string{"tick*"}},
 		"tok-any": {Name: "ann", Role: service.Approver},
 	}, st, log)
-	n, err := notify.New(st, "", nil, time.Now, log)
+	n, err := notify.New(st, nil, time.Now, log)
 	if err != nil {
 		t.Fatal(err)
 	}

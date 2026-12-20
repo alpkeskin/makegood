@@ -110,3 +110,26 @@ func TestManagePeople(t *testing.T) {
 		t.Errorf("a viewer sees changes to accounts: %s", r.Body)
 	}
 }
+
+func TestManageChannels(t *testing.T) {
+	s := newServer(t)
+	const slack = `{"name":"#refunds","url":"https://hooks.slack.com/services/T0/B0/topsecret","link":"https://mg.test","operations":["payment.*"],"remind_after":"4h"}`
+	s.want(s.do("tok-any", "POST", "/v1/channels", slack), 403, "forbidden")
+	s.want(s.do("tok-op", "POST", "/v1/channels", strings.Replace(slack, "hooks.slack.com", "10.0.0.1", 1)), 400, "invalid_request")
+	s.want(s.do("tok-op", "POST", "/v1/channels", slack), 201, "")
+	s.want(s.do("tok-op", "POST", "/v1/channels", slack), 409, "name_taken")
+	r := s.want(s.do("tok-op", "GET", "/v1/channels", ""), 200, "")
+	if r.get("channels.0.address_end") != "cret" || strings.Contains(r.Body, "topsecret") || r.get("operations.0") == nil {
+		t.Errorf("channels %s", r.Body)
+	}
+	s.want(s.do("tok-any", "GET", "/v1/channels", ""), 403, "forbidden")
+	if r := s.want(s.do("tok-op", "PATCH", "/v1/channels/%23refunds", `{"operations":[]}`), 200, ""); r.get("operations") != nil || r.get("remind_after") != "4h" {
+		t.Error(r.Body)
+	}
+	s.want(s.do("tok-any", "DELETE", "/v1/channels/%23refunds", ""), 403, "forbidden")
+	s.want(s.do("tok-op", "DELETE", "/v1/channels/%23refunds", ""), 200, "")
+	s.want(s.do("tok-op", "POST", "/v1/channels/%23refunds/test", "{}"), 404, "channel_not_found")
+	if r := s.want(s.do("tok-view", "GET", "/v1/audit", ""), 200, ""); r.get("total") != 0.0 {
+		t.Errorf("a viewer sees changes to channels: %s", r.Body)
+	}
+}

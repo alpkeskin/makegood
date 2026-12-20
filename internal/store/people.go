@@ -53,12 +53,17 @@ func (s *Store) SaveUser(u *User, note *AuditEntry) error {
 	if err != nil {
 		return err
 	}
+	return s.noted(note, `INSERT INTO users (name, data) VALUES (?, ?) ON CONFLICT DO UPDATE SET data = excluded.data`, u.Name, string(data))
+}
+
+// noted makes a change together with its record in the audit log.
+func (s *Store) noted(note *AuditEntry, query string, args ...any) error {
 	q, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer q.Rollback()
-	if _, err := q.Exec(`INSERT INTO users (name, data) VALUES (?, ?) ON CONFLICT DO UPDATE SET data = excluded.data`, u.Name, string(data)); err != nil {
+	if _, err := q.Exec(query, args...); err != nil {
 		return err
 	}
 	if note != nil {
@@ -69,7 +74,7 @@ func (s *Store) SaveUser(u *User, note *AuditEntry) error {
 	return q.Commit()
 }
 
-// AuditEntry is a decision of a person, or a change to an account.
+// AuditEntry is a decision of a person, or a change to accounts or channels.
 type AuditEntry struct {
 	Seq           int64          `json:"id"`
 	Time          time.Time      `json:"time"`
@@ -97,7 +102,7 @@ type AuditFilter struct {
 	Types        []string
 	Search       string // part of the task, the transaction's ID or the operation's name
 	Since, Until time.Time
-	Accounts     bool // also changes to accounts
+	Accounts     bool // also changes to accounts and channels
 	Limit        int
 	Offset       int
 }
@@ -147,6 +152,42 @@ func (s *Store) AuditPeople(accounts bool) ([]string, error) {
 		out = []string{}
 	}
 	return out, err
+}
+
+// Channel is a Slack channel that gets notifications.
+type Channel struct {
+	Name        string        `json:"name"`
+	URL         string        `json:"url"`
+	Link        string        `json:"link"`
+	Operations  []string      `json:"operations,omitempty"`
+	RemindAfter time.Duration `json:"remind_after,omitempty"`
+}
+
+func (s *Store) Channels() ([]Channel, error) {
+	var out []Channel
+	err := scan(s.db, func(row *sql.Rows) error {
+		var c Channel
+		if err := scanJSON(row, &c); err != nil {
+			return err
+		}
+		out = append(out, c)
+		return nil
+	}, `SELECT data FROM channels ORDER BY name`)
+	return out, err
+}
+
+func (s *Store) SaveChannel(c Channel, note AuditEntry) error {
+	data, err := json.Marshal(c)
+	if err != nil {
+		return err
+	}
+	return s.noted(&note, `INSERT INTO channels (name, data) VALUES (?, ?) ON CONFLICT DO UPDATE SET data = excluded.data`, c.Name, string(data))
+}
+
+// RemoveChannel also forgets how far it had read, so that a new one with the
+// same name starts afresh.
+func (s *Store) RemoveChannel(name string, note AuditEntry) error {
+	return s.noted(&note, `DELETE FROM channels WHERE name = ?1; DELETE FROM cursors WHERE name = ?1`, name)
 }
 
 // Cursor is how far a notification channel has read the events, and how it went.

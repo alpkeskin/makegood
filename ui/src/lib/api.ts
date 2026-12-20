@@ -150,14 +150,22 @@ export type AuditFilter = Pick<Filter, "q" | "since" | "until"> & {
 
 export type Channel = {
   name: string
-  type: "slack" | "webhook" | "email"
-  to?: string[]
+  /** Slack is managed here, webhooks in the configuration file. */
+  type: "slack" | "webhook"
   operations?: string[]
   remind_after?: string
+  link: string
+  address_end?: string
   delivered_at?: string
   failures: number
   error?: string
   next_at?: string
+}
+export type SlackChange = {
+  url?: string
+  link?: string
+  operations?: string[]
+  remind_after?: string
 }
 
 /** A refusal by makegood, or status 0 when it cannot be reached. */
@@ -202,6 +210,7 @@ function query(ask: Record<string, string | number | boolean | undefined>) {
   return params
 }
 
+const channel = (name: string) => `/v1/channels/${encodeURIComponent(name)}`
 const user = (name: string) => `/v1/users/${encodeURIComponent(name)}`
 const tx = (id: string) => `/v1/transactions/${encodeURIComponent(id)}`
 
@@ -261,13 +270,18 @@ export const api = {
   resetPassword: (name: string) =>
     request<{ password: string }>("POST", `${user(name)}/password`, "{}"),
 
-  channels: () => request<{ channels: Channel[] }>("GET", "/v1/channels"),
-  testChannel: (name: string) =>
-    request<unknown>(
-      "POST",
-      `/v1/channels/${encodeURIComponent(name)}/test`,
-      "{}"
+  channels: () =>
+    request<{ channels: Channel[]; operations: string[] }>(
+      "GET",
+      "/v1/channels"
     ),
+  addSlack: (made: SlackChange & { name: string }) =>
+    request<Channel>("POST", "/v1/channels", JSON.stringify(made)),
+  changeSlack: (name: string, change: SlackChange) =>
+    request<Channel>("PATCH", channel(name), JSON.stringify(change)),
+  removeSlack: (name: string) => request<unknown>("DELETE", channel(name)),
+  testChannel: (name: string) =>
+    request<unknown>("POST", `${channel(name)}/test`, "{}"),
 
   decide: (id: string, decision: TxDecision) =>
     request<Transaction>("POST", `${tx(id)}/${decision}`, "{}"),

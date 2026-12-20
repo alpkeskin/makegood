@@ -23,6 +23,12 @@ INSERT INTO audit (time, actor, type, transaction_id, task, operation_id, operat
   WHERE e.data ->> '$.by' IS NOT NULL
     AND NOT (e.data ->> '$.by' = t.owner AND e.type IN ('transaction.committed', 'transaction.stop_requested')) ORDER BY e.seq;
 
+-- Slack channels that admins added. The address in it is a secret.
+CREATE TABLE channels (
+  name TEXT PRIMARY KEY,
+  data TEXT NOT NULL
+) STRICT;
+
 -- How far each notification channel has read the events.
 CREATE TABLE cursors (
   name TEXT PRIMARY KEY,

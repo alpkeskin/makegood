@@ -70,9 +70,10 @@ function Audit() {
   const go = (next: Search) =>
     void navigate({ search: { ...search, page: undefined, ...next } })
   const filtered = Object.keys(search).some((key) => key !== "page")
-  // Only admins see changes to accounts.
+  // Only admins see changes to the settings.
+  const settings = ["accounts", "channels"]
   const kinds = (Object.keys(auditKinds) as AuditKind[]).filter(
-    (k) => k !== "accounts" || session.data?.role === "admin"
+    (k) => !settings.includes(k) || session.data?.role === "admin"
   )
   const clear = (
     <Button

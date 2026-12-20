@@ -347,7 +347,12 @@ const personEvents: Record<string, string> = {
   "user.password_reset": "Password reset",
   "user.password_changed": "Own password changed",
 }
-Object.assign(eventNames, personEvents)
+const channelEvents: Record<string, string> = {
+  "channel.added": "Slack channel added",
+  "channel.changed": "Slack channel changed",
+  "channel.removed": "Slack channel removed",
+}
+Object.assign(eventNames, personEvents, channelEvents)
 
 /** What people look for in the audit log, and the events behind it. */
 export const auditKinds = {
@@ -365,6 +370,7 @@ export const auditKinds = {
     types: ["transaction.paused", "transaction.resume_requested"],
   },
   accounts: { name: "Accounts", types: Object.keys(personEvents) },
+  channels: { name: "Notifications", types: Object.keys(channelEvents) },
 }
 export type AuditKind = keyof typeof auditKinds
 
@@ -393,14 +399,16 @@ export const eventWords = (type: string) => eventNames[type] ?? type
 export function auditDetail({ by, data = {} }: AuditEntry): string {
   if (typeof data.found === "string")
     return foundWords[data.found] ?? data.found
-  if (data.user === undefined) return data.reason ? show(data.reason) : ""
+  const name = data.user ?? data.channel
+  if (name === undefined) return data.reason ? show(data.reason) : ""
   if (data.user === by) return "" // said already
   const role = (roles as Partial<typeof roles>)[data.role as Role]?.name
   const rights = [
     role,
+    data.new_address ? "new address" : "",
     Array.isArray(data.operations) ? data.operations.map(show).join(", ") : "",
   ]
     .filter(Boolean)
     .join(", ")
-  return show(data.user) + (rights && `: ${rights}`)
+  return show(name) + (rights && `: ${rights}`)
 }

@@ -6,13 +6,11 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/mail"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"go.yaml.in/yaml/v3"
 
@@ -26,16 +24,11 @@ type client struct {
 	Token string `yaml:"token"`
 }
 
-type channel struct {
+// webhook is a program that gets notifications. Slack is set in the web UI.
+type webhook struct {
 	Name        string   `yaml:"name"`
-	Type        string   `yaml:"type"`
 	URL         string   `yaml:"url"`
 	Secret      string   `yaml:"secret"`
-	SMTP        string   `yaml:"smtp"`
-	User        string   `yaml:"user"`
-	Password    string   `yaml:"password"`
-	From        string   `yaml:"from"`
-	To          []string `yaml:"to"`
 	Operations  []string `yaml:"operations"`
 	RemindAfter string   `yaml:"remind_after"`
 }
@@ -47,7 +40,7 @@ type config struct {
 	Clients  []client `yaml:"clients"`
 
 	PublicURL     string    `yaml:"public_url"`
-	Notify        []channel `yaml:"notify"`
+	Notify        []webhook `yaml:"notify"`
 	RetentionDays int       `yaml:"retention_days"`
 
 	dir string
@@ -169,79 +162,44 @@ func (c *config) channels(catalog []string) ([]notify.Channel, error) {
 	if len(c.Notify) == 0 {
 		return nil, nil
 	}
-	if u, err := url.Parse(c.PublicURL); err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" {
+	link, err := notify.ParseLink(c.PublicURL)
+	if err != nil {
 		return nil, errors.New("notify needs public_url, the address where people open makegood, such as https://makegood.example.com")
 	}
 	var out []notify.Channel
 	for _, ch := range c.Notify {
-		fail := func(err error) ([]notify.Channel, error) {
-			return nil, fmt.Errorf("notify %s: %w", ch.Name, err)
-		}
 		if ch.Name == "" || slices.ContainsFunc(out, func(o notify.Channel) bool { return o.Name == ch.Name }) {
 			return nil, fmt.Errorf("notify: the name %q is empty or used twice", ch.Name)
 		}
-		o := notify.Channel{Name: ch.Name, Type: ch.Type, To: ch.To, From: ch.From, SMTP: ch.SMTP, User: ch.User, Operations: ch.Operations}
-		read := func(field, ref string, into *string) (err error) {
-			if *into, err = c.secret(field, ref); err == nil && *into == "" {
-				err = fmt.Errorf("%s is empty", ref)
-			}
-			return err
+		o, err := c.webhook(ch, catalog)
+		if err != nil {
+			return nil, fmt.Errorf("notify %s: %w", ch.Name, err)
 		}
-		switch ch.Type {
-		case "slack", "webhook":
-			if ch.SMTP+ch.User+ch.Password+ch.From != "" || len(ch.To) > 0 || ch.Type == "slack" && ch.Secret != "" {
-				return fail(fmt.Errorf("%s takes only url%s", ch.Type, map[string]string{"webhook": " and secret"}[ch.Type]))
-			}
-			if err := read("url", ch.URL, &o.URL); err != nil {
-				return fail(err)
-			}
-			if u, err := url.Parse(o.URL); err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" {
-				return fail(fmt.Errorf("%s does not hold an http or https address", ch.URL))
-			}
-			if ch.Secret != "" {
-				if err := read("secret", ch.Secret, &o.Secret); err != nil {
-					return fail(err)
-				}
-			}
-		case "email":
-			if ch.URL+ch.Secret != "" {
-				return fail(errors.New("email takes no url or secret"))
-			}
-			if _, _, err := net.SplitHostPort(ch.SMTP); err != nil {
-				return fail(errors.New("smtp must be a server and a port, such as smtp.example.com:587"))
-			}
-			if len(ch.To) == 0 {
-				return fail(errors.New("to is empty"))
-			}
-			for _, address := range append([]string{ch.From}, ch.To...) {
-				if a, err := mail.ParseAddress(address); err != nil || a.Address != address {
-					return fail(fmt.Errorf("%q is not a plain mail address", address))
-				}
-			}
-			if (ch.User == "") != (ch.Password == "") {
-				return fail(errors.New("user and password belong together"))
-			}
-			if ch.Password != "" {
-				if err := read("password", ch.Password, &o.Password); err != nil {
-					return fail(err)
-				}
-			}
-		default:
-			return fail(errors.New("type must be slack, webhook or email"))
-		}
-		for _, p := range ch.Operations {
-			if !slices.ContainsFunc(catalog, func(name string) bool { return service.Matches([]string{p}, name) }) {
-				return fail(fmt.Errorf("no operation in the catalog matches %q", p))
-			}
-		}
-		if ch.RemindAfter != "" {
-			d, err := time.ParseDuration(ch.RemindAfter)
-			if err != nil || d < time.Minute {
-				return fail(errors.New("remind_after must be a duration of at least 1m, such as 4h"))
-			}
-			o.RemindAfter = d
-		}
+		o.Link = link
 		out = append(out, o)
 	}
 	return out, nil
+}
+
+func (c *config) webhook(ch webhook, catalog []string) (o notify.Channel, err error) {
+	o = notify.Channel{Name: ch.Name, Type: "webhook", Operations: ch.Operations}
+	if o.URL, err = c.secret("url", ch.URL); err != nil {
+		return o, err
+	}
+	if u, err := url.Parse(o.URL); err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" {
+		return o, fmt.Errorf("%s does not hold an http or https address", ch.URL)
+	}
+	if ch.Secret != "" {
+		if o.Secret, err = c.secret("secret", ch.Secret); err != nil {
+			return o, err
+		}
+		if o.Secret == "" {
+			return o, fmt.Errorf("%s is empty", ch.Secret)
+		}
+	}
+	if err := service.CheckOperations(ch.Operations, catalog); err != nil {
+		return o, err
+	}
+	o.RemindAfter, err = notify.ParseRemind(ch.RemindAfter)
+	return o, err
 }

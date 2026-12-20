@@ -3,20 +3,14 @@ import { createFileRoute } from "@tanstack/react-router"
 import { Ellipsis, Plus } from "lucide-react"
 import { useRef, useState } from "react"
 import { Avatar } from "@/components/avatar"
+import { Choice, DialogHead, OperationChoice } from "@/components/choices"
 import { CopyButton } from "@/components/copy"
 import { Empty, Loading, Problem, Stale } from "@/components/notice"
 import { Field } from "@/components/outside"
 import { Page } from "@/components/page"
 import { edges } from "@/components/pager"
 import { Button } from "@/components/ui/button"
-import { Checkbox } from "@/components/ui/checkbox"
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog"
+import { Dialog, DialogContent } from "@/components/ui/dialog"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -246,17 +240,6 @@ function Status({ person }: { person: Person }) {
   )
 }
 
-function Head({ title, about }: { title: string; about: string }) {
-  return (
-    <DialogHeader>
-      <DialogTitle className="pr-10 leading-tight font-semibold">
-        {title}
-      </DialogTitle>
-      <DialogDescription>{about}</DialogDescription>
-    </DialogHeader>
-  )
-}
-
 /** The only moment at which anyone sees the password. */
 function FirstPassword({
   name,
@@ -269,7 +252,7 @@ function FirstPassword({
 }) {
   return (
     <div className="grid gap-4">
-      <Head
+      <DialogHead
         title={`First password of ${name}`}
         about="Give it to them in a way that others cannot read. It is shown only now, and they choose their own when they sign in."
       />
@@ -298,15 +281,6 @@ function Rights({
   const [role, setRole] = useState<Role>(person?.role ?? "approver")
   const [limited, setLimited] = useState(Boolean(person?.operations))
   const [chosen, setChosen] = useState(person?.operations ?? [])
-  const groups = catalog.map((name) => name.replace(/\.[^.]*$/, ".*"))
-  const options = [
-    ...new Set([
-      ...(person?.operations ?? []),
-      // A group only where it stands for more than one.
-      ...groups.filter((g, i) => g.endsWith(".*") && groups.indexOf(g) !== i),
-      ...catalog,
-    ]),
-  ].sort()
   const empty = role === "approver" && limited && chosen.length === 0
   const save = useMutation({
     mutationFn: async (name: string) => {
@@ -338,7 +312,7 @@ function Rights({
         save.mutate(String(new FormData(e.currentTarget).get("name")))
       }}
     >
-      <Head
+      <DialogHead
         title={person ? `Rights of ${person.name}` : "Add person"}
         about={
           person
@@ -370,44 +344,16 @@ function Rights({
         ))}
       </fieldset>
       {role === "approver" && (
-        <fieldset className="grid gap-1">
-          <legend className="mb-2 font-medium">Decides about</legend>
-          <Choice
-            name="limited"
-            checked={!limited}
-            onChange={() => setLimited(false)}
-            label="All operations"
-          />
-          <Choice
-            name="limited"
-            checked={limited}
-            onChange={() => setLimited(true)}
-            label="Only these"
-          />
-          {limited && (
-            // Relative, or the hidden inputs of the checkboxes make the dialog scroll.
-            <div className="relative mt-1 max-h-48 overflow-y-auto rounded-md border p-1">
-              {options.map((name) => (
-                <label
-                  key={name}
-                  className="flex min-h-8 items-center gap-2.5 rounded-sm px-2 font-mono text-xs break-all hover:bg-accent pointer-coarse:min-h-11"
-                >
-                  <Checkbox
-                    checked={chosen.includes(name)}
-                    onCheckedChange={(on) =>
-                      setChosen(
-                        on === true
-                          ? [...chosen, name]
-                          : chosen.filter((c) => c !== name)
-                      )
-                    }
-                  />
-                  {name}
-                </label>
-              ))}
-            </div>
-          )}
-        </fieldset>
+        <OperationChoice
+          legend="Decides about"
+          catalog={catalog}
+          value={limited ? chosen : undefined}
+          onChange={(next) => {
+            setLimited(next !== undefined)
+            if (next) setChosen(next)
+          }}
+          kept={chosen}
+        />
       )}
       {save.error && (
         <p role="alert" className="text-destructive">
@@ -428,34 +374,6 @@ function Rights({
         </Button>
       </div>
     </form>
-  )
-}
-
-function Choice({
-  label,
-  about,
-  ...input
-}: {
-  label: string
-  about?: string
-  name: string
-  checked: boolean
-  onChange: () => void
-}) {
-  return (
-    <label className="flex gap-2.5 py-1 pointer-coarse:min-h-11 pointer-coarse:items-center">
-      <input
-        type="radio"
-        className="mt-0.5 size-4 shrink-0 accent-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-        {...input}
-      />
-      <span>
-        {label}
-        {about && (
-          <span className="block text-sm text-muted-foreground">{about}</span>
-        )}
-      </span>
-    </label>
   )
 }
 
@@ -501,7 +419,7 @@ function Act({
     return <FirstPassword name={name} password={act.data} close={close} />
   return (
     <div className="grid gap-4">
-      <Head title={`${label}: ${name}`} about={about} />
+      <DialogHead title={`${label}: ${name}`} about={about} />
       {act.error && (
         <p role="alert" className="text-destructive">
           {act.error.message}

@@ -121,7 +121,7 @@ operations:
 makegood serve
 ```
 
-With a [release](https://github.com/alpkeskin/makegood/releases), <http://127.0.0.1:7979> shows what agents did and what is waiting for a person. Add yourself with `makegood user add NAME --role admin` and sign in. makegood can also send [Slack messages, e-mail or webhooks](docs/self-hosting.md#notifications) when something waits. `go install` builds the program without this page; `makegood list` and `makegood approve` do the same in a terminal.
+With a [release](https://github.com/alpkeskin/makegood/releases), <http://127.0.0.1:7979> shows what agents did and what is waiting for a person. Add yourself with `makegood user add NAME --role admin` and sign in. makegood can also [write to Slack](docs/self-hosting.md#notifications) when something waits. `go install` builds the program without this page; `makegood list` and `makegood approve` do the same in a terminal.
 
 **3. Connect your agent.** Each operation becomes an MCP tool:
 

@@ -4,20 +4,15 @@ import (
 	"bytes"
 	"context"
 	"crypto/hmac"
-	"crypto/rand"
 	"crypto/sha256"
-	"crypto/tls"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"mime"
-	"net"
 	"net/http"
-	"net/smtp"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -25,31 +20,28 @@ import (
 const sendTimeout = 20 * time.Second
 
 var client = &http.Client{
-	// A moved address has to be changed in the configuration, not followed.
+	// A moved address has to be changed by a person, not followed.
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
-func (c *channel) send(ctx context.Context, m Message) error {
+func (c *Channel) send(ctx context.Context, m Message) error {
 	ctx, cancel := context.WithTimeout(ctx, sendTimeout)
 	defer cancel()
-	switch c.Type {
-	case "email":
-		return c.mail(ctx, m)
-	case "slack":
-		body, err := json.Marshal(map[string]string{"text": slackText(m)})
-		if err != nil {
-			return err
-		}
-		return c.post(ctx, body)
+	var out any = m
+	if c.Type == "slack" {
+		out = map[string]string{"text": slackText(m)}
 	}
-	body, err := json.Marshal(m)
+	body, err := json.Marshal(out)
 	if err != nil {
 		return err
 	}
 	return c.post(ctx, body)
 }
 
-func (c *channel) post(ctx context.Context, body []byte) error {
+// Slack names the cause in the body, such as no_service or channel_is_archived.
+var slackCause = regexp.MustCompile(`^[a-z_]{1,60}$`)
+
+func (c *Channel) post(ctx context.Context, body []byte) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.URL, bytes.NewReader(body))
 	if err != nil {
 		return errors.New("the url is not valid")
@@ -71,8 +63,11 @@ func (c *channel) post(ctx context.Context, body []byte) error {
 		return err
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	answer, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		if c.Type == "slack" && slackCause.Match(answer) {
+			return fmt.Errorf("Slack answered %s: %s", resp.Status, answer)
+		}
 		return fmt.Errorf("the other side answered %s", resp.Status)
 	}
 	return nil
@@ -142,84 +137,4 @@ func slackText(m Message) string {
 		fmt.Fprintf(&b, "\n<%s|%s>: %s", q.Link, safe(q.title()), safe(q.detail()))
 	}
 	return b.String()
-}
-
-func mailText(m Message) string {
-	var b strings.Builder
-	if m.Type == "test" {
-		b.WriteString(testBody + "\r\n")
-	}
-	for i, q := range m.Questions {
-		if i == listed {
-			fmt.Fprintf(&b, "And %d more.\r\n", len(m.Questions)-listed)
-			break
-		}
-		fmt.Fprintf(&b, "%s: %s\r\n%s\r\n\r\n", q.title(), q.detail(), q.Link)
-	}
-	return b.String()
-}
-
-func (c *channel) mail(ctx context.Context, m Message) (err error) {
-	host, port, err := net.SplitHostPort(c.SMTP)
-	if err != nil {
-		return err
-	}
-	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", c.SMTP)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	if end, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(end)
-	}
-	defer context.AfterFunc(ctx, func() { conn.Close() })()
-	secure := port == "465"
-	if secure {
-		conn = tls.Client(conn, &tls.Config{ServerName: host})
-	}
-	s, err := smtp.NewClient(conn, host)
-	if err != nil {
-		return err
-	}
-	if ok, _ := s.Extension("STARTTLS"); ok && !secure {
-		if err := s.StartTLS(&tls.Config{ServerName: host}); err != nil {
-			return err
-		}
-		secure = true
-	}
-	if ip := net.ParseIP(host); !secure && host != "localhost" && (ip == nil || !ip.IsLoopback()) {
-		return errors.New("the mail server offers no TLS, so nothing was sent")
-	}
-	if c.User != "" {
-		if err := s.Auth(smtp.PlainAuth("", c.User, c.Password, host)); err != nil {
-			return err
-		}
-	}
-	if err := s.Mail(c.From); err != nil {
-		return err
-	}
-	for _, to := range c.To {
-		if err := s.Rcpt(to); err != nil {
-			return fmt.Errorf("%s: %w", to, err)
-		}
-	}
-	w, err := s.Data()
-	if err != nil {
-		return err
-	}
-	_, domain, _ := strings.Cut(c.From, "@")
-	fmt.Fprintf(w, "From: %s\r\nTo: %s\r\nSubject: %s\r\nDate: %s\r\nMessage-ID: <%s@%s>\r\nAuto-Submitted: auto-generated\r\n"+
-		"MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n",
-		c.From, strings.Join(c.To, ", "), mime.QEncoding.Encode("utf-8", "makegood: "+title(m)),
-		time.Now().Format(time.RFC1123Z), rand.Text(), domain)
-	for body := base64.StdEncoding.EncodeToString([]byte(mailText(m))); body != ""; {
-		n := min(76, len(body))
-		fmt.Fprintf(w, "%s\r\n", body[:n])
-		body = body[n:]
-	}
-	if err := w.Close(); err != nil {
-		return err
-	}
-	_ = s.Quit() // the message is accepted already
-	return nil
 }

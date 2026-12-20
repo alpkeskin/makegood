@@ -1,7 +1,6 @@
 package api
 
 import (
-	"errors"
 	"net/http"
 	"strings"
 
@@ -57,18 +56,31 @@ func (a *api) people(m *http.ServeMux) {
 	})
 
 	m.HandleFunc("GET /v1/channels", func(w http.ResponseWriter, r *http.Request) {
-		a.reply(w, http.StatusOK, map[string]any{"channels": a.notify.Status()}, service.OnlyAdmins(identity(r)))
+		a.reply(w, http.StatusOK, map[string]any{"channels": a.notify.Status(), "operations": names()}, service.OnlyAdmins(identity(r)))
+	})
+	m.HandleFunc("POST /v1/channels", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Name string `json:"name"`
+			notify.SlackChange
+		}
+		if !a.read(w, r, &in) {
+			return
+		}
+		c, err := a.notify.AddSlack(identity(r), in.Name, in.SlackChange, names())
+		a.reply(w, http.StatusCreated, c, err)
+	})
+	m.HandleFunc("PATCH /v1/channels/{name}", func(w http.ResponseWriter, r *http.Request) {
+		var in notify.SlackChange
+		if !a.read(w, r, &in) {
+			return
+		}
+		c, err := a.notify.ChangeSlack(identity(r), r.PathValue("name"), in, names())
+		a.reply(w, http.StatusOK, c, err)
+	})
+	m.HandleFunc("DELETE /v1/channels/{name}", func(w http.ResponseWriter, r *http.Request) {
+		a.reply(w, http.StatusOK, map[string]any{}, a.notify.RemoveSlack(identity(r), r.PathValue("name")))
 	})
 	m.HandleFunc("POST /v1/channels/{name}/test", func(w http.ResponseWriter, r *http.Request) {
-		err := service.OnlyAdmins(identity(r))
-		if err == nil {
-			err = a.notify.Test(r.Context(), r.PathValue("name"))
-			if errors.Is(err, notify.ErrNoChannel) {
-				err = &service.Error{Code: "channel_not_found", Message: err.Error()}
-			} else if err != nil {
-				err = &service.Error{Code: "delivery_failed", Message: "the test message did not arrive: " + err.Error()}
-			}
-		}
-		a.reply(w, http.StatusOK, map[string]any{}, err)
+		a.reply(w, http.StatusOK, map[string]any{}, a.notify.Test(r.Context(), identity(r), r.PathValue("name")))
 	})
 }

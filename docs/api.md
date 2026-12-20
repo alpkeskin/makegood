@@ -27,7 +27,10 @@ Bodies are JSON, up to 1 MiB. Unknown fields are refused.
 | `GET /v1/users`, `POST /v1/users` | operator, admin | List people, or add one: `{"name": "ann", "role": "approver", "operations": ["payment.*"]}`. The answer has the first password |
 | `PATCH /v1/users/{name}` | operator, admin | Change `role`, `operations` or `disabled` |
 | `POST /v1/users/{name}/password` | operator, admin | Replace the password. The answer has the new one |
-| `GET /v1/channels`, `POST /v1/channels/{name}/test` | operator, admin | How notifications are doing, and a test message |
+| `GET /v1/channels` | operator, admin | Where notifications go, and whether they arrive |
+| `POST /v1/channels` | operator, admin | Add a Slack channel: `{"name": "#refunds", "url": "https://hooks.slack.com/services/...", "link": "https://makegood.example.com", "operations": ["payment.*"], "remind_after": "4h"}`. The last two are optional |
+| `PATCH /v1/channels/{name}`, `DELETE /v1/channels/{name}` | operator, admin | Change or remove a Slack channel |
+| `POST /v1/channels/{name}/test` | operator, admin | Send a test message |
 | `GET /metrics` | not agents | Prometheus metrics |
 
 ### Begin

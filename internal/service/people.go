@@ -139,10 +139,8 @@ func (c UserChange) apply(u *store.User, catalog []string) error {
 		u.Role = string(*c.Role)
 	}
 	if c.Operations != nil {
-		for _, p := range *c.Operations {
-			if _, err := path.Match(p, ""); err != nil || !slices.ContainsFunc(catalog, func(name string) bool { return Matches([]string{p}, name) }) {
-				return refuse("invalid_request", "no operation in the catalog matches %q", p)
-			}
+		if err := CheckOperations(*c.Operations, catalog); err != nil {
+			return err
 		}
 		u.Operations = *c.Operations
 	}
@@ -151,6 +149,16 @@ func (c UserChange) apply(u *store.User, catalog []string) error {
 	}
 	if c.Disabled != nil {
 		u.Disabled = *c.Disabled
+	}
+	return nil
+}
+
+// CheckOperations refuses a pattern that fits nothing, which is mostly a typo.
+func CheckOperations(patterns, catalog []string) error {
+	for _, p := range patterns {
+		if _, err := path.Match(p, ""); err != nil || !slices.ContainsFunc(catalog, func(name string) bool { return Matches([]string{p}, name) }) {
+			return refuse("invalid_request", "no operation in the catalog matches %q", p)
+		}
 	}
 	return nil
 }

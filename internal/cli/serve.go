@@ -179,7 +179,7 @@ func serve(ctx context.Context, path string, errOut io.Writer) error {
 	if err != nil {
 		return err
 	}
-	people, err := notify.New(st, strings.TrimRight(cfg.PublicURL, "/"), channels, time.Now, log)
+	people, err := notify.New(st, channels, time.Now, log)
 	if err != nil {
 		return err
 	}

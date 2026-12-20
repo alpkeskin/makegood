@@ -88,6 +88,8 @@ test("audit details are readable and sign-in pages stay on this site", () => {
   const data = { user: "bob", role: "approver", operations: ["payment.*"] }
   expect(auditDetail({ ...entry, data })).toBe("bob: Approver, payment.*")
   expect(auditDetail({ ...entry, data: { user: "ann" } })).toBe("")
+  const moved = { channel: "#ops", new_address: true }
+  expect(auditDetail({ ...entry, data: moved })).toBe("#ops: new address")
   expect(validateTo({ to: "/audit?q=1" })).toEqual({ to: "/audit?q=1" })
   for (const to of ["//evil.test", "/\\evil.test", "https://evil.test", 1])
     expect(validateTo({ to })).toEqual({})

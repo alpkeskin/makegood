@@ -100,33 +100,24 @@ Logs are JSON lines on standard error. Each line about a transaction has `transa
 
 ### Notifications
 
-makegood can send a message when something needs a person, with a link to it:
+makegood can write to Slack when something needs a person, with a link to the question. Admins set this up in the web UI under **Notifications**: create an [incoming webhook](https://api.slack.com/messaging/webhooks) in Slack, paste its address, and choose which operations the channel hears about and how often it is reminded. Changes count at once. The same page shows whether messages arrive and sends a test.
+
+- Messages name the task, the client and the operation, and give the reason when a decision is needed, which can quote the answer of another system. They never contain inputs.
+- If a message cannot be delivered, makegood tries again until it can, at most five minutes apart, also after a restart. Questions answered in the meantime are left out. In rare cases a message arrives twice.
+- A new channel starts with what comes up from then on. With reminders it also hears about what was open already.
+- The address of a Slack webhook is a secret. It is stored in the database in plain form and never shown again, apart from its last four characters.
+
+Other programs can get the same as a webhook. Because makegood then sends requests to any address, also inside your network, only whoever runs the server can set it, in `makegood.yaml`:
 
 ```yaml
 public_url: https://makegood.example.com   # where people open the web UI
 notify:
-  - name: payments
-    type: slack                    # or anything that takes Slack's incoming webhooks
-    url: env:SLACK_WEBHOOK_URL
-    operations: ["payment.*"]      # optional, only questions about these
-    remind_after: 4h               # optional, again for as long as nobody answers
-  - name: on-call
-    type: email
-    smtp: smtp.example.com:587     # needs TLS: STARTTLS, or port 465
-    user: makegood
-    password: env:SMTP_PASSWORD
-    from: makegood@example.com
-    to: [oncall@example.com]
   - name: pager
-    type: webhook
     url: env:PAGER_URL
     secret: env:PAGER_SECRET       # optional
+    operations: ["payment.*"]      # optional, only questions about these
+    remind_after: 4h               # optional, again for as long as nobody answers
 ```
-
-- Messages name the task, the client and the operation, and give the reason when a decision is needed, which can quote the answer of another system. They never contain inputs.
-- If a message cannot be delivered, makegood tries again until it can, at most five minutes apart, also after a restart. Questions answered in the meantime are left out. In rare cases a message arrives twice.
-- A new channel starts with what comes up from then on. With `remind_after` it also reminds of what was open already.
-- **Notifications** in the web UI shows admins whether each channel works and sends a test.
 
 A webhook gets JSON: `{"id", "type", "questions": [...]}`, where `type` is `questions`, `reminder` or `test`. Each question has `kind` (`approval` or `decision`), `transaction_id`, `task`, `client`, `operation_id`, `operation`, `approvals`, `reason`, `waiting_since` and `link`; empty ones are left out. With a `secret`, the header `Makegood-Signature: t=TIME,v1=HEX` carries the HMAC-SHA256 of `TIME.BODY`.
 
