@@ -103,3 +103,29 @@ func TestFindingsAfterFollowTheOrderTheyOpened(t *testing.T) {
 		t.Errorf("%+v", rest)
 	}
 }
+
+func TestFindingGoneForOneResource(t *testing.T) {
+	s, _ := open(t)
+	_, _ = s.Sighted(Finding{Kind: "missing", Operation: "o", ResourceID: "a"}, t0, 0)
+	_, _ = s.Sighted(Finding{Kind: "missing", Operation: "o", ResourceID: "b"}, t0, 0)
+	must(t, s.Gone([]string{"missing", "still_there"}, "o", "a", t0.Add(time.Hour)))
+	if f := findingOf(t, s, "a"); f.State != "gone" {
+		t.Errorf("a: %+v", f)
+	}
+	if f := findingOf(t, s, "b"); f.State != "open" {
+		t.Errorf("b: %+v", f)
+	}
+}
+
+func findingOf(t *testing.T, s *Store, id string) Finding {
+	t.Helper()
+	list, _, err := s.Findings(FindingFilter{Limit: 100})
+	must(t, err)
+	for _, f := range list {
+		if f.ResourceID == id {
+			return f
+		}
+	}
+	t.Fatalf("no finding for %s", id)
+	return Finding{}
+}

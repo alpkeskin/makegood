@@ -212,3 +212,20 @@ func (s *Store) DecideFinding(seq int64, decision, by, undoTx string, now time.T
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }
+
+// Gone marks the open and pending findings of these kinds about one resource
+// as gone, when sweep found it as recorded.
+func (s *Store) Gone(kinds []string, operation, id string, now time.Time) error {
+	q, err := s.begin()
+	if err != nil {
+		return err
+	}
+	defer q.Rollback()
+	for _, kind := range kinds {
+		if _, err := q.Exec(`UPDATE findings SET state = 'gone', last_seen = ? WHERE kind = ? AND operation = ? AND resource_id = ? AND state IN ('open', 'pending')`,
+			now.UnixNano(), kind, operation, id); err != nil {
+			return err
+		}
+	}
+	return q.Commit()
+}
