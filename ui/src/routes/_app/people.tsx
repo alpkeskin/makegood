@@ -204,7 +204,8 @@ function People() {
       >
         {open && people.data && (
           <DialogContent
-            className="max-h-[90dvh] overflow-y-auto p-5 sm:max-w-lg"
+            // Held at the top, so it does not jump when a choice adds rows.
+            className="top-[10dvh] max-h-[80dvh] translate-y-0 overflow-y-auto p-5 sm:max-w-lg"
             onCloseAutoFocus={(e) => {
               e.preventDefault()
               opener.current?.focus()
@@ -384,7 +385,8 @@ function Rights({
             label="Only these"
           />
           {limited && (
-            <div className="mt-1 max-h-48 overflow-y-auto rounded-md border p-1">
+            // Relative, or the hidden inputs of the checkboxes make the dialog scroll.
+            <div className="relative mt-1 max-h-48 overflow-y-auto rounded-md border p-1">
               {options.map((name) => (
                 <label
                   key={name}
