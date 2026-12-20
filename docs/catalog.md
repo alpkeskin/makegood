@@ -147,6 +147,12 @@ catalog: [catalog.yaml, github.yaml]
 
 GitHub offers no safe way to repeat these, so a lost reply waits for a person. A rollback closes the issue and deletes the comment. The comments at the top of the file say which token it needs and how it was tested.
 
+## Ready-made: WordPress
+
+[`catalogs/wordpress.yaml`](../catalogs/wordpress.yaml) creates posts and pages. Replace the site in it with yours, set `WORDPRESS_AUTHORIZATION` from an application password as the file explains, and add it to `catalog` like the GitHub one.
+
+WordPress has no idempotency keys, so a lost reply is settled by looking for the slug. A rollback moves the post or page to the trash. Check that `settle` covers how long your site can take for one request.
+
 ## Example: Stripe refunds
 
 Stripe takes form bodies and remembers idempotency keys. This has not been tested against Stripe; check its documentation for the current key lifetime.

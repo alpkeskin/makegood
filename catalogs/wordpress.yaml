@@ -1,0 +1,126 @@
+# Posts and pages on a WordPress site, through its REST API.
+#
+# Replace https://wordpress.example.com with your site. The site is fixed here
+# on purpose: an agent that could choose it could send your password anywhere.
+#
+# Make an application password for a user who may write posts and pages (Users,
+# Profile, Application Passwords), then set:
+#
+#   export WORDPRESS_AUTHORIZATION="Basic $(printf 'user:app password' | base64)"
+#
+# WordPress has no idempotency keys. A lost reply is settled by looking for the
+# slug, which is why the slug is required: a second post with the same slug
+# would get "-2" added, and the first keeps the slug. The check leaves out the
+# trash, so a post that was undone is not found again.
+#
+# settle has to cover how long WordPress can keep working on a request after
+# the client gave up: PHP's max_execution_time and any proxy timeout, plus a
+# cache in front of the API if there is one. Not the client's timeout.
+#
+# Undo moves the post or page to the trash, where it stays for 30 days. People
+# who were sent a notification or a feed entry still got it.
+#
+# Compared with the WordPress REST API reference on 2026-12-21, and tested with
+# a stand-in for WordPress. Not yet tried with WordPress itself.
+operations:
+  wordpress.post.create:
+    description: Create a post on the WordPress site, as a draft unless status says otherwise.
+    effect: compensatable
+    input:
+      type: object
+      additionalProperties: false
+      required: [title, content, slug]
+      properties:
+        title: { type: string, minLength: 1 }
+        content: { type: string, description: HTML }
+        slug: { type: string, pattern: "^[a-z0-9-]+$", description: "The post's address, unique on the site, such as spring-sale" }
+        status: { type: string, enum: [draft, pending, private, publish], default: draft }
+    request:
+      method: POST
+      url: https://wordpress.example.com/wp-json/wp/v2/posts
+      headers: { Authorization: env:WORDPRESS_AUTHORIZATION }
+      json: { title: "${input.title}", content: "${input.content}", slug: "${input.slug}", status: "${input.status}" }
+    output: { id: "${response.id}", link: "${response.link}" }
+    check: { operation: wordpress.post.find, input: { slug: "${input.slug}" }, found: output.id, settle: 2m }
+    compensate: { operation: wordpress.post.trash, input: { id: "${output.id}" } }
+
+  wordpress.post.find:
+    description: Find a post by its slug, in every status except the trash.
+    effect: none
+    input:
+      type: object
+      additionalProperties: false
+      required: [slug]
+      properties: { slug: { type: string } }
+    request:
+      method: GET
+      url: "https://wordpress.example.com/wp-json/wp/v2/posts?slug=${input.slug}&status=publish,future,draft,pending,private"
+      headers: { Authorization: env:WORDPRESS_AUTHORIZATION }
+    output: { id: "${response.0.id}", link: "${response.0.link}" }
+
+  wordpress.post.trash:
+    description: Move a post to the trash.
+    effect: irreversible
+    safe_to_repeat: true
+    input:
+      type: object
+      additionalProperties: false
+      required: [id]
+      properties: { id: { type: integer } }
+    request:
+      method: DELETE
+      url: https://wordpress.example.com/wp-json/wp/v2/posts/${input.id}
+      headers: { Authorization: env:WORDPRESS_AUTHORIZATION }
+    # A second request answers 410 "already trashed".
+    status: { 410: applied }
+
+  wordpress.page.create:
+    description: Create a page on the WordPress site, as a draft unless status says otherwise.
+    effect: compensatable
+    input:
+      type: object
+      additionalProperties: false
+      required: [title, content, slug]
+      properties:
+        title: { type: string, minLength: 1 }
+        content: { type: string, description: HTML }
+        slug: { type: string, pattern: "^[a-z0-9-]+$", description: "The page's address, unique on the site, such as spring-sale" }
+        status: { type: string, enum: [draft, pending, private, publish], default: draft }
+    request:
+      method: POST
+      url: https://wordpress.example.com/wp-json/wp/v2/pages
+      headers: { Authorization: env:WORDPRESS_AUTHORIZATION }
+      json: { title: "${input.title}", content: "${input.content}", slug: "${input.slug}", status: "${input.status}" }
+    output: { id: "${response.id}", link: "${response.link}" }
+    check: { operation: wordpress.page.find, input: { slug: "${input.slug}" }, found: output.id, settle: 2m }
+    compensate: { operation: wordpress.page.trash, input: { id: "${output.id}" } }
+
+  wordpress.page.find:
+    description: Find a page by its slug, in every status except the trash.
+    effect: none
+    input:
+      type: object
+      additionalProperties: false
+      required: [slug]
+      properties: { slug: { type: string } }
+    request:
+      method: GET
+      url: "https://wordpress.example.com/wp-json/wp/v2/pages?slug=${input.slug}&status=publish,future,draft,pending,private"
+      headers: { Authorization: env:WORDPRESS_AUTHORIZATION }
+    output: { id: "${response.0.id}", link: "${response.0.link}" }
+
+  wordpress.page.trash:
+    description: Move a page to the trash.
+    effect: irreversible
+    safe_to_repeat: true
+    input:
+      type: object
+      additionalProperties: false
+      required: [id]
+      properties: { id: { type: integer } }
+    request:
+      method: DELETE
+      url: https://wordpress.example.com/wp-json/wp/v2/pages/${input.id}
+      headers: { Authorization: env:WORDPRESS_AUTHORIZATION }
+    # A second request answers 410 "already trashed".
+    status: { 410: applied }

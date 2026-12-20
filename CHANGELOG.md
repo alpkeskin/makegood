@@ -2,6 +2,11 @@
 
 Until version 1.0, the catalog, the API and the database can still change. Changes that need your attention are marked **Breaking**.
 
+## Unreleased
+
+- A ready-made catalog for WordPress posts and pages: `catalogs/wordpress.yaml`.
+- The docs say what `settle` has to cover: until a lost request has taken effect and the check can see it.
+
 ## 0.2.0 - 2026-12-20
 
 - Tools of MCP servers can be operations, over HTTP or as a program that makegood starts. See the [catalog reference](docs/catalog.md#tools-of-mcp-servers).
