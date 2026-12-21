@@ -38,6 +38,7 @@ Changes take effect after a restart. Work in progress keeps the definition it wa
 | `idempotency` | `header` names the header for the key, `ttl` is how long the service remembers it. makegood makes the key and never uses it after `ttl`. A request that certainly did not take effect gets a new key when it is sent again after `ttl`, or when a person asks for the retry. |
 | `safe_to_repeat` | `true` if doing it twice is the same as doing it once. |
 | `check` | How to find out whether it happened. `operation` must have `effect: none`. `found` names the output that proves it; null, `false`, `0` and anything empty mean "not there". If the service answers 404 for something that is not there, give the check operation `status: { 404: applied }`; otherwise a 404 counts as a failed check, and after `max_attempts` of them a person has to decide. The check must declare every output of the operation it checks. `settle` is the longest time until a lost request has taken effect and shows up in the check's lookup. **If it is too short, a duplicate is possible.** See [Choosing settle](#choosing-settle). |
+| `inventory` | Optional, for [sweep](concepts.md#sweep). An operation that lists what exists at the service. See [Inventory](#inventory). |
 | `compensate` | The operation that counteracts this one. Its input can use `input` and `output`. The check must not find what compensate removed: a check that still finds an undone effect says it is still there. |
 | `unique` | At most one live or successful run per value. The value is free again when the operation failed or was compensated. |
 | `approval_above` | Input fields and limits, such as `{ input.amount: 500 }`. A person approves above the limit, and also when the field is missing or not a number. For a field inside a list, such as `input.items.amount`, every item is compared, not their sum. |
@@ -61,6 +62,29 @@ A "not found" before then means nothing. If the service gives no bound for one o
 ### A check must recognise this one action
 
 Look for something that only this action has, such as a reference the caller makes up. In the example that is `ref`. If the check looked for the title, it could find another customer's ticket with the same title. makegood would take that ticket for the lost one, and a rollback would close it. For the same reason, do not use `allow_repeat` with an operation whose check cannot tell the two apart.
+
+### Inventory
+
+With `inventory`, [sweep](concepts.md#sweep) also finds what makegood has no record of:
+
+```yaml
+  server.create:
+    # ... request, output, check and compensate as usual
+    inventory:
+      operation: server.list     # effect: none, and needs no input
+      items: output.items        # its output that holds the list
+      id: id                     # the field of an item to compare with the check's found
+      match: { name: name }      # optional: field of an item, then input of the check
+
+  server.list:
+    effect: none
+    request: { method: GET, url: "https://api.example.com/servers?tag=makegood" }
+    output: { items: "${response.servers}" }
+```
+
+- **List only what makegood makes.** Otherwise everything that others made shows up as unknown. If the service has tags or labels, send a fixed one in the `request` that creates, and filter the list by it.
+- **Only one page is read.** Ask for the largest page the service allows. What is on later pages is not seen.
+- With `match`, an extra item that answers to the same check as a recorded one is reported as a duplicate. Without it, it is reported as unknown.
 
 `approval_above`, `second_approval_above` and `unique` apply when an operation runs forward, not when it compensates another.
 

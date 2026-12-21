@@ -5,6 +5,11 @@ Until version 1.0, the catalog, the API and the database can still change. Chang
 ## Unreleased
 
 - Postgres as a second database, for one makegood process per schema. See [self-hosting](docs/self-hosting.md#postgres).
+- Sweep compares makegood's records with the services and reports what is still there, missing, unknown or duplicate. A person decides, on the new Sweep page or through the API. It is off until `sweep:` is set. See [concepts](docs/concepts.md#sweep).
+- `makegood sweep` runs it now and prints the open findings.
+- `inventory` in the catalog tells sweep how to list what exists.
+- Webhooks can get a new message type, `findings`.
+- **Breaking**: no client and no person can be called `sweep`. makegood does not start while a client has that name.
 - A ready-made catalog for WordPress posts and pages: `catalogs/wordpress.yaml`.
 - The docs say what `settle` has to cover: until a lost request has taken effect and the check can see it.
 

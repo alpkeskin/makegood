@@ -38,6 +38,18 @@ database: env:MAKEGOOD_DATABASE   # postgres://makegood@db.internal/makegood?ssl
 
 Moving an existing SQLite database to Postgres is not supported yet.
 
+## Sweep
+
+[Sweep](concepts.md#sweep) compares makegood's records with what the services have. It is off by default, because it calls your services:
+
+```yaml
+sweep:
+  every: 1h      # at least 1m; the first run comes after one interval
+  limit: 500     # optional, how many recorded resources to look up per operation and run
+```
+
+With more resources than `limit`, each run takes those that were looked up longest ago. Findings are on the **Sweep** page, where operators and admins decide, and go to the [notifications](#notifications). `makegood sweep` runs it now and prints what is open. The name `sweep` is reserved, so no client or person can have it.
+
 ## Web UI
 
 Releases include a page for people at the address in `listen`. People sign in with their name and password and see what waits for them, what agents did, and where it broke. They can approve several steps at once, search and filter all transactions, share a filtered view by its address, and save it as a CSV file. A session lasts 12 hours and is kept in memory, so a restart signs everyone out.
@@ -236,7 +248,7 @@ notify:
     remind_after: 4h               # optional, again for as long as nobody answers
 ```
 
-A webhook gets JSON: `{"id", "type", "questions": [...]}`, where `type` is `questions`, `reminder` or `test`. Each question has `kind` (`approval` or `decision`), `transaction_id`, `task`, `client`, `operation_id`, `operation`, `approvals`, `reason`, `waiting_since` and `link`; empty ones are left out. With a `secret`, the header `Makegood-Signature: t=TIME,v1=HEX` carries the HMAC-SHA256 of `TIME.BODY`.
+A webhook gets JSON: `{"id", "type", "questions": [...]}`, where `type` is `questions`, `reminder`, `findings` or `test`. Each question has `kind` (`approval` or `decision`), `transaction_id`, `task`, `client`, `operation_id`, `operation`, `approvals`, `reason`, `waiting_since` and `link`; empty ones are left out. A message of type `findings` has `findings` from [sweep](#sweep) instead, each with `kind` (`still_there`, `missing`, `unknown` or `duplicate`), `operation`, `resource_id`, `other_id`, `transaction_id` and `link`. With a `secret`, the header `Makegood-Signature: t=TIME,v1=HEX` carries the HMAC-SHA256 of `TIME.BODY`.
 
 ### Metrics
 

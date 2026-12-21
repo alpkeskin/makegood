@@ -79,6 +79,23 @@ In an interactive transaction the agent sees the failure and decides. It cannot 
 
 The last five are final.
 
+## Sweep
+
+makegood settles its own attempts. Sweep looks for what slipped past that, by comparing makegood's records with the services at an interval. It is off until you [turn it on](self-hosting.md#sweep).
+
+| Finding | Meaning | A person can |
+|---|---|---|
+| Still there | makegood undid it, but the check still finds it | undo it again, or ignore it |
+| Missing | The records say it exists, but the check does not find it | acknowledge it |
+| Unknown | The service lists it, but makegood has no record of it | undo it, or ignore it |
+| Duplicate | The service has another one for the same request | undo it, or ignore it |
+
+The first two need only a `check`. Unknown needs an [`inventory`](catalog.md#inventory) in the catalog. Duplicates are found by the check when it returns another ID, or by an inventory with `match`.
+
+- **Sweep changes nothing at a service.** It only looks. When a person chooses undo, makegood runs the compensation in a transaction of its own, by the client `sweep`, with the same guarantees as other work. Undo is offered only when the compensation needs nothing but the ID.
+- Something that was just made is left alone until `settle` has passed. What the inventory turns up is reported only when two runs at least `settle` apart have seen it.
+- A finding that is no longer true closes by itself.
+
 ## When a person is needed
 
 `makegood list --state requires_attention` shows what is waiting, and `makegood show` says why.

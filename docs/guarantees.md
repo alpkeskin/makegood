@@ -19,7 +19,7 @@ These hold as long as the disk keeps what it confirmed and the catalog tells the
 - **A real rollback.** A compensation is a new action and may not undo every side effect.
 - **Protection from a wrong catalog.** If `settle` is shorter than the time until a lost request is visible to the check, `ttl` is longer than the service's real memory, or `safe_to_repeat` is not true, a duplicate is possible.
 - **Late arrivals of repeated calls.** With `safe_to_repeat`, a lost request can arrive after a later one was already compensated. Use a key or a check where that matters.
-- **Control over calls that go around it.** If an agent also holds the API credential, makegood cannot see what it does.
+- **Control over calls that go around it.** If an agent also holds the API credential, makegood cannot see what it does. [Sweep](concepts.md#sweep) can find what was left behind, but only afterwards, and only what the service lists.
 - **Recovery without the database.** Back it up.
 
 ## How this is tested
@@ -28,4 +28,4 @@ These hold as long as the disk keeps what it confirmed and the catalog tells the
 - A simulation runs random histories of failures, lost replies, late arrivals, crashes and human decisions, and compares makegood's record with what really happened. `go test ./internal/runner -run Random -seeds 60000` runs as many as you like.
 - The real program is killed at every point where it saves or calls, then started and killed again during recovery: `go test ./test/crash -v`.
 
-Power loss and broken disks are not simulated. For those makegood relies on SQLite with full synchronisation.
+Power loss and broken disks are not simulated. For those makegood relies on SQLite with full synchronisation, or on Postgres with `synchronous_commit` on.
