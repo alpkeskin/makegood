@@ -42,7 +42,7 @@ func TestResourcesFollowOperations(t *testing.T) {
 	}
 	known, err := s.KnownIDs("svc.a")
 	must(t, err)
-	if !known["srv_1"] || len(known) != 1 {
+	if live, ok := known["srv_1"]; !ok || live || len(known) != 1 {
 		t.Errorf("forgotten after erase: %v", known)
 	}
 }
@@ -93,5 +93,38 @@ INSERT INTO operations VALUES ('tx1', 'n', 1, 'note.create', 'SUCCEEDED', '{"out
 	}
 	if known, _ := s.KnownIDs("note.create"); len(known) != 0 {
 		t.Errorf("an operation without a check: %v", known)
+	}
+}
+
+// Work accepted by version 0.2 finishes under this one.
+func TestResourcesOfWorkFromBefore(t *testing.T) {
+	s, _ := open(t)
+	tx := newTx(t, "t1", "k1", "")
+	tx.Operations[0].Definition = json.RawMessage(`{"main":{"check":{"found":"output.id"}}}`)
+	must(t, s.Create(tx, tx.TakeEvents(), time.Time{}))
+	tx, err := s.Load("t1")
+	must(t, err)
+	a := &tx.Operations[0]
+	a.State, a.Output = engine.OpSucceeded, json.RawMessage(`{"id":"srv_1"}`)
+	must(t, s.Save(tx, nil, time.Time{}))
+	if known, _ := s.KnownIDs("svc.a"); !known["srv_1"] {
+		t.Errorf("no record: %v", known)
+	}
+}
+
+func TestErasedResourcesDoNotUseTheLimit(t *testing.T) {
+	s, _ := open(t)
+	for _, id := range []string{"t1", "t2"} {
+		tx := newTx(t, id, id, "")
+		tx.State, tx.CompletedAt = engine.Completed, t0
+		a := &tx.Operations[0]
+		a.IDOutput, a.State, a.Output = "id", engine.OpSucceeded, json.RawMessage(`{"id":"`+id+`"}`)
+		must(t, s.Create(tx, tx.TakeEvents(), time.Time{}))
+	}
+	if n, err := s.Erase(t0.Add(time.Hour), t0.Add(time.Hour), 1); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	if rows, _ := s.Resources("svc.a", 1); len(rows) != 1 || rows[0].ID != "t2" {
+		t.Errorf("%+v", rows)
 	}
 }

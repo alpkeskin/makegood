@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,6 +22,7 @@ import (
 	"github.com/alpkeskin/makegood/internal/runner"
 	"github.com/alpkeskin/makegood/internal/service"
 	"github.com/alpkeskin/makegood/internal/store"
+	"github.com/alpkeskin/makegood/internal/testpg"
 )
 
 type server struct {
@@ -52,7 +52,8 @@ func newServerWith(t *testing.T, catalogPath string) *server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.Open(filepath.Join(t.TempDir(), "x.db"))
+	database := testpg.Database(t)
+	st, err := store.Open(database)
 	if err != nil {
 		t.Fatal(err)
 	}

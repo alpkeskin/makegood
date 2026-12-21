@@ -2,6 +2,7 @@
 package store
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	_ "embed"
@@ -155,28 +156,30 @@ func txData(tx *engine.Transaction) (string, error) {
 	row := *tx
 	row.Operations = nil
 	b, err := json.Marshal(&row)
-	return string(b), err
+	return string(withoutNul(b)), err
 }
 
 // Create saves a new transaction with its events. due is when the runner
 // should look at it again.
 func (s *Store) Create(tx *engine.Transaction, events []engine.Event, due time.Time) error {
-	return s.write(tx, events, due, func(q dbtx, data string) error {
-		res, err := q.Exec(`INSERT INTO transactions (id, owner, key, state, version, due_at, final, last_hash, data)
-			VALUES (?, ?, ?, ?, 1, ?, ?, '', ?) ON CONFLICT (owner, key) WHERE key <> '' DO NOTHING`,
-			tx.ID, tx.Owner, tx.Key, tx.State, dueValue(due), flag(tx.State.Final()), data)
-		if err != nil {
-			return err
-		}
-		if n, _ := res.RowsAffected(); n == 1 {
-			return nil
-		}
-		taken := &KeyTaken{}
-		if err := q.QueryRow(`SELECT id FROM transactions WHERE owner = ? AND key = ?`, tx.Owner, tx.Key).Scan(&taken.ID); err != nil {
-			return err
-		}
-		return taken
-	})
+	return s.write(tx, events, due, func(q dbtx, data string) error { return insert(q, tx, due, data) })
+}
+
+func insert(q dbtx, tx *engine.Transaction, due time.Time, data string) error {
+	res, err := q.Exec(`INSERT INTO transactions (id, owner, key, state, version, due_at, final, last_hash, data)
+		VALUES (?, ?, ?, ?, 1, ?, ?, '', ?) ON CONFLICT (owner, key) WHERE key <> '' DO NOTHING`,
+		tx.ID, tx.Owner, tx.Key, tx.State, dueValue(due), flag(tx.State.Final()), data)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 1 {
+		return nil
+	}
+	taken := &KeyTaken{}
+	if err := q.QueryRow(`SELECT id FROM transactions WHERE owner = ? AND key = ?`, tx.Owner, tx.Key).Scan(&taken.ID); err != nil {
+		return err
+	}
+	return taken
 }
 
 // Save writes a changed transaction with its events, or nothing at all.
@@ -334,12 +337,18 @@ func eventHash(fields ...string) string {
 }
 
 func (s *Store) Load(id string) (*engine.Transaction, error) {
-	b, err := s.db.DB.Begin() // reads only, so no fence
+	// Reads only, so no fence. The three reads must see the same moment, which
+	// is the default only in SQLite.
+	var opt *sql.TxOptions
+	if s.db.d == postgres {
+		opt = &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}
+	}
+	b, err := s.db.BeginTx(context.Background(), opt)
 	if err != nil {
 		return nil, err
 	}
 	defer b.Rollback()
-	q := dbtx{b, s.db.d}
+	q := dbtx{b, s.db.d, nil}
 	var data string
 	var version int64
 	err = q.QueryRow(`SELECT data, version FROM transactions WHERE id = ?`, id).Scan(&data, &version)
@@ -358,6 +367,9 @@ func (s *Store) Load(id string) (*engine.Transaction, error) {
 		var op engine.Operation
 		if err := scanJSON(row, &op); err != nil {
 			return err
+		}
+		if op.IDOutput == "" {
+			op.IDOutput = savedIDOutput(&op)
 		}
 		tx.Operations = append(tx.Operations, op)
 		return nil

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"net/url"
 	"os"
+	"path/filepath"
 	"testing"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -17,6 +18,16 @@ const Var = "MAKEGOOD_TEST_POSTGRES"
 
 // On reports whether tests run against Postgres.
 func On() bool { return os.Getenv(Var) != "" }
+
+// Database is where a test keeps its data: an own schema when tests run against
+// Postgres, else a new SQLite file.
+func Database(t testing.TB) string {
+	t.Helper()
+	if On() {
+		return URL(t)
+	}
+	return filepath.Join(t.TempDir(), "x.db")
+}
 
 // URL makes an empty schema for one test and returns a URL that uses it. The
 // schema is dropped when the test ends.

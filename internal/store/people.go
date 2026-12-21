@@ -122,7 +122,7 @@ func (s *Store) AuditLog(f AuditFilter) (out []AuditEntry, total int, err error)
 	}
 	where := ` FROM audit WHERE (?1 = '' OR actor = ?1) AND (?2 = 0 OR type IN (` + fmt.Sprintf(s.db.d.stmt("jsonList"), "?3") + `))
 		AND (?4 = '' OR instr(lower(task), lower(?4)) > 0 OR instr(transaction_id, lower(?4)) > 0 OR instr(lower(operation), lower(?4)) > 0)
-		AND (?5 = 0 OR time >= ?5) AND (?6 = 0 OR time < ?6) AND (?7 OR transaction_id <> '')`
+		AND (CAST(?5 AS BIGINT) = 0 OR time >= ?5) AND (CAST(?6 AS BIGINT) = 0 OR time < ?6) AND (?7 OR transaction_id <> '')`
 	args := []any{f.By, len(f.Types), string(types), f.Search, ms(f.Since), ms(f.Until), f.Accounts}
 	if err := s.db.QueryRow(`SELECT count(*)`+where, args...).Scan(&total); err != nil {
 		return nil, 0, err

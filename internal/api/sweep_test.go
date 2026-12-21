@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -121,4 +122,56 @@ func TestSweepIsNotAClientName(t *testing.T) {
 	if err := auth.CheckNames(); err == nil || !strings.Contains(err.Error(), "sweep") {
 		t.Errorf("a client called sweep: %v", err)
 	}
+}
+
+func (s *server) noUndo(seq string) {
+	s.t.Helper()
+	if id, err := s.st.FindKey("sweep", "sweep-"+seq); err == nil {
+		s.t.Errorf("undo ran anyway: %s", id)
+	}
+}
+
+// A page can be old: someone else may have decided, or the finding closed.
+func TestSweepUndoOnlyWhatIsOpen(t *testing.T) {
+	s, _ := sweepServer(t)
+	ignored := s.finding("unknown", "server.create", "srv_1")
+	s.want(s.do("tok-op", "POST", "/v1/sweep/findings/"+ignored+"/ignore", ""), 200, "")
+	s.want(s.do("tok-op", "POST", "/v1/sweep/findings/"+ignored+"/undo", ""), 409, "decided")
+	s.noUndo(ignored)
+
+	gone := s.finding("unknown", "server.create", "srv_2")
+	if err := s.st.NotSighted("unknown", "server.create", nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	s.want(s.do("tok-op", "POST", "/v1/sweep/findings/"+gone+"/undo", ""), 409, "decided")
+	s.noUndo(gone)
+}
+
+func TestSweepUndoAgainstIgnore(t *testing.T) {
+	s, _ := sweepServer(t)
+	for i := range 10 {
+		seq := s.finding("unknown", "server.create", fmt.Sprint("srv_", i))
+		var wg sync.WaitGroup
+		for _, d := range []string{"undo", "ignore"} {
+			wg.Go(func() { s.do("tok-op", "POST", "/v1/sweep/findings/"+seq+"/"+d, "") })
+		}
+		wg.Wait()
+		r := s.do("tok-op", "GET", "/v1/sweep?limit=100", "")
+		_, err := s.st.FindKey("sweep", "sweep-"+seq)
+		n, _ := strconv.ParseInt(seq, 10, 64)
+		f, _ := s.st.Finding(n)
+		if (err == nil) != (f.Decision == "undo") {
+			t.Fatalf("decision %q, but undo transaction: %v; %s", f.Decision, err, r.Body)
+		}
+	}
+}
+
+// Recorded after sweep looked: it is makegood's own and not a leftover.
+func TestSweepDoesNotUndoARecordedResource(t *testing.T) {
+	s, _ := sweepServer(t)
+	seq := s.finding("unknown", "server.create", "T1") // the ID the stand-in answers with
+	tx := s.want(s.do("tok-a", "POST", "/v1/transactions", `{"operations":[{"operation":"server.create","input":{"name":"a"}}]}`), 201, "")
+	s.until(tx.get("id").(string), engine.Completed)
+	s.want(s.do("tok-op", "POST", "/v1/sweep/findings/"+seq+"/undo", ""), 409, "recorded")
+	s.noUndo(seq)
 }

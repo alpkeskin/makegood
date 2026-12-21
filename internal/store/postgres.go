@@ -41,7 +41,7 @@ func openPostgres(dsn string) (*Store, error) {
 		}
 	}
 	u.RawQuery = strings.Join(keep, "&")
-	where := u.Redacted()
+	where := u.Scheme + "://" + u.Host + u.Path // the rest can hold a password
 
 	db, err := sql.Open("pgx", u.String())
 	if err != nil {

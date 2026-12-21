@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -21,6 +20,7 @@ import (
 	"github.com/alpkeskin/makegood/internal/runner"
 	"github.com/alpkeskin/makegood/internal/service"
 	"github.com/alpkeskin/makegood/internal/store"
+	"github.com/alpkeskin/makegood/internal/testpg"
 )
 
 type bearer string
@@ -37,7 +37,7 @@ func setup(t *testing.T, reply engine.Result) func(token string) (*sdk.ClientSes
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.Open(filepath.Join(t.TempDir(), "x.db"))
+	st, err := store.Open(testpg.Database(t))
 	if err != nil {
 		t.Fatal(err)
 	}

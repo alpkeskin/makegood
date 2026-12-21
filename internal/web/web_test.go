@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,13 +16,14 @@ import (
 
 	"github.com/alpkeskin/makegood/internal/service"
 	"github.com/alpkeskin/makegood/internal/store"
+	"github.com/alpkeskin/makegood/internal/testpg"
 )
 
 var operator = service.Identity{Name: "ops", Role: service.Operator}
 
 func start(t *testing.T) (url string, browser *http.Client, auth *service.Auth) {
 	t.Helper()
-	st, err := store.Open(filepath.Join(t.TempDir(), "x.db"))
+	st, err := store.Open(testpg.Database(t))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -132,3 +132,18 @@ func TestFoundValue(t *testing.T) {
 		}
 	}
 }
+
+// An input schema without properties loads, so undo must not need them.
+func TestUndoWithoutProperties(t *testing.T) {
+	c, err := load(t, "operations:\n"+
+		"  a.create:\n    effect: compensatable\n    input: {}\n    request: { method: POST, url: https://x.test }\n    output: { id: \"${response.id}\" }\n"+
+		"    check: { operation: a.find, found: output.id, settle: 1m }\n    compensate: { operation: a.delete, input: { id: \"${output.id}\" } }\n"+
+		"  a.find:\n    effect: none\n    input: {}\n    request: { method: GET, url: https://x.test }\n    output: { id: \"${response.id}\" }\n"+
+		"  a.delete:\n    effect: irreversible\n    input: {}\n    request: { method: DELETE, url: https://x.test }\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if op, err := c.UndoOperation("a.create", "7"); err != nil || !strings.Contains(string(op.Input), `"7"`) {
+		t.Errorf("%s %v", op.Input, err)
+	}
+}

@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strconv"
 	"time"
+
+	"github.com/alpkeskin/makegood/internal/engine"
 )
 
 var (
@@ -19,7 +21,7 @@ type Finding struct {
 	Kind            string    `json:"kind"` // still_there, missing, unknown or duplicate
 	Operation       string    `json:"operation"`
 	ResourceID      string    `json:"resource_id"`
-	OtherID         string    `json:"other_id,omitempty"` // duplicate: the ID the check found instead
+	OtherID         string    `json:"other_id,omitempty"` // duplicate: the recorded ID
 	TransactionID   string    `json:"transaction_id,omitempty"`
 	OperationID     string    `json:"operation_id,omitempty"`
 	State           string    `json:"state"`              // pending, open, resolved or gone
@@ -190,6 +192,27 @@ func (s *Store) DecideFinding(seq int64, decision, by, undoTx string, now time.T
 		return err
 	}
 	defer q.Rollback()
+	if err := resolve(q, seq, decision, by, undoTx, now); err != nil {
+		return err
+	}
+	return q.Commit()
+}
+
+// CreateUndo returns a function like Create that also records the decision to
+// undo a finding. Both are saved, or neither: nothing runs for a finding that
+// is no longer open.
+func (s *Store) CreateUndo(seq int64, by string, now time.Time) func(*engine.Transaction, []engine.Event, time.Time) error {
+	return func(tx *engine.Transaction, events []engine.Event, due time.Time) error {
+		return s.write(tx, events, due, func(q dbtx, data string) error {
+			if err := resolve(q, seq, "undo", by, tx.ID, now); err != nil {
+				return err
+			}
+			return insert(q, tx, due, data)
+		})
+	}
+}
+
+func resolve(q dbtx, seq int64, decision, by, undoTx string, now time.Time) error {
 	f, err := scanFinding(q.QueryRow(`SELECT `+findingColumns+` FROM findings WHERE seq = ?`, seq))
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNoFinding
@@ -205,10 +228,33 @@ func (s *Store) DecideFinding(seq int64, decision, by, undoTx string, now time.T
 		return err
 	}
 	data := map[string]any{"finding": seq, "kind": f.Kind, "resource": f.ResourceID}
-	if err := writeAudit(q, AuditEntry{Time: now, By: by, Type: "sweep." + decision, TransactionID: undoTx, Operation: f.Operation, Data: data}); err != nil {
+	return writeAudit(q, AuditEntry{Time: now, By: by, Type: "sweep." + decision, TransactionID: undoTx, Operation: f.Operation, Data: data})
+}
+
+// Reopen brings back a finding whose undo did not help. It keeps the
+// transaction that tried.
+func (s *Store) Reopen(seq int64, now time.Time) error {
+	return s.one(`UPDATE findings SET state = 'open', open_seq = (SELECT max(open_seq) + 1 FROM findings), last_seen = ?,
+		decision = '', decided_by = '', decided_at = 0 WHERE seq = ? AND state = 'resolved' AND decision = 'undo'`, now.UnixNano(), seq)
+}
+
+// CloseDuplicates marks the findings about duplicates of a recorded resource
+// as gone, except one.
+func (s *Store) CloseDuplicates(operation, recorded, except string, now time.Time) error {
+	return s.one(`UPDATE findings SET state = 'gone', last_seen = ? WHERE kind = 'duplicate' AND operation = ? AND other_id = ?
+		AND resource_id <> ? AND state IN ('open', 'pending')`, now.UnixNano(), operation, recorded, except)
+}
+
+// CurrentFindings returns what is known about an operation and not gone, by
+// kind and resource.
+func (s *Store) CurrentFindings(operation string) (map[[2]string]Finding, error) {
+	out := map[[2]string]Finding{}
+	err := scan(s.db, func(row *sql.Rows) error {
+		f, err := scanFinding(row)
+		out[[2]string{f.Kind, f.ResourceID}] = f
 		return err
-	}
-	return q.Commit()
+	}, `SELECT `+findingColumns+` FROM findings WHERE operation = ? AND state <> 'gone'`, operation)
+	return out, err
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }

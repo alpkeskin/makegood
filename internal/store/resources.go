@@ -21,6 +21,23 @@ type Resource struct {
 	CheckedAt     time.Time `json:"checked_at,omitzero"`
 }
 
+// savedIDOutput finds the ID output of an operation accepted before version
+// 0.3 in the definition that was saved with it.
+func savedIDOutput(op *engine.Operation) string {
+	var d struct {
+		Main struct {
+			Check struct {
+				Found string `json:"found"`
+			} `json:"check"`
+		} `json:"main"`
+	}
+	if json.Unmarshal(op.Definition, &d) != nil {
+		return ""
+	}
+	name, _ := strings.CutPrefix(d.Main.Check.Found, "output.")
+	return name
+}
+
 // resourceID is the value of the operation's ID output, or empty.
 func resourceID(op *engine.Operation) string {
 	if op.IDOutput == "" || len(op.Output) == 0 {
@@ -60,7 +77,8 @@ func writeResources(q dbtx, tx *engine.Transaction) error {
 }
 
 // Resources returns up to limit resources of an operation, the ones checked
-// longest ago first.
+// longest ago first. Without the details of its transaction a resource cannot
+// be checked, so those that retention erased are left out.
 func (s *Store) Resources(name string, limit int) ([]Resource, error) {
 	var out []Resource
 	err := scan(s.db, func(row *sql.Rows) error {
@@ -75,8 +93,9 @@ func (s *Store) Resources(name string, limit int) ([]Resource, error) {
 		}
 		out = append(out, r)
 		return nil
-	}, `SELECT name, id, transaction_id, operation_id, state, updated_at, checked_at FROM resources
-		WHERE name = ? ORDER BY checked_at, transaction_id, operation_id LIMIT ?`, name, limit)
+	}, `SELECT r.name, r.id, r.transaction_id, r.operation_id, r.state, r.updated_at, r.checked_at FROM resources AS r
+		JOIN transactions AS t ON t.id = r.transaction_id
+		WHERE r.name = ? AND t.erased = 0 ORDER BY r.checked_at, r.transaction_id, r.operation_id LIMIT ?`, name, limit)
 	return out, err
 }
 
@@ -86,13 +105,37 @@ func (s *Store) Checked(r Resource, at time.Time) error {
 		at.UnixNano(), r.TransactionID, r.OperationID)
 }
 
-// KnownIDs is every ID that makegood ever created with this operation, undone
-// or not.
-func (s *Store) KnownIDs(name string) (map[string]bool, error) {
-	ids, err := s.ids(`SELECT id FROM resources WHERE name = ?`, name)
-	out := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		out[id] = true
+// KnownIDs is every ID that makegood ever created with these operations, and
+// whether it is live. An ID can come back when names serve as IDs.
+func (s *Store) KnownIDs(names ...string) (map[string]bool, error) {
+	out := map[string]bool{}
+	for _, name := range names {
+		if err := scan(s.db, func(row *sql.Rows) error {
+			var id string
+			var live bool
+			if err := row.Scan(&id, &live); err != nil {
+				return err
+			}
+			out[id] = out[id] || live
+			return nil
+		}, `SELECT id, max(CASE state WHEN 'live' THEN 1 ELSE 0 END) FROM resources WHERE name = ? GROUP BY id`, name); err != nil {
+			return nil, err
+		}
 	}
-	return out, err
+	return out, nil
+}
+
+// Unsettled lists the transactions in which one of these operations was sent
+// and its outcome is still open, so it may have made something without a record.
+func (s *Store) Unsettled(names ...string) ([]string, error) {
+	var out []string
+	for _, name := range names {
+		ids, err := s.ids(`SELECT DISTINCT o.transaction_id FROM operations AS o JOIN transactions AS t ON t.id = o.transaction_id
+			WHERE t.final = 0 AND o.name = ? AND o.state IN ('RUNNING', 'RETRY_WAIT', 'UNKNOWN')`, name)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, ids...)
+	}
+	return out, nil
 }

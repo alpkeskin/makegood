@@ -65,6 +65,17 @@ func (c *Catalog) Swept() []string {
 	return out
 }
 
+// Siblings lists the operations that make the same kind of thing as this one,
+// itself included: they share its check or its list.
+func (c *Catalog) Siblings(name string) []string {
+	d := c.ops[name]
+	return slices.DeleteFunc(c.Swept(), func(other string) bool {
+		o := c.ops[other]
+		return other != name && o.Check.Operation != d.Check.Operation &&
+			(o.Inventory == nil || d.Inventory == nil || o.Inventory.Operation != d.Inventory.Operation)
+	})
+}
+
 // InventoryCall is the call that lists what exists for an operation.
 func InventoryCall(c *Catalog, name string) (Call, error) {
 	d, ok := c.ops[name]
@@ -126,7 +137,8 @@ func (c *Catalog) UndoOperation(name, id string) (engine.Operation, error) {
 	// A number if the input wants one, the way the original output would be.
 	var value any = id
 	for key, template := range d.Compensate.Input {
-		prop, _ := target.Input["properties"].(map[string]any)[key].(map[string]any)
+		props, _ := target.Input["properties"].(map[string]any)
+		prop, _ := props[key].(map[string]any)
 		if template == "${"+d.Check.Found+"}" && (prop["type"] == "integer" || prop["type"] == "number") {
 			if n := json.Number(id); n.String() != "" {
 				if _, err := n.Float64(); err == nil {

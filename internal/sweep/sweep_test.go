@@ -99,22 +99,21 @@ type world struct {
 	sw    *Sweeper
 }
 
-func newWorld(t *testing.T) *world {
+func newWorld(t *testing.T) *world { return newWorldWith(t, catalogYAML) }
+
+func newWorldWith(t *testing.T, yaml string) *world {
 	w := &world{t: t, cloud: &cloud{}, now: time.Now().Add(time.Hour)}
 	srv := httptest.NewServer(w.cloud)
 	t.Cleanup(srv.Close)
 	path := filepath.Join(t.TempDir(), "catalog.yaml")
-	if err := os.WriteFile(path, []byte(strings.ReplaceAll(catalogYAML, "CLOUD", srv.URL)), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(strings.ReplaceAll(yaml, "CLOUD", srv.URL)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var err error
 	if w.c, err = catalog.Load(path); err != nil {
 		t.Fatal(err)
 	}
-	database := filepath.Join(t.TempDir(), "x.db")
-	if testpg.On() {
-		database = testpg.URL(t)
-	}
+	database := testpg.Database(t)
 	if w.st, err = store.Open(database); err != nil {
 		t.Fatal(err)
 	}
@@ -130,11 +129,16 @@ func (w *world) record(id, name string, op engine.OpState, tx engine.TxState) {
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	t, err := engine.New("tx_"+id, engine.Options{Owner: "bot"}, []engine.Operation{o}, time.Now())
+	t, err := engine.New("tx_"+name+id, engine.Options{Owner: "bot"}, []engine.Operation{o}, time.Now())
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	t.Operations[0].State, t.Operations[0].Output, t.State = op, json.RawMessage(`{"id":"`+id+`"}`), tx
+	t.Operations[0].State, t.State = op, tx
+	if id != "" {
+		t.Operations[0].Output = json.RawMessage(`{"id":"` + id + `"}`)
+	} else {
+		t.Operations[0].Forward.Attempts = []engine.Attempt{{ID: "s/f1", StartedAt: time.Now()}}
+	}
 	if err := w.st.Create(t, t.TakeEvents(), time.Time{}); err != nil {
 		w.t.Fatal(err)
 	}
@@ -187,7 +191,7 @@ func TestSweepFindsAllFour(t *testing.T) {
 	w.now = w.now.Add(time.Minute)
 	r = w.sw.Pass(context.Background())
 	got = w.findings()
-	if f := got["srv_2"]; f.Kind != "duplicate" || f.State != "open" || f.OtherID != "srv_1" || f.TransactionID != "tx_srv_1" {
+	if f := got["srv_2"]; f.Kind != "duplicate" || f.State != "open" || f.OtherID != "srv_1" || f.TransactionID != "tx_asrv_1" {
 		t.Errorf("duplicate: %+v", f)
 	}
 	if f := got["srv_5"]; f.Kind != "unknown" || f.State != "open" {
@@ -227,4 +231,203 @@ func TestSweepWithABrokenList(t *testing.T) {
 			}
 		})
 	}
+}
+
+func (w *world) twice() Report {
+	w.t.Helper()
+	w.sw.Pass(context.Background())
+	w.now = w.now.Add(2 * time.Minute)
+	return w.sw.Pass(context.Background())
+}
+
+func (w *world) def() *catalog.Definition { d, _ := w.c.Get("server.create"); return d }
+
+func (w *world) none() {
+	w.t.Helper()
+	for _, f := range w.findings() {
+		w.t.Errorf("%s %s (recorded %s) is %s", f.Kind, f.ResourceID, f.OtherID, f.State)
+	}
+}
+
+func (w *world) remove(id string) {
+	w.cloud.mu.Lock()
+	defer w.cloud.mu.Unlock()
+	w.cloud.servers = slices.DeleteFunc(w.cloud.servers, func(s server) bool { return s.ID == id })
+}
+
+// The check finds the first of the two for both; both are makegood's.
+func TestTwoRecordedWithOneName(t *testing.T) {
+	for _, inventory := range []bool{true, false} {
+		w := newWorld(t)
+		if !inventory {
+			w.def().Inventory = nil
+		}
+		for _, id := range []string{"srv_1", "srv_2"} {
+			w.record(id, "a", engine.OpSucceeded, engine.Completed)
+			w.cloud.add(id, "a")
+		}
+		w.twice()
+		w.none()
+	}
+}
+
+// What an unsettled operation may have made is not a leftover.
+func TestUnsettledIsNotReported(t *testing.T) {
+	for _, match := range []bool{true, false} {
+		w := newWorld(t)
+		if !match {
+			w.def().Inventory.Match = nil
+		}
+		w.record("", "a", engine.OpUnknown, engine.RequiresAttention)
+		w.cloud.add("srv_1", "a")
+		if r := w.twice(); len(r.Errors) == 0 {
+			t.Error("nothing says that an item was held back")
+		}
+		w.none()
+	}
+}
+
+func TestRecheckHoldsBackUnsettled(t *testing.T) {
+	w := newWorld(t)
+	w.def().Inventory = nil
+	w.record("srv_2", "a", engine.OpSucceeded, engine.Completed)
+	w.record("", "a", engine.OpUnknown, engine.RequiresAttention)
+	w.cloud.add("srv_1", "a")
+	w.cloud.add("srv_2", "a")
+	w.twice()
+	w.none()
+}
+
+func TestDuplicateWithoutMatchOpensOnce(t *testing.T) {
+	w := newWorld(t)
+	w.def().Inventory.Match = nil
+	w.record("srv_1", "a", engine.OpSucceeded, engine.Completed)
+	w.cloud.add("srv_0", "a")
+	w.cloud.add("srv_1", "a")
+	opened := 0
+	for range 4 {
+		opened += w.sw.Pass(context.Background()).Opened
+		w.now = w.now.Add(2 * time.Minute)
+	}
+	got := w.findings()
+	if f := got["srv_0"]; opened != 1 || len(got) != 1 || f.Kind != "duplicate" || f.State != "open" {
+		t.Errorf("opened %d times: %+v", opened, got)
+	}
+	w.remove("srv_0")
+	w.sw.Pass(context.Background())
+	if f := w.findings()["srv_0"]; f.State != "gone" {
+		t.Errorf("removed, but %s", f.State)
+	}
+}
+
+func TestDuplicateWithoutInventoryCloses(t *testing.T) {
+	w := newWorld(t)
+	w.def().Inventory = nil
+	w.record("srv_1", "a", engine.OpSucceeded, engine.Completed)
+	w.cloud.add("srv_0", "a")
+	w.cloud.add("srv_1", "a")
+	w.sw.Pass(context.Background())
+	if f := w.findings()["srv_0"]; f.State != "open" {
+		t.Fatalf("%+v", f)
+	}
+	w.remove("srv_0")
+	w.sw.Pass(context.Background())
+	if f := w.findings()["srv_0"]; f.State != "gone" {
+		t.Errorf("removed, but %s", f.State)
+	}
+}
+
+func TestCancelledPassKeepsItsPlace(t *testing.T) {
+	w := newWorld(t)
+	w.record("srv_1", "a", engine.OpSucceeded, engine.Completed)
+	ctx, stop := context.WithCancel(context.Background())
+	stop()
+	w.sw.Pass(ctx)
+	if rows, err := w.st.Resources("server.create", 10); err != nil || !rows[0].CheckedAt.IsZero() {
+		t.Errorf("counted as checked: %+v %v", rows, err)
+	}
+}
+
+// An undo that failed, or did nothing, brings the finding back.
+func TestUndoThatDidNotHelp(t *testing.T) {
+	for state, wait := range map[engine.TxState]bool{engine.Failed: false, engine.Completed: true, engine.RequiresAttention: false} {
+		t.Run(string(state), func(t *testing.T) {
+			w := newWorld(t)
+			w.cloud.add("srv_9", "x")
+			w.twice()
+			f := w.findings()["srv_9"]
+			undo, err := engine.New("tx_undo", engine.Options{Owner: "sweep"}, []engine.Operation{{ID: "undo", Name: "server.delete"}}, w.now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			undo.State = state
+			if undo.State.Final() {
+				undo.CompletedAt = w.now
+			}
+			if err := w.st.CreateUndo(f.Seq, "ops", w.now)(undo, undo.TakeEvents(), time.Time{}); err != nil {
+				t.Fatal(err)
+			}
+			if r := w.sw.Pass(context.Background()); r.Opened != 0 && wait {
+				t.Error("reopened before settle, when the list may lag behind")
+			}
+			w.now = w.now.Add(2 * time.Minute)
+			w.sw.Pass(context.Background())
+			f = w.findings()["srv_9"]
+			want := "open"
+			if !state.Final() {
+				want = "resolved" // still at work, or asking a person already
+			}
+			if f.State != want || f.UndoTransaction != "tx_undo" || want == "open" && f.Decision != "" {
+				t.Errorf("%+v", f)
+			}
+		})
+	}
+}
+
+func TestIgnoredStaysIgnored(t *testing.T) {
+	w := newWorld(t)
+	w.cloud.add("srv_0", "a")
+	w.twice()
+	if err := w.st.DecideFinding(w.findings()["srv_0"].Seq, "ignore", "ops", "", w.now); err != nil {
+		t.Fatal(err)
+	}
+	w.record("srv_1", "a", engine.OpSucceeded, engine.Completed) // now it looks like a duplicate
+	w.cloud.add("srv_1", "a")
+	if r := w.twice(); r.Opened != 0 {
+		t.Errorf("reported again: %+v", w.findings())
+	}
+}
+
+// Two operations make the same kind of thing and share the list.
+func TestOperationsThatShareAList(t *testing.T) {
+	w := newWorldWith(t, catalogYAML+`  server.clone:
+    effect: compensatable
+    input: { required: [name], properties: { name: { type: string } } }
+    request: { method: POST, url: CLOUD/clone, json: { name: "${input.name}" } }
+    output: { id: "${response.id}" }
+    check: { operation: server.find, input: { name: "${input.name}" }, found: output.id, settle: 1m }
+    compensate: { operation: server.delete, input: { id: "${output.id}" } }
+    inventory: { operation: server.list, items: output.items, id: id }
+`)
+	w.record("srv_1", "a", engine.OpSucceeded, engine.Completed)
+	w.cloud.add("srv_1", "a")
+	w.twice()
+	w.none()
+	w.cloud.add("srv_9", "x")
+	w.twice()
+	if list, total, err := w.st.Findings(store.FindingFilter{Limit: 10}); err != nil || total != 1 {
+		t.Errorf("one item, findings %+v %v", list, err)
+	}
+}
+
+// Names as IDs come back: made and undone by one, then made again by another.
+func TestNameThatCameBack(t *testing.T) {
+	w := newWorld(t)
+	w.def().Inventory = nil
+	w.record("web", "web", engine.OpCompensated, engine.Compensated)
+	w.cloud.add("web", "web")
+	w.record("web", "web ", engine.OpSucceeded, engine.Completed) // the same ID, live
+	w.cloud.add("web", "web ")
+	w.twice()
+	w.none()
 }

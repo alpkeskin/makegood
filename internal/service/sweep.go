@@ -115,57 +115,60 @@ func (s *Service) DecideFinding(who Identity, seq int64, decision string) (*Find
 		}
 		return nil, refuse("invalid_request", "a %s finding takes %v, not %q%s", f.Kind, decisions(f.Kind, canUndo), decision, why)
 	}
-	undoTx := ""
 	if decision == "undo" {
-		if undoTx, err = s.undo(who, f); err != nil {
-			return nil, err
-		}
+		err = s.undo(who, f)
+	} else {
+		err = s.store.DecideFinding(seq, decision, who.Name, "", s.now())
 	}
-	err = s.store.DecideFinding(seq, decision, who.Name, undoTx, s.now())
-	if errors.Is(err, store.ErrDecided) {
-		if again, _ := s.store.Finding(seq); again != nil && decision == "undo" && again.UndoTransaction == undoTx {
-			v := s.view(*again)
-			return &v, nil // the same undo, asked twice
-		}
+	decided := errors.Is(err, store.ErrDecided)
+	if err != nil && !decided {
+		return nil, err
+	}
+	if f, err = s.store.Finding(seq); err != nil {
+		return nil, err
+	}
+	switch {
+	case !decided || f.State == "resolved" && decision == "undo" && f.Decision == "undo": // the same undo, asked twice
+		v := s.view(*f)
+		return &v, nil
+	case f.State == "resolved":
 		return nil, refuse("decided", "somebody already decided about finding %d", seq)
 	}
-	if err != nil {
-		return nil, err
-	}
-	f, err = s.store.Finding(seq)
-	if err != nil {
-		return nil, err
-	}
-	v := s.view(*f)
-	return &v, nil
+	return nil, refuse("decided", "finding %d is not open", seq)
 }
 
-func (s *Service) undo(who Identity, f *store.Finding) (string, error) {
-	key := fmt.Sprintf("sweep-%d", f.Seq)
-	if id, err := s.store.FindKey(sweepOwner, key); err == nil {
-		return id, nil
-	} else if !errors.Is(err, store.ErrNotFound) {
-		return "", err
+// undo opens the transaction that undoes a finding, together with the
+// decision. It refuses what makegood has a live record of by now: a person
+// would delete work that is wanted.
+func (s *Service) undo(who Identity, f *store.Finding) error {
+	if f.State != "open" {
+		return store.ErrDecided
+	}
+	known, err := s.store.KnownIDs(s.catalog.Siblings(f.Operation)...)
+	if err != nil {
+		return err
+	}
+	if known[f.ResourceID] {
+		return refuse("recorded", "makegood has a live record of %s, so it is not left over; run sweep again", f.ResourceID)
 	}
 	op, err := s.catalog.UndoOperation(f.Operation, f.ResourceID)
 	if err != nil {
-		return "", refuse("invalid_request", "%s", err)
+		return refuse("invalid_request", "%s", err)
 	}
 	if err := catalog.Prepare(&engine.Transaction{}, &op); err != nil {
-		return "", refuse("invalid_input", "%s", err)
+		return refuse("invalid_input", "%s", err)
 	}
 	op.Prepared = true
+	key := fmt.Sprintf("sweep-%d", f.Seq)
+	if f.UndoTransaction != "" { // an earlier undo did not help
+		key += fmt.Sprintf("-%d", f.OpenSeq)
+	}
 	now := s.now()
 	opt := engine.Options{Key: key, Owner: sweepOwner, IdleTimeout: defaultIdle,
 		Metadata: map[string]string{"finding": fmt.Sprint(f.Seq), "decided_by": who.Name, "resource": f.ResourceID}}
 	tx, err := engine.New(newID(now), opt, []engine.Operation{op}, now)
 	if err != nil {
-		return "", err
+		return err
 	}
-	err = s.runner.Create(tx)
-	var taken *store.KeyTaken
-	if errors.As(err, &taken) {
-		return taken.ID, nil
-	}
-	return tx.ID, err
+	return s.runner.CreateWith(tx, s.store.CreateUndo(f.Seq, who.Name, now))
 }

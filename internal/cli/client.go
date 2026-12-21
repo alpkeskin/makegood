@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,7 +19,10 @@ import (
 )
 
 // remote talks to a running server, which holds the database.
-type remote struct{ url, token string }
+type remote struct {
+	url, token string
+	timeout    time.Duration // a minute when 0
+}
 
 func (r remote) do(method, path string, body, into any) error {
 	var b io.Reader
@@ -34,7 +38,7 @@ func (r remote) do(method, path string, body, into any) error {
 		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+r.token)
-	resp, err := (&http.Client{Timeout: time.Minute}).Do(req)
+	resp, err := (&http.Client{Timeout: cmp.Or(r.timeout, time.Minute)}).Do(req)
 	if err != nil {
 		return fmt.Errorf("no server answers at %s; start it with: makegood serve", r.url)
 	}
@@ -212,6 +216,7 @@ func (r remote) act(out io.Writer, path string, body any, asJSON bool) error {
 }
 
 func (r remote) sweep(out io.Writer, asJSON bool) error {
+	r.timeout = time.Hour // it asks every service
 	var report sweep.Report
 	if err := r.do("POST", "/v1/sweep/run", nil, &report); err != nil {
 		return err

@@ -3,16 +3,16 @@ package cli
 import (
 	"context"
 	"log/slog"
-	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/alpkeskin/makegood/internal/engine"
 	"github.com/alpkeskin/makegood/internal/store"
+	"github.com/alpkeskin/makegood/internal/testpg"
 )
 
 func TestCleanUpRemovesOnlyWhatIsOldEnough(t *testing.T) {
-	st, err := store.Open(filepath.Join(t.TempDir(), "x.db"))
+	st, err := store.Open(testpg.Database(t))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,9 +1,14 @@
 package store
 
 import (
+	"bytes"
 	"database/sql"
+	"errors"
+	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // dialect holds what differs between SQLite and Postgres. Shared SQL is written
@@ -84,6 +89,35 @@ func (d *dialect) q(query string) string {
 	return b.String()
 }
 
+// args replaces U+0000 in text, which Postgres cannot keep. Reads and writes
+// both pass here, so a key with one is still found.
+func (d *dialect) args(args []any) []any {
+	if d != postgres {
+		return args
+	}
+	for i, a := range args {
+		if s, ok := a.(string); ok && strings.Contains(s, "\x00") {
+			args = slices.Clone(args)
+			args[i] = strings.ReplaceAll(s, "\x00", "\uFFFD")
+		}
+	}
+	return args
+}
+
+// withoutNul replaces the escape for U+0000 in JSON, which jsonb refuses.
+func withoutNul(data []byte) []byte {
+	for i := 0; i+1 < len(data); i++ {
+		if data[i] != '\\' {
+			continue
+		}
+		if bytes.HasPrefix(data[i+1:], []byte("u0000")) {
+			copy(data[i+2:], "fffd")
+		}
+		i++ // what follows a backslash belongs to it
+	}
+	return data
+}
+
 func isWord(c byte) bool {
 	return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }
@@ -95,32 +129,44 @@ type conn struct {
 }
 
 func (c conn) Exec(query string, args ...any) (sql.Result, error) {
-	return c.DB.Exec(c.d.q(query), args...)
+	return c.DB.Exec(c.d.q(query), c.d.args(args)...)
 }
 
 func (c conn) Query(query string, args ...any) (*sql.Rows, error) {
-	return c.DB.Query(c.d.q(query), args...)
+	return c.DB.Query(c.d.q(query), c.d.args(args)...)
 }
 
 func (c conn) QueryRow(query string, args ...any) *sql.Row {
-	return c.DB.QueryRow(c.d.q(query), args...)
+	return c.DB.QueryRow(c.d.q(query), c.d.args(args)...)
 }
 
 type dbtx struct {
 	*sql.Tx
-	d *dialect
+	d    *dialect
+	lose func() // gives up the database; nil for reads
+}
+
+// Commit gives up the database when Postgres did not answer. The write may have
+// happened, and only a restart settles attempts that were saved but never made.
+func (t dbtx) Commit() error {
+	err := t.Tx.Commit()
+	var refused *pgconn.PgError
+	if err != nil && t.d == postgres && (!errors.As(err, &refused) || refused.Severity != "ERROR") {
+		t.lose()
+	}
+	return err
 }
 
 func (t dbtx) Exec(query string, args ...any) (sql.Result, error) {
-	return t.Tx.Exec(t.d.q(query), args...)
+	return t.Tx.Exec(t.d.q(query), t.d.args(args)...)
 }
 
 func (t dbtx) Query(query string, args ...any) (*sql.Rows, error) {
-	return t.Tx.Query(t.d.q(query), args...)
+	return t.Tx.Query(t.d.q(query), t.d.args(args)...)
 }
 
 func (t dbtx) QueryRow(query string, args ...any) *sql.Row {
-	return t.Tx.QueryRow(t.d.q(query), args...)
+	return t.Tx.QueryRow(t.d.q(query), t.d.args(args)...)
 }
 
 // begin opens a write transaction. Every write goes through it.
@@ -129,7 +175,7 @@ func (s *Store) begin() (dbtx, error) {
 	if err != nil {
 		return dbtx{}, err
 	}
-	q := dbtx{b, s.db.d}
+	q := dbtx{b, s.db.d, s.lose}
 	if s.db.d == postgres {
 		if err := s.fence(q); err != nil {
 			b.Rollback()
