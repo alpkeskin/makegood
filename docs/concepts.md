@@ -96,7 +96,7 @@ The first two need only a `check`. Unknown needs an [`inventory`](catalog.md#inv
 - Something that was just made is left alone until `settle` has passed. What the inventory turns up is reported only when two runs at least `settle` apart have seen it.
 - A finding that is no longer true closes by itself, when a later run sees that.
 - An undo that failed, or after which the thing is still there, opens the finding again.
-- Nothing is reported as left over while it may belong to an operation whose outcome is still open. After `settle`, one such operation holds back everything of its kind that has no record, since a service can change the name it was given. The run then says how many items it held back. Settle that operation first.
+- Nothing new is reported as left over while it may belong to an operation whose outcome is still open, that is one sent before sweep first saw the thing. The run then names the transactions to settle. Operations sent later hold nothing back.
 - A thing that makegood has a live record of is never offered for undo.
 
 ## When a person is needed

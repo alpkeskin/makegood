@@ -1,6 +1,7 @@
 package sweep
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -99,6 +100,7 @@ type world struct {
 	st    *store.Store
 	c     *catalog.Catalog
 	now   time.Time
+	sent  time.Time // when recorded operations without an outcome were sent; the real time when zero
 	sw    *Sweeper
 }
 
@@ -140,7 +142,7 @@ func (w *world) record(id, name string, op engine.OpState, tx engine.TxState) {
 	if id != "" {
 		t.Operations[0].Output = json.RawMessage(`{"id":"` + id + `"}`)
 	} else {
-		t.Operations[0].Forward.Attempts = []engine.Attempt{{ID: "s/f1", StartedAt: time.Now()}}
+		t.Operations[0].Forward.Attempts = []engine.Attempt{{ID: "s/f1", StartedAt: cmp.Or(w.sent, time.Now())}}
 	}
 	if err := w.st.Create(t, t.TakeEvents(), time.Time{}); err != nil {
 		w.t.Fatal(err)
@@ -245,6 +247,16 @@ func (w *world) twice() Report {
 
 func (w *world) def() *catalog.Definition { d, _ := w.c.Get("server.create"); return d }
 
+// noneOpen allows what sweep has only noted so far.
+func (w *world) noneOpen() {
+	w.t.Helper()
+	for id, f := range w.findings() {
+		if f.State != "pending" {
+			w.t.Errorf("%s %s (recorded %s) is %s", f.Kind, id, f.OtherID, f.State)
+		}
+	}
+}
+
 func (w *world) none() {
 	w.t.Helper()
 	for _, f := range w.findings() {
@@ -286,7 +298,7 @@ func TestUnsettledIsNotReported(t *testing.T) {
 		if r := w.twice(); len(r.Errors) == 0 {
 			t.Error("nothing says that an item was held back")
 		}
-		w.none()
+		w.noneOpen()
 	}
 }
 
@@ -298,7 +310,7 @@ func TestRecheckHoldsBackUnsettled(t *testing.T) {
 	w.cloud.add("srv_1", "a")
 	w.cloud.add("srv_2", "a")
 	w.twice()
-	w.none()
+	w.noneOpen()
 }
 
 func TestDuplicateWithoutMatchOpensOnce(t *testing.T) {
@@ -450,7 +462,7 @@ func TestUnsettledUnderAnotherName(t *testing.T) {
 		if r := w.twice(); len(r.Errors) == 0 {
 			t.Errorf("list %v: nothing says that an item was held back", list)
 		}
-		w.none()
+		w.noneOpen()
 	}
 }
 
@@ -462,4 +474,54 @@ func TestFailedChecksSayWhy(t *testing.T) {
 	if r := w.sw.Pass(context.Background()); len(r.Errors) != 1 || !strings.Contains(r.Errors[0], "401") {
 		t.Errorf("%q", r.Errors)
 	}
+}
+
+// Something that was there before an operation was sent is not its work, so a
+// busy makegood still reports it.
+func TestLaterOperationsHoldNothingBack(t *testing.T) {
+	for _, list := range []bool{true, false} {
+		w := newWorld(t)
+		if !list {
+			w.def().Inventory = nil
+			w.record("srv_2", "web", engine.OpSucceeded, engine.Completed)
+		}
+		w.record("", "Web", engine.OpUnknown, engine.RequiresAttention)
+		w.cloud.add("srv_1", "web")
+		w.cloud.add("srv_2", "web")
+		if r := w.sw.Pass(context.Background()); len(r.Errors) != 1 || !strings.Contains(r.Errors[0], "tx_Web") {
+			t.Errorf("does not say what to settle: %q", r.Errors)
+		}
+		w.noneOpen()
+
+		tx, err := w.st.Load("tx_Web")
+		if err != nil {
+			t.Fatal(err)
+		}
+		tx.Operations[0].State, tx.State = engine.OpFailed, engine.Failed
+		if err := w.st.Save(tx, nil, time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+		w.now = w.now.Add(time.Minute)
+		w.sent = w.now
+		w.record("", "other", engine.OpUnknown, engine.RequiresAttention)
+		w.now = w.now.Add(time.Hour)
+		w.sw.Pass(context.Background())
+		if f := w.findings()["srv_1"]; f.State != "open" {
+			t.Errorf("list %v: held back by an operation that came later: %+v", list, f)
+		}
+	}
+}
+
+// Without a list a duplicate opens at once, so an operation that was sent a
+// moment ago counts too.
+func TestDuplicateOfAnOperationJustSent(t *testing.T) {
+	w := newWorld(t)
+	w.def().Inventory = nil
+	w.record("srv_2", "web", engine.OpSucceeded, engine.Completed)
+	w.sent = w.now.Add(-time.Second)
+	w.record("", "Web", engine.OpUnknown, engine.RequiresAttention)
+	w.cloud.add("srv_1", "web")
+	w.cloud.add("srv_2", "web")
+	w.sw.Pass(context.Background())
+	w.noneOpen()
 }

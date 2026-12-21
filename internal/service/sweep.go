@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -151,6 +152,11 @@ func (s *Service) undo(who Identity, f *store.Finding) error {
 	if live {
 		return refuse("recorded", "makegood has a live record of %s, so it is not left over; run sweep again", f.ResourceID)
 	}
+	if id, err := s.remaking(f); err != nil {
+		return err
+	} else if id != "" {
+		return refuse("unsettled", "transaction %s may just have made %s again and has no outcome yet; settle it first", id, f.ResourceID)
+	}
 	op, err := s.catalog.UndoOperation(f.Operation, f.ResourceID)
 	if err != nil {
 		return refuse("invalid_request", "%s", err)
@@ -171,4 +177,36 @@ func (s *Service) undo(who Identity, f *store.Finding) error {
 		return err
 	}
 	return s.runner.CreateWith(tx, s.store.CreateUndo(f.Seq, who.Name, now))
+}
+
+// remaking finds a transaction without an outcome that asked for this very ID,
+// which happens where names are IDs.
+func (s *Service) remaking(f *store.Finding) (string, error) {
+	names := s.catalog.Siblings(f.Operation)
+	ids, err := s.store.Unsettled(names...)
+	if err != nil {
+		return "", err
+	}
+	open := []engine.OpState{engine.OpRunning, engine.OpRetryWait, engine.OpUnknown}
+	for _, id := range ids {
+		tx, err := s.store.Load(id)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		for _, op := range tx.Operations {
+			var input map[string]any
+			if !slices.Contains(names, op.Name) || !slices.Contains(open, op.State) || json.Unmarshal(op.Input, &input) != nil {
+				continue
+			}
+			for _, v := range input {
+				if v == f.ResourceID {
+					return id, nil
+				}
+			}
+		}
+	}
+	return "", nil
 }
