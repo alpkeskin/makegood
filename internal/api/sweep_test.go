@@ -196,22 +196,24 @@ func TestSweepUndoAgainAfterItDidNotHelp(t *testing.T) {
 
 // Where names are IDs, an operation may just have made the thing again.
 func TestSweepUndoWaitsForAnOpenOperation(t *testing.T) {
-	s, _ := sweepServer(t)
-	seq := s.finding("still_there", "server.create", "web")
-	op, err := s.svc.Catalog().Operation("s", "server.create", json.RawMessage(`{"name":"web"}`))
-	if err != nil {
-		t.Fatal(err)
+	for id, name := range map[string]string{"web": "web", "my-web": "My Web", "org/web": "web"} {
+		s, _ := sweepServer(t)
+		seq := s.finding("still_there", "server.create", id)
+		op, err := s.svc.Catalog().Operation("s", "server.create", json.RawMessage(`{"name":"`+name+`"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		tx, err := engine.New("tx_open", engine.Options{Owner: "bot"}, []engine.Operation{op}, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		tx.State, tx.Operations[0].State = engine.RequiresAttention, engine.OpUnknown
+		if err := s.st.Create(tx, nil, time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+		if r := s.want(s.do("tok-op", "POST", "/v1/sweep/findings/"+seq+"/undo", ""), 409, "unsettled"); !strings.Contains(r.Body, "tx_open") {
+			t.Error(r.Body)
+		}
+		s.noUndo(seq)
 	}
-	tx, err := engine.New("tx_open", engine.Options{Owner: "bot"}, []engine.Operation{op}, time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	tx.State, tx.Operations[0].State = engine.RequiresAttention, engine.OpUnknown
-	if err := s.st.Create(tx, nil, time.Time{}); err != nil {
-		t.Fatal(err)
-	}
-	if r := s.want(s.do("tok-op", "POST", "/v1/sweep/findings/"+seq+"/undo", ""), 409, "unsettled"); !strings.Contains(r.Body, "tx_open") {
-		t.Error(r.Body)
-	}
-	s.noUndo(seq)
 }

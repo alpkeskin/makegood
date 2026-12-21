@@ -81,14 +81,16 @@ func TestResourcesBackfill(t *testing.T) {
 INSERT INTO transactions VALUES ('tx1', 'bot', '', 'COMPLETED', 1, NULL, 1, '', '{"id":"tx1"}', 0);
 INSERT INTO operations VALUES ('tx1', 's', 0, 'server.create', 'SUCCEEDED',
   '{"definition":{"main":{"check":{"operation":"server.find","found":"output.id"}}},"output":{"id":"srv_9"}}');
-INSERT INTO operations VALUES ('tx1', 'n', 1, 'note.create', 'SUCCEEDED', '{"output":{"id":"n1"}}');`)
+INSERT INTO operations VALUES ('tx1', 'n', 1, 'note.create', 'SUCCEEDED', '{"output":{"id":"n1"}}');
+INSERT INTO operations VALUES ('tx1', 'k', 2, 'server.create', 'COMPENSATION_FAILED',
+  '{"definition":{"main":{"check":{"operation":"server.find","found":"output.id"}}},"output":{"id":"srv_kept"}}');`)
 	must(t, err)
 	must(t, db.Close())
 
 	s, err := Open(path)
 	must(t, err)
 	defer s.Close()
-	if known, _ := s.KnownIDs("server.create"); !known["srv_9"] {
+	if known, _ := s.KnownIDs("server.create"); !known["srv_9"] || !known["srv_kept"] {
 		t.Errorf("not filled in: %v", known)
 	}
 	if known, _ := s.KnownIDs("note.create"); len(known) != 0 {
@@ -143,5 +145,20 @@ func TestKnownID(t *testing.T) {
 		if got := [2]bool{recorded, live}; got != want {
 			t.Errorf("%s: recorded, live = %v", id, got)
 		}
+	}
+}
+
+// Only Postgres cannot keep U+0000.
+func TestSQLiteKeepsNul(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "x.db"))
+	must(t, err)
+	defer s.Close()
+	tx := newTx(t, "t1", "k1", "")
+	tx.Metadata = map[string]string{"a": "a\x00b"}
+	must(t, s.Create(tx, nil, time.Time{}))
+	tx, err = s.Load("t1")
+	must(t, err)
+	if tx.Metadata["a"] != "a\x00b" {
+		t.Errorf("%q", tx.Metadata["a"])
 	}
 }

@@ -100,6 +100,7 @@ type world struct {
 	st    *store.Store
 	c     *catalog.Catalog
 	now   time.Time
+	op    string    // what record makes; server.create when empty
 	sent  time.Time // when recorded operations without an outcome were sent; the real time when zero
 	sw    *Sweeper
 }
@@ -130,7 +131,7 @@ func newWorldWith(t *testing.T, yaml string) *world {
 // record saves a finished transaction that created a server.
 func (w *world) record(id, name string, op engine.OpState, tx engine.TxState) {
 	w.t.Helper()
-	o, err := w.c.Operation("s", "server.create", json.RawMessage(fmt.Sprintf(`{"name":%q}`, name)))
+	o, err := w.c.Operation("s", cmp.Or(w.op, "server.create"), json.RawMessage(fmt.Sprintf(`{"name":%q}`, name)))
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -524,4 +525,164 @@ func TestDuplicateOfAnOperationJustSent(t *testing.T) {
 	w.cloud.add("srv_2", "web")
 	w.sw.Pass(context.Background())
 	w.noneOpen()
+}
+
+// edit changes a saved transaction, like the runner would.
+func (w *world) edit(id string, change func(*engine.Transaction, *engine.Operation)) {
+	w.t.Helper()
+	tx, err := w.st.Load(id)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	change(tx, &tx.Operations[0])
+	if err := w.st.Save(tx, nil, time.Time{}); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+// Made for sure, but the reply lacked the ID: a person has to add it, or
+// closes the matter without one.
+func TestMadeWithoutAnID(t *testing.T) {
+	for _, state := range []engine.TxState{engine.RequiresAttention, engine.Completed} {
+		w := newWorld(t)
+		w.record("", "a", engine.OpSucceeded, state)
+		w.cloud.add("srv_1", "a")
+		w.twice()
+		w.noneOpen()
+	}
+}
+
+// A stop during the create skips the state SUCCEEDED. When the undo then
+// fails and a person keeps the server, it is still makegood's.
+func TestKeptAfterAFailedUndo(t *testing.T) {
+	w := newWorld(t)
+	w.record("", "a", engine.OpRunning, engine.Running)
+	w.edit("tx_a", func(tx *engine.Transaction, op *engine.Operation) {
+		op.State, op.Output, tx.State = engine.OpCompensationFailed, json.RawMessage(`{"id":"srv_1"}`), engine.PartiallyFailed
+	})
+	w.cloud.add("srv_1", "a")
+	w.twice()
+	w.none()
+}
+
+// Work can be older than the check in its catalog entry.
+func TestUnsettledFromBeforeTheCheck(t *testing.T) {
+	w := newWorld(t)
+	check, inventory := w.def().Check, w.def().Inventory
+	w.def().Check, w.def().Inventory = nil, nil
+	w.record("", "a", engine.OpUnknown, engine.RequiresAttention)
+	w.def().Check, w.def().Inventory = check, inventory
+	w.cloud.add("srv_1", "a")
+	w.twice()
+	w.noneOpen()
+}
+
+func TestRenamedOperationIsStillKnown(t *testing.T) {
+	w := newWorld(t)
+	w.record("srv_1", "a", engine.OpSucceeded, engine.Completed)
+	w.cloud.add("srv_1", "a")
+	tx, err := w.st.Load("tx_asrv_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx.ID, tx.Operations[0].Name, tx.Operations[0].Output = "tx_old", "vm.create", json.RawMessage(`{"id":"srv_2"}`)
+	if err := w.st.Create(tx, nil, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	w.cloud.add("srv_2", "b")
+	w.twice()
+	w.none()
+}
+
+// withClone adds server.clone, a copy of server.create.
+func withClone(change func(string) string) string {
+	i, j := strings.Index(catalogYAML, "  server.create:"), strings.Index(catalogYAML, "  server.find:")
+	return catalogYAML + change(strings.Replace(catalogYAML[i:j], "server.create", "server.clone", 1))
+}
+
+// The same thing can be made in two ways that share only how it is deleted.
+func TestOperationsThatShareTheirUndo(t *testing.T) {
+	w := newWorldWith(t, withClone(func(clone string) string {
+		lines := strings.Split(clone, "\n")
+		lines = slices.DeleteFunc(lines, func(l string) bool { return strings.Contains(l, "inventory:") })
+		return strings.Replace(strings.Join(lines, "\n"), "server.find", "server.look", 1) +
+			"  server.look:\n    effect: none\n    input: { required: [name], properties: { name: { type: string } } }\n" +
+			"    request: { method: GET, url: \"CLOUD/servers?name=${input.name}\" }\n    output: { id: \"${response.items.0.id}\" }\n"
+	}))
+	w.op = "server.clone"
+	w.record("srv_1", "a", engine.OpSucceeded, engine.Completed)
+	w.cloud.add("srv_1", "a")
+	w.twice()
+	w.none()
+}
+
+func TestIgnoredStaysIgnoredForSiblings(t *testing.T) {
+	w := newWorldWith(t, withClone(func(s string) string { return s }))
+	w.cloud.add("srv_1", "a")
+	w.cloud.add("srv_9", "a")
+	if _, err := w.st.Sighted(store.Finding{Kind: "unknown", Operation: "server.create", ResourceID: "srv_9"}, w.now, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.st.DecideFinding(w.findings()["srv_9"].Seq, "ignore", "ann", "", w.now); err != nil {
+		t.Fatal(err)
+	}
+	w.op = "server.clone"
+	w.record("srv_1", "a", engine.OpSucceeded, engine.Completed)
+	w.record("", "z", engine.OpUnknown, engine.RequiresAttention)
+	if r := w.twice(); r.Opened != 0 || len(r.Errors) != 0 {
+		t.Errorf("an ignored server is back: %+v", r)
+	}
+	list, _, _ := w.st.Findings(store.FindingFilter{Limit: 10})
+	if len(list) != 1 || list[0].Decision != "ignore" {
+		t.Errorf("%+v", list)
+	}
+}
+
+// Some operation is always on its way. That must not keep a finding closed
+// whose undo did nothing.
+func TestUndoThatDidNotHelpOnABusyServer(t *testing.T) {
+	for _, end := range []engine.TxState{engine.Failed, engine.Completed} {
+		w := newWorld(t)
+		w.cloud.add("srv_1", "a")
+		w.twice()
+		seq := w.findings()["srv_1"].Seq
+		w.now = w.now.Add(time.Hour)
+		tx, err := engine.New("tx_undo", engine.Options{Owner: "sweep", Key: "k"}, []engine.Operation{{ID: "undo", Name: "server.delete"}}, w.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tx.State, tx.CompletedAt = end, w.now
+		if err := w.st.CreateUndo(seq, "ann", w.now)(tx, nil, time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+		for i := range 3 {
+			w.now = w.now.Add(time.Hour)
+			w.sent = w.now.Add(-time.Second)
+			name := fmt.Sprint("busy", i)
+			w.record("", name, engine.OpRunning, engine.Running)
+			w.sw.Pass(context.Background())
+			w.edit("tx_"+name, func(tx *engine.Transaction, op *engine.Operation) {
+				tx.State, op.State = engine.Failed, engine.OpFailed
+			})
+		}
+		if f := w.findings()["srv_1"]; f.State != "open" {
+			t.Errorf("undo %s: %+v", end, f)
+		}
+	}
+}
+
+func TestMissingAgain(t *testing.T) {
+	w := newWorld(t)
+	w.record("srv_1", "a", engine.OpSucceeded, engine.Completed)
+	w.twice()
+	if err := w.st.DecideFinding(w.findings()["srv_1"].Seq, "acknowledge", "ann", "", w.now); err != nil {
+		t.Fatal(err)
+	}
+	w.cloud.add("srv_1", "a")
+	w.twice()
+	w.remove("srv_1")
+	w.twice()
+	if f := w.findings()["srv_1"]; f.State != "open" || f.Decision != "" {
+		t.Errorf("%+v", f)
+	}
 }

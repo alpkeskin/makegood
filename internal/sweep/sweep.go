@@ -116,7 +116,7 @@ func (s *Sweeper) Pass(ctx context.Context) Report {
 				more = fmt.Sprintf(" and %d more", len(by)-3)
 				by = by[:3]
 			}
-			r.Errors = append(r.Errors, fmt.Sprintf("%s: %d items held back, because these transactions may have made them and have no outcome yet: %s%s",
+			r.Errors = append(r.Errors, fmt.Sprintf("%s: %d items held back, because these transactions may have made them and are not settled: %s%s",
 				name, len(r.held), strings.Join(by, ", "), more))
 		}
 	}
@@ -155,7 +155,11 @@ func (s *Sweeper) recheck(ctx context.Context, r *Report, d *catalog.Definition,
 	if err != nil {
 		return dups, err
 	}
-	current, err := s.st.CurrentFindings(d.Name)
+	names, err := Makers(s.st, s.c, d.Name)
+	if err != nil {
+		return dups, err
+	}
+	current, err := s.st.CurrentFindings(names...)
 	if err != nil {
 		return dups, err
 	}
@@ -197,9 +201,8 @@ func (s *Sweeper) recheck(ctx context.Context, r *Report, d *catalog.Definition,
 			continue
 		}
 		kind, id, other := recheck(res.State, res.ID, out.Found, catalog.FoundValue(op, out.Output))
-		var by []string
+		made := func(time.Time) []string { return nil }
 		if kind == "duplicate" || kind == "still_there" {
-			names := s.c.Siblings(d.Name)
 			open, err := s.unsettled(names)
 			if err != nil {
 				return dups, err
@@ -212,16 +215,15 @@ func (s *Sweeper) recheck(ctx context.Context, r *Report, d *catalog.Definition,
 				kind = "" // it belongs to another operation of makegood's
 			}
 			input := texts(decode(call.Input))
-			by = maybeMade(open, firstSeen(current, id, now), func(o liveInput) bool { return maps.Equal(texts(o.input), input) })
+			made = func(first time.Time) []string {
+				return maybeMade(open, first, func(o liveInput) bool { return maps.Equal(texts(o.input), input) })
+			}
 		}
-		f := store.Finding{Kind: kind, Operation: d.Name, ResourceID: id, OtherID: other, TransactionID: tx.ID, OperationID: op.ID}
-		switch {
-		case kind == "":
+		if kind == "" {
 			err = s.st.Gone([]string{"missing", "still_there"}, d.Name, res.ID, now)
-		case len(by) > 0:
-			err = s.hold(r, current, f, by, now)
-		default:
-			err = s.sighted(r, current, f, now, 0, settle)
+		} else {
+			f := store.Finding{Kind: kind, Operation: d.Name, ResourceID: id, OtherID: other, TransactionID: tx.ID, OperationID: op.ID}
+			err = s.report(r, current, f, made, now, 0, settle)
 		}
 		if kind == "duplicate" {
 			dups[id] = true
@@ -247,15 +249,38 @@ func (s *Sweeper) recheck(ctx context.Context, r *Report, d *catalog.Definition,
 	return dups, nil
 }
 
-// unsettled returns the check inputs of operations whose outcome is still
-// open. Read them before the records: one that settles in between is then in
-// both, not in neither.
+// Makers lists the operations that may have made what this one makes: those
+// like it in the catalog, and those the catalog no longer has, since they may
+// have been renamed.
+func Makers(st *store.Store, c *catalog.Catalog, name string) ([]string, error) {
+	out := c.Siblings(name)
+	all, err := st.MakerNames()
+	if err != nil {
+		return nil, err
+	}
+	for _, other := range all {
+		if _, ok := c.Get(other); !ok {
+			out = append(out, other)
+		}
+	}
+	return out, nil
+}
+
+// unsettled returns the operations that are not over and may have made
+// something. Read them before the records: one that settles in between is then
+// in both, not in neither.
 func (s *Sweeper) unsettled(names []string) ([]liveInput, error) {
 	ids, err := s.st.Unsettled(names...)
 	if err != nil {
 		return nil, err
 	}
-	var open []liveInput
+	return s.inputs(ids, names)
+}
+
+// inputs returns the check inputs of what these transactions may have made
+// without a record.
+func (s *Sweeper) inputs(ids, names []string) ([]liveInput, error) {
+	out := []liveInput{}
 	for _, id := range ids {
 		tx, err := s.load(id)
 		if err != nil {
@@ -266,17 +291,17 @@ func (s *Sweeper) unsettled(names []string) ([]liveInput, error) {
 		}
 		for i := range tx.Operations {
 			op := &tx.Operations[i]
-			if !slices.Contains(names, op.Name) || len(op.Forward.Attempts) == 0 {
+			if !slices.Contains(names, op.Name) || !store.MaybeMade(op) || len(op.Forward.Attempts) == 0 {
 				continue
 			}
-			call, err := catalog.CallFor(tx.ID, op, engine.Start{Check: true})
-			if err != nil {
-				return nil, err
-			}
-			open = append(open, liveInput{tx: tx.ID, op: op.ID, input: decode(call.Input), since: op.Forward.Attempts[0].StartedAt})
+			in := liveInput{tx: tx.ID, op: op.ID, since: op.Forward.Attempts[0].StartedAt}
+			if call, err := catalog.CallFor(tx.ID, op, engine.Start{Check: true}); err == nil {
+				in.input = decode(call.Input)
+			} // else it is older than its check, and only its time counts
+			out = append(out, in)
 		}
 	}
-	return open, nil
+	return out, nil
 }
 
 // maybeMade returns the transactions that may have made an item without a
@@ -291,26 +316,6 @@ func maybeMade(open []liveInput, first time.Time, exactly func(liveInput) bool) 
 		}
 	}
 	return out
-}
-
-// firstSeen is when sweep first saw an item that is still there.
-func firstSeen(current map[[2]string]store.Finding, id string, now time.Time) time.Time {
-	for _, kind := range []string{"unknown", "duplicate", "still_there"} {
-		if f, ok := current[[2]string{kind, id}]; ok && f.State != "resolved" && f.FirstSeen.Before(now) {
-			now = f.FirstSeen
-		}
-	}
-	return now
-}
-
-// hold notes an item that may belong to an open operation. The finding does
-// not open, but its age counts: operations sent later cannot have made it.
-func (s *Sweeper) hold(r *Report, current map[[2]string]store.Finding, f store.Finding, by []string, now time.Time) error {
-	if current[[2]string{f.Kind, f.ResourceID}].State != "open" {
-		r.held[f.ResourceID] = by
-	}
-	_, err := s.st.Sighted(f, now, math.MaxInt64)
-	return err
 }
 
 func decode(raw json.RawMessage) map[string]any {
@@ -346,7 +351,10 @@ func (s *Sweeper) inventory(ctx context.Context, r *Report, d *catalog.Definitio
 	if err != nil {
 		return err
 	}
-	names := s.c.Siblings(d.Name)
+	names, err := Makers(s.st, s.c, d.Name)
+	if err != nil {
+		return err
+	}
 	open, err := s.unsettled(names)
 	if err != nil {
 		return err
@@ -355,11 +363,11 @@ func (s *Sweeper) inventory(ctx context.Context, r *Report, d *catalog.Definitio
 	if err != nil {
 		return err
 	}
-	current, err := s.st.CurrentFindings(d.Name)
+	current, err := s.st.CurrentFindings(names...)
 	if err != nil {
 		return err
 	}
-	var inputs []liveInput // loaded only when needed
+	var inputs, unnamed []liveInput // loaded only when needed
 	seen := map[string][]string{}
 	for id := range dups {
 		seen["duplicate"] = append(seen["duplicate"], id)
@@ -388,25 +396,32 @@ func (s *Sweeper) inventory(ctx context.Context, r *Report, d *catalog.Definitio
 				if inputs, err = s.liveInputs(d.Name); err != nil {
 					return err
 				}
+				ids, err := s.st.Unnamed(names...)
+				if err != nil {
+					return err
+				}
+				if unnamed, err = s.inputs(ids, names); err != nil {
+					return err
+				}
+			}
+			if _, ok := matching(item, match, unnamed); ok {
+				continue // makegood made one like this, but nobody knew its ID
 			}
 			if m, ok := matching(item, match, inputs); ok {
 				f.Kind, f.OtherID, f.TransactionID, f.OperationID = "duplicate", m.id, m.tx, m.op
 			}
 		}
-		if dup, ok := current[[2]string{"duplicate", id}]; ok && f.Kind == "unknown" { // a check found it
-			f = dup
+		if i := slices.IndexFunc(current[id], func(old store.Finding) bool { return old.Kind == "duplicate" && old.Operation == d.Name }); i >= 0 && f.Kind == "unknown" {
+			f = current[id][i] // a check found it
 		}
 		seen[f.Kind] = append(seen[f.Kind], id)
-		if by := maybeMade(open, firstSeen(current, id, now), func(o liveInput) bool {
-			_, same := matching(item, match, []liveInput{o})
-			return same && len(match) > 0
-		}); len(by) > 0 {
-			if err := s.hold(r, current, f, by, now); err != nil {
-				return err
-			}
-			continue
+		made := func(first time.Time) []string {
+			return maybeMade(open, first, func(o liveInput) bool {
+				_, same := matching(item, match, []liveInput{o})
+				return same && len(match) > 0
+			})
 		}
-		if err := s.sighted(r, current, f, now, settle, settle); err != nil {
+		if err := s.report(r, current, f, made, now, settle, settle); err != nil {
 			return err
 		}
 	}
@@ -421,21 +436,59 @@ func (s *Sweeper) inventory(ctx context.Context, r *Report, d *catalog.Definitio
 	return nil
 }
 
-// sighted records a difference, which opens once it was seen wait apart. A
-// person's decision stands, except an undo that did not help.
-func (s *Sweeper) sighted(r *Report, current map[[2]string]store.Finding, f store.Finding, now time.Time, wait, settle time.Duration) error {
-	if other := map[string]string{"unknown": "duplicate", "duplicate": "unknown"}[f.Kind]; current[[2]string{other, f.ResourceID}].Decision == "ignore" {
-		return nil // ignored under the other name
+// report records a difference, which opens once it was seen wait apart.
+//
+// A person's decision stands, also for operations like this one, except an undo
+// that did not help. What an open operation may have made is only noted: made
+// lists the transactions for something first seen at a time. The age of the
+// note counts, because operations sent later cannot have made it.
+func (s *Sweeper) report(r *Report, current map[string][]store.Finding, f store.Finding, made func(time.Time) []string, now time.Time, wait, settle time.Duration) error {
+	extra := []string{"unknown", "duplicate"}
+	first, isOpen := now, false
+	var undone *store.Finding
+	for _, old := range current[f.ResourceID] {
+		same := old.Kind == f.Kind || slices.Contains(extra, old.Kind) && slices.Contains(extra, f.Kind)
+		switch {
+		case old.State != "resolved":
+			if old.Kind != "missing" && old.FirstSeen.Before(first) {
+				first = old.FirstSeen
+			}
+			isOpen = isOpen || same && old.State == "open"
+		case same && old.Decision == "undo":
+			undone = &old
+		case same:
+			return nil
+		}
 	}
-	if old := current[[2]string{f.Kind, f.ResourceID}]; old.State == "resolved" && old.Decision == "undo" {
-		tx, err := s.load(old.UndoTransaction)
+	if undone != nil {
+		tx, err := s.load(undone.UndoTransaction)
 		if err != nil {
 			return err
 		}
-		if tx != nil && tx.State.Final() && (tx.State != engine.Completed || now.Sub(tx.CompletedAt) >= settle) {
-			r.Opened++
-			return s.st.Reopen(old.Seq, now)
+		if tx == nil || !tx.State.Final() || tx.State == engine.Completed && now.Sub(tx.CompletedAt) < settle {
+			return nil
 		}
+		if tx.State == engine.Completed && undone.FirstSeen.Before(tx.CompletedAt) {
+			if err := s.st.SeenAfterUndo(undone.Seq, now); err != nil {
+				return err
+			}
+		} else if undone.FirstSeen.Before(first) {
+			first = undone.FirstSeen
+		}
+	}
+	if by := made(first); len(by) > 0 {
+		if !isOpen {
+			r.held[f.ResourceID] = by
+		}
+		if undone != nil {
+			return nil
+		}
+		wait = math.MaxInt64
+	}
+	if undone != nil {
+		r.Opened++
+		delete(current, f.ResourceID) // so that it does not count twice
+		return s.st.Reopen(undone.Seq, now)
 	}
 	opened, err := s.st.Sighted(f, now, wait)
 	if opened {

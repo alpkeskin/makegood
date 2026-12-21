@@ -66,14 +66,19 @@ func (c *Catalog) Swept() []string {
 }
 
 // Siblings lists the operations that make the same kind of thing as this one,
-// itself included: they share its check or its list.
+// itself included: they share its check, its list or its compensation.
 func (c *Catalog) Siblings(name string) []string {
 	d := c.ops[name]
-	return slices.DeleteFunc(c.Swept(), func(other string) bool {
-		o := c.ops[other]
-		return other != name && o.Check.Operation != d.Check.Operation &&
-			(o.Inventory == nil || d.Inventory == nil || o.Inventory.Operation != d.Inventory.Operation)
-	})
+	var out []string
+	for other, o := range c.ops {
+		if other == name || o.Check != nil && o.Check.Operation == d.Check.Operation ||
+			o.Inventory != nil && d.Inventory != nil && o.Inventory.Operation == d.Inventory.Operation ||
+			o.Compensate != nil && d.Compensate != nil && o.Compensate.Operation == d.Compensate.Operation {
+			out = append(out, other)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // InventoryCall is the call that lists what exists for an operation.

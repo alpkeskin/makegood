@@ -152,11 +152,14 @@ func dueValue(t time.Time) any {
 	return t.UnixNano()
 }
 
-func txData(tx *engine.Transaction) (string, error) {
+func (d *dialect) txData(tx *engine.Transaction) (string, error) {
 	row := *tx
 	row.Operations = nil
 	b, err := json.Marshal(&row)
-	return string(withoutNul(b)), err
+	if d == postgres {
+		b = withoutNul(b)
+	}
+	return string(b), err
 }
 
 // Create saves a new transaction with its events. due is when the runner
@@ -198,7 +201,7 @@ func (s *Store) Save(tx *engine.Transaction, events []engine.Event, due time.Tim
 }
 
 func (s *Store) write(tx *engine.Transaction, events []engine.Event, due time.Time, head func(dbtx, string) error) error {
-	data, err := txData(tx)
+	data, err := s.db.d.txData(tx)
 	if err != nil {
 		return err
 	}

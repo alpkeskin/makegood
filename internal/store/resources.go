@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 
@@ -62,7 +63,8 @@ func writeResources(q dbtx, tx *engine.Transaction) error {
 	now := time.Now().UnixNano()
 	for i := range tx.Operations {
 		op := &tx.Operations[i]
-		state := map[engine.OpState]string{engine.OpSucceeded: "live", engine.OpCompensated: "undone"}[op.State]
+		state := map[engine.OpState]string{engine.OpSucceeded: "live", engine.OpCompensating: "live",
+			engine.OpCompensationFailed: "live", engine.OpCompensated: "undone"}[op.State]
 		id := resourceID(op)
 		if state == "" || id == "" {
 			continue
@@ -139,17 +141,50 @@ func (s *Store) KnownID(id string, names ...string) (recorded, live bool, err er
 	return recorded, live, nil
 }
 
-// Unsettled lists the transactions in which one of these operations was sent
-// and its outcome is still open, so it may have made something without a record.
+// MaybeMade reports whether an operation made something, or may have, that no
+// record names: its outcome is open, or its reply lacked the ID.
+func MaybeMade(op *engine.Operation) bool {
+	switch op.State {
+	case engine.OpRunning, engine.OpRetryWait, engine.OpUnknown:
+		return true
+	case engine.OpSucceeded, engine.OpCompensating, engine.OpCompensationFailed:
+		return resourceID(op) == ""
+	}
+	return false
+}
+
+const unnamed = `o.state IN ('SUCCEEDED', 'COMPENSATING', 'COMPENSATION_FAILED') AND NOT EXISTS
+	(SELECT 1 FROM resources AS r WHERE r.transaction_id = o.transaction_id AND r.operation_id = o.id)`
+
+// Unsettled lists the transactions that are not over and in which one of these
+// operations is MaybeMade.
 func (s *Store) Unsettled(names ...string) ([]string, error) {
+	return s.withOperation(`t.final = 0 AND (o.state IN ('RUNNING', 'RETRY_WAIT', 'UNKNOWN') OR `+unnamed+`)`, names)
+}
+
+// Unnamed lists the transactions that ended without the ID of what one of
+// these operations made, such as when a person did not know it.
+func (s *Store) Unnamed(names ...string) ([]string, error) {
+	return s.withOperation(`t.final = 1 AND t.erased = 0 AND `+unnamed, names)
+}
+
+func (s *Store) withOperation(where string, names []string) ([]string, error) {
 	var out []string
 	for _, name := range names {
 		ids, err := s.ids(`SELECT DISTINCT o.transaction_id FROM operations AS o JOIN transactions AS t ON t.id = o.transaction_id
-			WHERE t.final = 0 AND o.name = ? AND o.state IN ('RUNNING', 'RETRY_WAIT', 'UNKNOWN')`, name)
+			WHERE o.name = ? AND `+where, name)
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, ids...)
 	}
-	return out, nil
+	slices.Sort(out)
+	return slices.Compact(out), nil
+}
+
+// MakerNames lists every operation name with a record or with open work,
+// whether or not the catalog still has it.
+func (s *Store) MakerNames() ([]string, error) {
+	return s.ids(`SELECT DISTINCT name FROM resources UNION
+		SELECT DISTINCT o.name FROM operations AS o JOIN transactions AS t ON t.id = o.transaction_id WHERE t.final = 0`)
 }

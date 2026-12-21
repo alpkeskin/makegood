@@ -297,6 +297,9 @@ func CallFor(txID string, op *engine.Operation, start engine.Start) (Call, error
 	}
 	call := Call{Def: def, Input: input, Key: idempotencyKey(txID, op.ID, start.Compensation, run.KeyFrom)}
 	if start.Check {
+		if def.Check == nil {
+			return Call{}, fmt.Errorf("%s had no check when it was accepted", def.Name)
+		}
 		target := s.Check
 		if start.Compensation {
 			target = s.UndoCheck

@@ -245,22 +245,33 @@ func (s *Store) CloseDuplicates(operation, recorded, except string, now time.Tim
 		AND resource_id <> ? AND state IN ('open', 'pending')`, now.UnixNano(), operation, recorded, except)
 }
 
-// CurrentFindings returns what is known about an operation and not gone, by
-// kind and resource.
-func (s *Store) CurrentFindings(operation string) (map[[2]string]Finding, error) {
-	out := map[[2]string]Finding{}
-	err := scan(s.db, func(row *sql.Rows) error {
-		f, err := scanFinding(row)
-		out[[2]string{f.Kind, f.ResourceID}] = f
-		return err
-	}, `SELECT `+findingColumns+` FROM findings WHERE operation = ? AND state <> 'gone'`, operation)
-	return out, err
+// SeenAfterUndo notes that something is still, or again, there after its undo
+// was done. From now on its age counts from here.
+func (s *Store) SeenAfterUndo(seq int64, now time.Time) error {
+	return s.one(`UPDATE findings SET first_seen = ?, last_seen = ? WHERE seq = ? AND state = 'resolved'`, now.UnixNano(), now.UnixNano(), seq)
+}
+
+// CurrentFindings returns what is known about these operations and not gone,
+// by resource.
+func (s *Store) CurrentFindings(operations ...string) (map[string][]Finding, error) {
+	out := map[string][]Finding{}
+	for _, operation := range operations {
+		if err := scan(s.db, func(row *sql.Rows) error {
+			f, err := scanFinding(row)
+			out[f.ResourceID] = append(out[f.ResourceID], f)
+			return err
+		}, `SELECT `+findingColumns+` FROM findings WHERE operation = ? AND state <> 'gone'`, operation); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }
 
 // Gone marks the open and pending findings of these kinds about one resource
-// as gone, when sweep found it as recorded.
+// as gone, when sweep found it as recorded. An acknowledged one goes too: what
+// was missing is back, and can go missing again.
 func (s *Store) Gone(kinds []string, operation, id string, now time.Time) error {
 	q, err := s.begin()
 	if err != nil {
@@ -268,7 +279,8 @@ func (s *Store) Gone(kinds []string, operation, id string, now time.Time) error 
 	}
 	defer q.Rollback()
 	for _, kind := range kinds {
-		if _, err := q.Exec(`UPDATE findings SET state = 'gone', last_seen = ? WHERE kind = ? AND operation = ? AND resource_id = ? AND state IN ('open', 'pending')`,
+		if _, err := q.Exec(`UPDATE findings SET state = 'gone', last_seen = ?, decision = '', decided_by = '', decided_at = 0
+			WHERE kind = ? AND operation = ? AND resource_id = ? AND (state IN ('open', 'pending') OR decision = 'acknowledge')`,
 			now.UnixNano(), kind, operation, id); err != nil {
 			return err
 		}

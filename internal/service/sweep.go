@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
+	"unicode"
 
 	"github.com/alpkeskin/makegood/internal/catalog"
 	"github.com/alpkeskin/makegood/internal/engine"
@@ -145,17 +147,22 @@ func (s *Service) undo(who Identity, f *store.Finding) error {
 	if f.State != "open" {
 		return store.ErrDecided
 	}
-	_, live, err := s.store.KnownID(f.ResourceID, s.catalog.Siblings(f.Operation)...)
+	names, err := sweep.Makers(s.store, s.catalog, f.Operation)
+	if err != nil {
+		return err
+	}
+	// Open work first: what settles in between is then in the records.
+	if id, err := s.remaking(f, names); err != nil {
+		return err
+	} else if id != "" {
+		return refuse("unsettled", "transaction %s may just have made %s again and has no outcome yet; settle it first", id, f.ResourceID)
+	}
+	_, live, err := s.store.KnownID(f.ResourceID, names...)
 	if err != nil {
 		return err
 	}
 	if live {
 		return refuse("recorded", "makegood has a live record of %s, so it is not left over; run sweep again", f.ResourceID)
-	}
-	if id, err := s.remaking(f); err != nil {
-		return err
-	} else if id != "" {
-		return refuse("unsettled", "transaction %s may just have made %s again and has no outcome yet; settle it first", id, f.ResourceID)
 	}
 	op, err := s.catalog.UndoOperation(f.Operation, f.ResourceID)
 	if err != nil {
@@ -179,15 +186,13 @@ func (s *Service) undo(who Identity, f *store.Finding) error {
 	return s.runner.CreateWith(tx, s.store.CreateUndo(f.Seq, who.Name, now))
 }
 
-// remaking finds a transaction without an outcome that asked for this very ID,
-// which happens where names are IDs.
-func (s *Service) remaking(f *store.Finding) (string, error) {
-	names := s.catalog.Siblings(f.Operation)
+// remaking finds a transaction that is not over and asked for something with
+// this ID, which happens where names are IDs.
+func (s *Service) remaking(f *store.Finding, names []string) (string, error) {
 	ids, err := s.store.Unsettled(names...)
 	if err != nil {
 		return "", err
 	}
-	open := []engine.OpState{engine.OpRunning, engine.OpRetryWait, engine.OpUnknown}
 	for _, id := range ids {
 		tx, err := s.store.Load(id)
 		if errors.Is(err, store.ErrNotFound) {
@@ -196,17 +201,33 @@ func (s *Service) remaking(f *store.Finding) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		for _, op := range tx.Operations {
+		for i := range tx.Operations {
+			op := &tx.Operations[i]
 			var input map[string]any
-			if !slices.Contains(names, op.Name) || !slices.Contains(open, op.State) || json.Unmarshal(op.Input, &input) != nil {
+			if !slices.Contains(names, op.Name) || !store.MaybeMade(op) || json.Unmarshal(op.Input, &input) != nil {
 				continue
 			}
 			for _, v := range input {
-				if v == f.ResourceID {
+				if couldBe(catalog.ItemText(v), f.ResourceID) {
 					return id, nil
 				}
 			}
 		}
 	}
 	return "", nil
+}
+
+// couldBe reports whether a service could have made this ID from a name: "My
+// Web" becomes "my-web", or a part of "org/my-web".
+func couldBe(name, id string) bool {
+	plain := func(s string) string {
+		return strings.Map(func(r rune) rune {
+			if unicode.IsLetter(r) || unicode.IsDigit(r) {
+				return unicode.ToLower(r)
+			}
+			return -1
+		}, s)
+	}
+	n := plain(name)
+	return name != "" && name == id || len(n) >= 3 && strings.Contains(plain(id), n)
 }
