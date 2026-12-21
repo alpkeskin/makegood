@@ -1,6 +1,9 @@
 import type {
   Attempt,
   AuditEntry,
+  Finding,
+  FindingDecision,
+  FindingKind,
   OpDecision,
   OpState,
   Operation,
@@ -352,7 +355,46 @@ const channelEvents: Record<string, string> = {
   "channel.changed": "Slack channel changed",
   "channel.removed": "Slack channel removed",
 }
-Object.assign(eventNames, personEvents, channelEvents)
+const sweepEvents: Record<string, string> = {
+  "sweep.undo": "Sweep finding undone",
+  "sweep.ignore": "Sweep finding ignored",
+  "sweep.acknowledge": "Sweep finding acknowledged",
+}
+Object.assign(eventNames, personEvents, channelEvents, sweepEvents)
+
+/** What sweep can find when it compares makegood's records with a service. */
+export const findingKinds: Record<
+  FindingKind,
+  { name: string; about: (f: Finding) => string }
+> = {
+  still_there: {
+    name: "Still there",
+    about: () => "makegood undid it, but the service still has it.",
+  },
+  missing: {
+    name: "Missing",
+    about: () =>
+      "makegood's records say it exists, but the service does not have it.",
+  },
+  unknown: {
+    name: "Unknown",
+    about: () => "The service has it, but makegood has no record of it.",
+  },
+  duplicate: {
+    name: "Duplicate",
+    about: (f) =>
+      `Made for the same request as ${f.other_id ?? "another one"}, which makegood recorded.`,
+  },
+}
+
+export const findingDecisions: Record<
+  FindingDecision,
+  { label: string; done: string }
+> = {
+  undo: { label: "Undo", done: "Undone" },
+  ignore: { label: "Ignore", done: "Ignored" },
+  acknowledge: { label: "Acknowledge", done: "Acknowledged" },
+}
 
 /** What people look for in the audit log, and the events behind it. */
 export const auditKinds = {
@@ -371,6 +413,7 @@ export const auditKinds = {
   },
   accounts: { name: "Accounts", types: Object.keys(personEvents) },
   channels: { name: "Notifications", types: Object.keys(channelEvents) },
+  sweep: { name: "Sweep", types: Object.keys(sweepEvents) },
 }
 export type AuditKind = keyof typeof auditKinds
 
@@ -400,6 +443,12 @@ export const finding = (found: string) => foundWords[found] ?? found
 /** The reason, the finding or the rights, in one line. */
 export function auditDetail({ by, type, data = {} }: AuditEntry): string {
   if (typeof data.found === "string") return finding(data.found)
+  if (typeof data.resource === "string") {
+    const kind = (findingKinds as Partial<typeof findingKinds>)[
+      data.kind as FindingKind
+    ]
+    return (kind ? `${kind.name}: ` : "") + show(data.resource)
+  }
   const name = data.user ?? data.channel
   if (name === undefined) return data.reason ? show(data.reason) : ""
   if (data.user === by) return "" // said already

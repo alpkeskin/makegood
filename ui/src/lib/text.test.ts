@@ -11,7 +11,14 @@ import {
 } from "./text"
 import { validateTo } from "./to"
 import type { Operation, Transaction } from "./api"
-import { auditDetail, opChoice, waitingIn } from "./words"
+import {
+  auditDetail,
+  auditKinds,
+  eventWords,
+  findingKinds,
+  opChoice,
+  waitingIn,
+} from "./words"
 
 test("hidden characters are spelled out", () => {
   expect(visible("pay \u202e005")).toBe("pay [U+202E]005")
@@ -176,4 +183,22 @@ test("everything that waits for a person becomes a question", () => {
   ])
   // Pausing and undoing are always possible, so they are no question.
   expect(ask({ decisions: ["pause", "compensate"] }, {})).toEqual([])
+})
+
+test("decisions about sweep findings read as words", () => {
+  const entry = {
+    id: 1,
+    time: "2026-12-21T10:00:00Z",
+    by: "ops",
+    type: "sweep.undo",
+    data: { finding: 3, kind: "duplicate", resource: "srv_2" },
+  }
+  expect(eventWords("sweep.undo")).toBe("Sweep finding undone")
+  expect(auditDetail(entry)).toBe("Duplicate: srv_2")
+  expect(auditKinds.sweep.types).toEqual([
+    "sweep.undo",
+    "sweep.ignore",
+    "sweep.acknowledge",
+  ])
+  expect(findingKinds.missing.name).toBe("Missing")
 })

@@ -26,7 +26,7 @@ type Config struct {
 
 // Report is what one pass did.
 type Report struct {
-	At      time.Time `json:"at"`
+	At      time.Time `json:"at,omitzero"` // not there before the first pass
 	Checked int       `json:"checked"`
 	Listed  int       `json:"listed"`
 	Opened  int       `json:"opened"`
