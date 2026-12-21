@@ -144,11 +144,11 @@ func (s *Service) undo(who Identity, f *store.Finding) error {
 	if f.State != "open" {
 		return store.ErrDecided
 	}
-	known, err := s.store.KnownIDs(s.catalog.Siblings(f.Operation)...)
+	_, live, err := s.store.KnownID(f.ResourceID, s.catalog.Siblings(f.Operation)...)
 	if err != nil {
 		return err
 	}
-	if known[f.ResourceID] {
+	if live {
 		return refuse("recorded", "makegood has a live record of %s, so it is not left over; run sweep again", f.ResourceID)
 	}
 	op, err := s.catalog.UndoOperation(f.Operation, f.ResourceID)

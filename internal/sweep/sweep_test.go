@@ -28,6 +28,7 @@ type cloud struct {
 	mu      sync.Mutex
 	servers []server
 	broken  string // a body for the list, in place of the servers
+	denied  bool
 }
 
 type server struct{ ID, Name string }
@@ -36,6 +37,8 @@ func (c *cloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch {
+	case c.denied:
+		w.WriteHeader(http.StatusUnauthorized)
 	case r.Method == "GET" && r.URL.Query().Has("name"):
 		items := []map[string]string{}
 		for _, s := range c.servers {
@@ -430,4 +433,33 @@ func TestNameThatCameBack(t *testing.T) {
 	w.cloud.add("web", "web ")
 	w.twice()
 	w.none()
+}
+
+// A service may change what it was given, so the name in the list can differ
+// from the one an operation without an outcome asked for.
+func TestUnsettledUnderAnotherName(t *testing.T) {
+	for _, list := range []bool{true, false} {
+		w := newWorld(t)
+		w.record("", "Web", engine.OpUnknown, engine.RequiresAttention)
+		w.cloud.add("srv_1", "web")
+		if !list {
+			w.def().Inventory = nil
+			w.record("srv_2", "web", engine.OpSucceeded, engine.Completed)
+			w.cloud.add("srv_2", "web")
+		}
+		if r := w.twice(); len(r.Errors) == 0 {
+			t.Errorf("list %v: nothing says that an item was held back", list)
+		}
+		w.none()
+	}
+}
+
+func TestFailedChecksSayWhy(t *testing.T) {
+	w := newWorld(t)
+	w.def().Inventory = nil
+	w.record("srv_1", "a", engine.OpSucceeded, engine.Completed)
+	w.cloud.denied = true
+	if r := w.sw.Pass(context.Background()); len(r.Errors) != 1 || !strings.Contains(r.Errors[0], "401") {
+		t.Errorf("%q", r.Errors)
+	}
 }

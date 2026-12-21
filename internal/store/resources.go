@@ -125,6 +125,20 @@ func (s *Store) KnownIDs(names ...string) (map[string]bool, error) {
 	return out, nil
 }
 
+// KnownID reports whether makegood ever created this ID with one of these
+// operations, and whether it is live.
+func (s *Store) KnownID(id string, names ...string) (recorded, live bool, err error) {
+	for _, name := range names {
+		var n, l int
+		if err := s.db.QueryRow(`SELECT count(*), coalesce(max(CASE state WHEN 'live' THEN 1 ELSE 0 END), 0) FROM resources
+			WHERE name = ? AND id = ?`, name, id).Scan(&n, &l); err != nil {
+			return false, false, err
+		}
+		recorded, live = recorded || n > 0, live || l > 0
+	}
+	return recorded, live, nil
+}
+
 // Unsettled lists the transactions in which one of these operations was sent
 // and its outcome is still open, so it may have made something without a record.
 func (s *Store) Unsettled(names ...string) ([]string, error) {

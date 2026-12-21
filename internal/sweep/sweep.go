@@ -145,7 +145,7 @@ func (s *Sweeper) recheck(ctx context.Context, r *Report, d *catalog.Definition,
 	if err != nil {
 		return dups, err
 	}
-	failed := 0
+	failed, why := 0, ""
 	for _, res := range rows {
 		if ctx.Err() != nil {
 			return dups, ctx.Err()
@@ -164,14 +164,18 @@ func (s *Sweeper) recheck(ctx context.Context, r *Report, d *catalog.Definition,
 		op := tx.Op(res.OperationID)
 		call, err := catalog.CallFor(tx.ID, op, engine.Start{Check: true})
 		var out engine.Result
-		if err == nil {
+		if err != nil {
+			out.Error = err.Error()
+		} else {
 			out = s.do(ctx, call)
 		}
 		if ctx.Err() != nil {
 			return dups, ctx.Err()
 		}
 		if out.Outcome != engine.Applied {
-			failed++
+			if failed++; failed == 1 {
+				why = out.Error
+			}
 			if err := s.st.Checked(res, now); err != nil {
 				return dups, err
 			}
@@ -180,15 +184,20 @@ func (s *Sweeper) recheck(ctx context.Context, r *Report, d *catalog.Definition,
 		kind, id, other := recheck(res.State, res.ID, out.Found, catalog.FoundValue(op, out.Output))
 		held := false
 		if kind == "duplicate" || kind == "still_there" {
-			known, open, err := s.records(d.Name)
+			names := s.c.Siblings(d.Name)
+			open, err := s.unsettled(names)
 			if err != nil {
 				return dups, err
 			}
-			live, recorded := known[id]
+			recorded, live, err := s.st.KnownID(id, names...)
+			if err != nil {
+				return dups, err
+			}
 			if kind == "duplicate" && recorded || kind == "still_there" && live {
 				kind = "" // it belongs to another operation of makegood's
 			}
-			held = kind != "" && slices.ContainsFunc(open, func(o liveInput) bool { return maps.Equal(texts(o.input), texts(decode(call.Input))) })
+			held = kind != "" && (anyOlder(open, now.Add(-settle)) ||
+				slices.ContainsFunc(open, func(o liveInput) bool { return maps.Equal(texts(o.input), texts(decode(call.Input))) }))
 		}
 		switch {
 		case held:
@@ -217,24 +226,24 @@ func (s *Sweeper) recheck(ctx context.Context, r *Report, d *catalog.Definition,
 		r.Checked++
 	}
 	if failed > 0 {
-		return dups, fmt.Errorf("%d checks failed", failed)
+		return dups, fmt.Errorf("%d checks failed, the first with: %s", failed, why)
 	}
 	return dups, nil
 }
 
-// records returns what makegood made with an operation and those like it, and
-// the check inputs of operations whose outcome is still open. Those come first:
-// one that settles in between is then in both, not in neither.
-func (s *Sweeper) records(name string) (known map[string]bool, open []liveInput, err error) {
-	names := s.c.Siblings(name)
+// unsettled returns the check inputs of operations whose outcome is still
+// open. Read them before the records: one that settles in between is then in
+// both, not in neither.
+func (s *Sweeper) unsettled(names []string) ([]liveInput, error) {
 	ids, err := s.st.Unsettled(names...)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
+	var open []liveInput
 	for _, id := range ids {
 		tx, err := s.load(id)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		if tx == nil {
 			continue
@@ -246,13 +255,19 @@ func (s *Sweeper) records(name string) (known map[string]bool, open []liveInput,
 			}
 			call, err := catalog.CallFor(tx.ID, op, engine.Start{Check: true})
 			if err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 			open = append(open, liveInput{tx: tx.ID, op: op.ID, input: decode(call.Input), since: op.Forward.Attempts[0].StartedAt})
 		}
 	}
-	known, err = s.st.KnownIDs(names...)
-	return known, open, err
+	return open, nil
+}
+
+// anyOlder reports whether one of the operations was sent by then. It may have
+// made anything that has no record, even under another name, since a service
+// can change what it was given. Newer ones settle or count in a later pass.
+func anyOlder(open []liveInput, then time.Time) bool {
+	return slices.ContainsFunc(open, func(o liveInput) bool { return !o.since.After(then) })
 }
 
 func decode(raw json.RawMessage) map[string]any {
@@ -288,7 +303,12 @@ func (s *Sweeper) inventory(ctx context.Context, r *Report, d *catalog.Definitio
 	if err != nil {
 		return err
 	}
-	known, open, err := s.records(d.Name)
+	names := s.c.Siblings(d.Name)
+	open, err := s.unsettled(names)
+	if err != nil {
+		return err
+	}
+	known, err := s.st.KnownIDs(names...)
 	if err != nil {
 		return err
 	}
@@ -304,10 +324,7 @@ func (s *Sweeper) inventory(ctx context.Context, r *Report, d *catalog.Definitio
 	noID := 0
 	now := s.now()
 	match := d.Inventory.Match
-	// Without match nothing ties an item to an operation, so any that has been
-	// open for settle may have made it. Newer ones settle before the item is
-	// seen a second time, or count then.
-	anyOpen := len(match) == 0 && slices.ContainsFunc(open, func(o liveInput) bool { return now.Sub(o.since) >= settle })
+	anyOpen := anyOlder(open, now.Add(-settle))
 	for _, item := range items {
 		id := catalog.ItemText(item[d.Inventory.ID])
 		if id == "" {

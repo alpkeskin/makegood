@@ -10,6 +10,7 @@ import (
 
 	"github.com/alpkeskin/makegood/internal/engine"
 	"github.com/alpkeskin/makegood/internal/testpg"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func pgURL(t *testing.T) string { return testpg.URL(t) }
@@ -156,6 +157,18 @@ func TestLoadIsConsistent(t *testing.T) {
 		if int64(len(got.Operations)) != got.Version {
 			t.Fatalf("version %d with %d operations", got.Version, len(got.Operations))
 		}
+	}
+}
+
+// Postgres translates the severity of an error, so only the fixed one counts.
+func TestRefusedInAnotherLanguage(t *testing.T) {
+	for severity, want := range map[string]bool{"ERROR": true, "FATAL": false} {
+		if got := refused(&pgconn.PgError{Severity: "FEHLER", SeverityUnlocalized: severity}); got != want {
+			t.Errorf("%s: %v", severity, got)
+		}
+	}
+	if refused(errors.New("connection reset")) {
+		t.Error("a lost connection is no answer")
 	}
 }
 

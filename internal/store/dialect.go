@@ -150,11 +150,17 @@ type dbtx struct {
 // happened, and only a restart settles attempts that were saved but never made.
 func (t dbtx) Commit() error {
 	err := t.Tx.Commit()
-	var refused *pgconn.PgError
-	if err != nil && t.d == postgres && (!errors.As(err, &refused) || refused.Severity != "ERROR") {
+	if err != nil && t.d == postgres && !refused(err) {
 		t.lose()
 	}
 	return err
+}
+
+// refused reports whether Postgres answered with a plain error, after which
+// the connection goes on. A server translates Severity to its own language.
+func refused(err error) bool {
+	var e *pgconn.PgError
+	return errors.As(err, &e) && e.SeverityUnlocalized == "ERROR"
 }
 
 func (t dbtx) Exec(query string, args ...any) (sql.Result, error) {

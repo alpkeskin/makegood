@@ -175,3 +175,20 @@ func TestSweepDoesNotUndoARecordedResource(t *testing.T) {
 	s.want(s.do("tok-op", "POST", "/v1/sweep/findings/"+seq+"/undo", ""), 409, "recorded")
 	s.noUndo(seq)
 }
+
+// The first undo keeps its key, so the next one needs its own.
+func TestSweepUndoAgainAfterItDidNotHelp(t *testing.T) {
+	s, _ := sweepServer(t)
+	seq := s.finding("unknown", "server.create", "srv_9")
+	undo := func() any {
+		return s.want(s.do("tok-op", "POST", "/v1/sweep/findings/"+seq+"/undo", ""), 200, "").get("undo_transaction")
+	}
+	first := undo()
+	n, _ := strconv.ParseInt(seq, 10, 64)
+	if err := s.st.Reopen(n, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if second := undo(); second == first || second == nil {
+		t.Errorf("first %v, second %v", first, second)
+	}
+}

@@ -128,3 +128,20 @@ func TestErasedResourcesDoNotUseTheLimit(t *testing.T) {
 		t.Errorf("%+v", rows)
 	}
 }
+
+func TestKnownID(t *testing.T) {
+	s, _ := open(t)
+	for id, state := range map[string]engine.OpState{"live": engine.OpSucceeded, "undone": engine.OpCompensated} {
+		tx := newTx(t, id, id, "")
+		a := &tx.Operations[0]
+		a.IDOutput, a.State, a.Output = "id", state, json.RawMessage(`{"id":"`+id+`"}`)
+		must(t, s.Create(tx, tx.TakeEvents(), time.Time{}))
+	}
+	for id, want := range map[string][2]bool{"live": {true, true}, "undone": {true, false}, "other": {false, false}} {
+		recorded, live, err := s.KnownID(id, "svc.b", "svc.a")
+		must(t, err)
+		if got := [2]bool{recorded, live}; got != want {
+			t.Errorf("%s: recorded, live = %v", id, got)
+		}
+	}
+}
