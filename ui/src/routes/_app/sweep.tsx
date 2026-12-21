@@ -143,7 +143,7 @@ function Sweep() {
           role="status"
           className="shrink-0 border-b bg-repair/20 px-4 py-2 lg:px-6"
         >
-          <p>The last run could not ask everything:</p>
+          <p>The last run could not check everything:</p>
           <ul className="list-inside list-disc">
             {errors.map((e) => (
               <li key={e} className="break-words">
@@ -176,7 +176,7 @@ function Sweep() {
             {!list.data.last.at
               ? "The first run comes after one interval, or when an admin presses Sweep now."
               : errors.length > 0
-                ? "But the last run could not ask everything, see above."
+                ? "But the last run could not check everything, see above."
                 : "The last run found nothing that needs a person."}
           </Empty>
         ) : (
@@ -338,6 +338,15 @@ function Decide({ finding: f, may }: { finding: Finding; may: boolean }) {
     )
   return (
     <div className="grid gap-1">
+      {f.undo_transaction && (
+        <Link
+          to="/transactions/$id"
+          params={{ id: f.undo_transaction }}
+          className="underline decoration-border underline-offset-4 hover:decoration-foreground"
+        >
+          The last undo did not help
+        </Link>
+      )}
       <div className="flex gap-2">
         {f.decisions.map((d) =>
           d === "undo" ? (

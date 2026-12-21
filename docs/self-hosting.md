@@ -48,6 +48,8 @@ sweep:
   limit: 500     # optional, how many recorded resources to look up per operation and run
 ```
 
+**Before you undo something unknown, check what it is.** makegood does not know what older transactions made if their details were [removed](#removing-old-details) before version 0.3. If an inventory lists those things, they show up as unknown although makegood made them. Choose ignore for them.
+
 With more resources than `limit`, each run takes those that were looked up longest ago. Findings are on the **Sweep** page, where operators and admins decide, and go to the [notifications](#notifications). `makegood sweep` runs it now and prints what is open. The name `sweep` is reserved, so no client or person can have it.
 
 ## Web UI

@@ -47,7 +47,9 @@ Changes take effect after a restart. Work in progress keeps the definition it wa
 | `timeout` | For one attempt. Default 30s. |
 | `status` | Changes what a status code means, such as `{ 404: applied }`. Values: `applied`, `not_applied`, `rejected`, `unknown`. |
 | `sensitive` | Fields to hide in API replies and tools, such as `[input.email, output.token]`. They are still stored in the database. |
-| `expose` | Operations used only as a check or compensation are hidden from agents over MCP. `true` shows them. |
+| `expose` | Operations used only as a check, a compensation or an inventory are hidden from agents over MCP. `true` shows them. |
+
+`approval_above`, `second_approval_above` and `unique` apply when an operation runs forward, not when it compensates another.
 
 ### Choosing settle
 
@@ -85,8 +87,6 @@ With `inventory`, [sweep](concepts.md#sweep) also finds what makegood has no rec
 - **List only what makegood makes.** Otherwise everything that others made shows up as unknown. If the service has tags or labels, send a fixed one in the `request` that creates, and filter the list by it.
 - **Only one page is read.** Ask for the largest page the service allows. What is on later pages is not seen.
 - With `match`, an extra item that answers to the same check as a recorded one is reported as a duplicate. Without it, it is reported as unknown.
-
-`approval_above`, `second_approval_above` and `unique` apply when an operation runs forward, not when it compensates another.
 
 ## Request
 

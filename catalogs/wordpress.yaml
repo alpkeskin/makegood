@@ -13,6 +13,9 @@
 # would get "-2" added, and the first keeps the slug. The check leaves out the
 # trash, so a post that was undone is not found again.
 #
+# Choose a slug that no other post or page has. If one already has it, a lost
+# reply can be taken for that one, and undo would move it to the trash.
+#
 # settle has to cover how long WordPress can keep working on a request after
 # the client gave up: PHP's max_execution_time and any proxy timeout, plus a
 # cache in front of the API if there is one. Not the client's timeout.

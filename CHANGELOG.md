@@ -6,6 +6,7 @@ Until version 1.0, the catalog, the API and the database can still change. Chang
 
 - Postgres as a second database, for one makegood process per schema. See [self-hosting](docs/self-hosting.md#postgres).
 - Sweep compares makegood's records with the services and reports what is still there, missing, unknown or duplicate. A person decides, on the new Sweep page or through the API. It is off until `sweep:` is set. See [concepts](docs/concepts.md#sweep).
+- Things made by transactions whose details were removed before this version have no record. Sweep reports them as unknown if an inventory lists them, so check before you choose undo.
 - `makegood sweep` runs it now and prints the open findings.
 - `inventory` in the catalog tells sweep how to list what exists.
 - Webhooks can get a new message type, `findings`.

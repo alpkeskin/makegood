@@ -193,7 +193,7 @@ test("decisions about sweep findings read as words", () => {
     type: "sweep.undo",
     data: { finding: 3, kind: "duplicate", resource: "srv_2" },
   }
-  expect(eventWords("sweep.undo")).toBe("Sweep finding undone")
+  expect(eventWords("sweep.undo")).toBe("Undo of a sweep finding requested")
   expect(auditDetail(entry)).toBe("Duplicate: srv_2")
   expect(auditKinds.sweep.types).toEqual([
     "sweep.undo",

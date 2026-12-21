@@ -94,7 +94,10 @@ The first two need only a `check`. Unknown needs an [`inventory`](catalog.md#inv
 
 - **Sweep changes nothing at a service.** It only looks. When a person chooses undo, makegood runs the compensation in a transaction of its own, by the client `sweep`, with the same guarantees as other work. Undo is offered only when the compensation needs nothing but the ID.
 - Something that was just made is left alone until `settle` has passed. What the inventory turns up is reported only when two runs at least `settle` apart have seen it.
-- A finding that is no longer true closes by itself.
+- A finding that is no longer true closes by itself, when a later run sees that.
+- An undo that failed, or after which the thing is still there, opens the finding again.
+- Nothing is reported while it may belong to an operation whose outcome is still open. The run then says how many items it held back. Settle that operation first.
+- A thing that makegood has a live record of is never offered for undo.
 
 ## When a person is needed
 

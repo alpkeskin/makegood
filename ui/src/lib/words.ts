@@ -356,7 +356,7 @@ const channelEvents: Record<string, string> = {
   "channel.removed": "Slack channel removed",
 }
 const sweepEvents: Record<string, string> = {
-  "sweep.undo": "Sweep finding undone",
+  "sweep.undo": "Undo of a sweep finding requested",
   "sweep.ignore": "Sweep finding ignored",
   "sweep.acknowledge": "Sweep finding acknowledged",
 }
@@ -391,7 +391,7 @@ export const findingDecisions: Record<
   FindingDecision,
   { label: string; done: string }
 > = {
-  undo: { label: "Undo", done: "Undone" },
+  undo: { label: "Undo", done: "Undo requested" },
   ignore: { label: "Ignore", done: "Ignored" },
   acknowledge: { label: "Acknowledge", done: "Acknowledged" },
 }
