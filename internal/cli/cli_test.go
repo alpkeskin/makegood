@@ -11,12 +11,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/alpkeskin/makegood/internal/engine"
 	"github.com/alpkeskin/makegood/internal/service"
 
 	"github.com/alpkeskin/makegood/internal/testpg"
@@ -444,5 +446,80 @@ func TestStopCommand(t *testing.T) {
 		if code, _, errs := run(t, append(args, "--config", cfg)...); code != 2 {
 			t.Errorf("%v: %d %s", args, code, errs)
 		}
+	}
+}
+
+const limitsCatalog = `
+operations:
+  payment.refund:
+    input: { properties: { amount: { type: number } } }
+    request: { method: POST, url: https://x.test }
+    check: { operation: payment.find, found: output.id, settle: 5s }
+  payment.find:
+    effect: none
+    request: { method: GET, url: https://x.test }
+    output: { id: "${response.id}" }
+  ticket.create:
+    request: { method: POST, url: https://x.test }
+`
+
+func TestBadLimits(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "makegood.yaml")
+	write(t, filepath.Join(dir, "catalog.yaml"), limitsCatalog)
+	write(t, filepath.Join(dir, "a.token"), "aaaaaaaaaaaaaaaaaaaa\n")
+	agent := func(role, limits string) string {
+		return "clients:\n  - name: spender\n    role: " + role + "\n    token: file:a.token\n    daily_limits:" + limits + "\n"
+	}
+	item := func(s string) string { return agent("agent", " [{ "+s+" }]") }
+	const ops = "operations: [payment.refund], "
+	for name, tc := range map[string]struct{ yaml, want string }{
+		"operator":         {agent("operator", " [{ "+ops+"runs: 1 }]"), "only for role agent"},
+		"no operations":    {item("runs: 1"), "operations"},
+		"empty operations": {item("operations: [], runs: 1"), "operations"},
+		"no match":         {item("operations: [\"nope.*\"], runs: 1"), "no operation in the catalog matches"},
+		"empty pattern":    {item("operations: [\"\"], runs: 1"), "no operation in the catalog matches"},
+		"neither":          {item("operations: [payment.refund]"), "runs or sum"},
+		"runs 0":           {item(ops + "runs: 0"), "at least 1"},
+		"runs -1":          {item(ops + "runs: -1"), "at least 1"},
+		"sum 0":            {item(ops + "sum: { input.amount: 0 }"), "more than 0"},
+		"sum -5":           {item(ops + "sum: { input.amount: -5 }"), "more than 0"},
+		"sum inf":          {item(ops + "sum: { input.amount: .inf }"), "more than 0"},
+		"sum nan":          {item(ops + "sum: { input.amount: .nan }"), "more than 0"},
+		"empty sum":        {item(ops + "runs: 1, sum: {}"), "sum is empty"},
+		"no input prefix":  {item(ops + "sum: { amount: 5 }"), "must start with input."},
+		"undeclared field": {item("operations: [\"*\"], sum: { input.amount: 5 }"), "ticket.create does not declare input.amount"},
+		"empty list":       {agent("agent", " []"), "daily_limits is empty"},
+		"null limits":      {agent("agent", ""), "without a value"},
+		"null item":        {agent("agent", "\n      - # nothing\n      - { "+ops+"runs: 1 }"), "without a value"},
+		"null operations":  {item("operations: , runs: 1"), "without a value"},
+		"null pattern":     {item("operations: [payment.refund, ~], runs: 1"), "without a value"},
+		"null runs":        {item(ops + "runs: , sum: { input.amount: 5 }"), "without a value"},
+		"null sum":         {item(ops + "runs: 1, sum: "), "without a value"},
+		"null sum value":   {item(ops + "runs: 1, sum: { input.amount: }"), "without a value"},
+		"unknown key":      {item(ops + "runs: 1, rnus: 2"), "rnus"},
+	} {
+		write(t, cfg, tc.yaml)
+		code, _, errs := run(t, "validate", "--config", cfg)
+		named := strings.Contains(errs, "spender") || name == "unknown key"
+		if code != 1 || !named || !strings.Contains(errs, tc.want) {
+			t.Errorf("%s: %d %s", name, code, errs)
+		}
+	}
+
+	// The hidden payment.find has no amount and does not stand in the way.
+	write(t, cfg, item("operations: [\"payment.*\"], runs: 3, sum: { input.amount: 500 }")+
+		"  - { name: free, role: operator, token: \"file:o.token\" }\n")
+	write(t, filepath.Join(dir, "o.token"), "operator-operator-operator\n")
+	if code, _, errs := run(t, "validate", "--config", cfg); code != 0 {
+		t.Fatal(errs)
+	}
+	c, err := loadConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]engine.Limit{"spender": {{Operations: []string{"payment.*"}, Runs: 3, Sum: map[string]float64{"input.amount": 500}}}}
+	if got := c.limits(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("%+v", got)
 	}
 }

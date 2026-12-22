@@ -142,6 +142,13 @@ func (c *Catalog) Hidden(name string) bool {
 	return false
 }
 
+// DeclaresInput reports whether an operation's input has a field, such as
+// input.amount.
+func (c *Catalog) DeclaresInput(operation, field string) bool {
+	d, ok := c.ops[operation]
+	return ok && declares(d.Input, strings.Split(field, ".")[1:])
+}
+
 // EnvVars lists the environment variables that hold credentials.
 func (c *Catalog) EnvVars() []string { return envVars(maps.Values(c.ops)) }
 
