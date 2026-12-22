@@ -74,7 +74,8 @@ func newServerWith(t *testing.T, catalogPath string) *server {
 	auth := service.NewAuth(map[string]service.Identity{
 		"tok-a": {Name: "agent-a", Role: service.Agent}, "tok-b": {Name: "agent-b", Role: service.Agent}, "tok-op": {Name: "ops", Role: service.Operator},
 		"tok-view": {Name: "eve", Role: service.Viewer}, "tok-pay": {Name: "pat", Role: service.Approver, Operations: []string{"tick*"}},
-		"tok-any": {Name: "ann", Role: service.Approver},
+		"tok-any":  {Name: "ann", Role: service.Approver},
+		"tok-tick": {Name: "ticker", Role: service.Agent, Operations: []string{"ticket.create"}},
 	}, st, log)
 	n, err := notify.New(st, nil, time.Now, log)
 	if err != nil {
@@ -195,6 +196,55 @@ func TestCancelCompensates(t *testing.T) {
 	s.do("tok-a", "POST", "/v1/transactions/"+id+"/operations", ticket)
 	s.want(s.do("tok-a", "POST", "/v1/transactions/"+id+"/cancel", ""), 200, "")
 	s.until(id, engine.Compensated)
+}
+
+func TestAgentOperations(t *testing.T) {
+	s := newServer(t)
+	const refund = `{"operation":"payment.refund","input":{"payment":"p1","amount":1}}`
+	refused := func(r reply) {
+		t.Helper()
+		if s.want(r, 403, "forbidden"); !strings.Contains(r.Body, "payment.refund") {
+			t.Fatal(r.Body)
+		}
+	}
+
+	// A submission with one operation too many creates nothing.
+	refused(s.do("tok-tick", "POST", "/v1/transactions", `{"operations":[`+ticket+`,`+refund+`]}`))
+	if r := s.want(s.do("tok-tick", "GET", "/v1/transactions", ""), 200, ""); r.get("transactions.0") != nil {
+		t.Fatal(r.Body)
+	}
+
+	id := s.begin("tok-tick", `{}`)
+	refused(s.do("tok-tick", "POST", "/v1/transactions/"+id+"/operations", refund))
+	if r := s.want(s.do("tok-tick", "GET", "/v1/transactions/"+id, ""), 200, ""); r.get("operations.0") != nil {
+		t.Fatal(r.Body)
+	}
+
+	// What it did is undone, also by an operation that is not in its list.
+	s.want(s.do("tok-tick", "POST", "/v1/transactions/"+id+"/operations", ticket), 200, "")
+	s.want(s.do("tok-tick", "POST", "/v1/transactions/"+id+"/cancel", ""), 200, "")
+	s.until(id, engine.Compensated)
+
+	// Without a list an agent runs everything.
+	id = s.begin("tok-a", `{}`)
+	s.want(s.do("tok-a", "POST", "/v1/transactions/"+id+"/operations", ticket), 200, "")
+	s.want(s.do("tok-a", "POST", "/v1/transactions/"+id+"/operations", refund), 200, "")
+}
+
+// An agent finds earlier work by its key, also when it may no longer run it.
+func TestNarrowedAgentFindsItsWork(t *testing.T) {
+	s := newServer(t)
+	r := service.BeginRequest{Key: "k", Operations: []service.OperationRequest{{Operation: "ticket.create", Input: json.RawMessage(`{"title":"t"}`)}}}
+	before := service.Identity{Name: "ticker", Role: service.Agent}
+	tx, _, err := s.svc.Begin(before, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.until(tx.ID, engine.Completed)
+	after := service.Identity{Name: "ticker", Role: service.Agent, Operations: []string{"payment.*"}}
+	if back, created, err := s.svc.Begin(after, r); err != nil || created || back.ID != tx.ID {
+		t.Fatal(back, created, err)
+	}
 }
 
 func TestAccess(t *testing.T) {

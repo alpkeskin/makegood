@@ -167,6 +167,11 @@ func (s *Service) Begin(who Identity, r BeginRequest) (*Transaction, bool, error
 			return nil, false, err
 		}
 	}
+	for _, or := range r.Operations {
+		if !who.Runs(or.Operation) {
+			return nil, false, notYours(or.Operation)
+		}
+	}
 	var ops []engine.Operation
 	for i, or := range r.Operations {
 		if or.ID == "" {
@@ -233,6 +238,10 @@ func notFound() *Error { return refuse("transaction_not_found", "there is no suc
 
 func noWork() *Error {
 	return refuse("forbidden", "only a client with an agent or operator token starts work")
+}
+
+func notYours(operation string) *Error {
+	return refuse("forbidden", "this client may not run %s", operation)
 }
 
 // allowed hides other clients' transactions completely.
@@ -402,6 +411,9 @@ func (s *Service) Run(ctx context.Context, who Identity, id string, r OperationR
 	}
 	if _, err := s.Get(who, id); err != nil {
 		return nil, err
+	}
+	if !who.Runs(r.Operation) {
+		return nil, notYours(r.Operation)
 	}
 	op, err := s.build(r, true)
 	if err != nil {

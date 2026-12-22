@@ -34,7 +34,7 @@ const (
 type Identity struct {
 	Name       string
 	Role       Role
-	Operations []string // patterns of what an approver decides about; empty means all
+	Operations []string // patterns of what an approver decides about or an agent runs; empty means all
 	MustChange bool     // has to choose a new password before anything else
 }
 
@@ -54,6 +54,17 @@ func (who Identity) may(operation string) bool {
 	case Operator, Admin:
 		return true
 	case Approver:
+		return len(who.Operations) == 0 || Matches(who.Operations, operation)
+	}
+	return false
+}
+
+// Runs reports whether it may run an operation with this name.
+func (who Identity) Runs(operation string) bool {
+	switch who.Role {
+	case Operator:
+		return true
+	case Agent:
 		return len(who.Operations) == 0 || Matches(who.Operations, operation)
 	}
 	return false

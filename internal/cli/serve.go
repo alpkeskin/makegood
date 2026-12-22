@@ -88,6 +88,9 @@ func validate(path string, out io.Writer) error {
 	if _, err := cfg.identities(); err != nil {
 		return err
 	}
+	if err := cfg.checkClients(c); err != nil {
+		return err
+	}
 	if _, err := cfg.channels(c.Names()); err != nil {
 		return err
 	}
@@ -146,6 +149,9 @@ func serve(ctx context.Context, path string, errOut io.Writer) error {
 	}
 	clients, err := cfg.identities()
 	if err != nil {
+		return err
+	}
+	if err := cfg.checkClients(c); err != nil {
 		return err
 	}
 	channels, err := cfg.channels(c.Names())

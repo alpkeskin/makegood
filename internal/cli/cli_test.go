@@ -115,12 +115,17 @@ func TestBadConfig(t *testing.T) {
 		"short token":   {head + "  - { name: a, role: agent, token: \"file:short.token\" }\n", "16"},
 		"same token":    {head + "  - { name: a, role: agent, token: \"file:a.token\" }\n  - { name: b, role: operator, token: \"file:a.token\" }\n", "same token"},
 		"same name":     {head + "  - { name: a, role: agent, token: \"file:a.token\" }\n  - { name: a, role: operator, token: \"file:a.token\" }\n", "twice"},
+		"no operations": {head + "  - { name: a, role: agent, token: \"file:a.token\", operations: [] }\n", "operations is empty"},
+		"viewer runs":   {head + "  - { name: a, role: viewer, token: \"file:a.token\", operations: [a] }\n", "only for role agent"},
+		"no match":      {head + "  - { name: a, role: agent, token: \"file:a.token\", operations: [\"nope.*\"] }\n", "no operation in the catalog matches"},
 		"credential":    {head + "  - { name: a, role: agent, token: \"file:a.token\" }\n", "MG_TEST_MISSING"},
 	} {
 		write(t, cfg, tc.yaml)
-		code, _, errs := run(t, "serve", "--config", cfg)
-		if code != 1 || !strings.Contains(errs, tc.want) || strings.Contains(errs, "supersecretvalue1234") {
-			t.Errorf("%s: %d %s", name, code, errs)
+		for _, command := range []string{"serve", "validate"} {
+			code, _, errs := run(t, command, "--config", cfg)
+			if code != 1 || !strings.Contains(errs, tc.want) || strings.Contains(errs, "supersecretvalue1234") {
+				t.Errorf("%s, %s: %d %s", name, command, code, errs)
+			}
 		}
 	}
 }

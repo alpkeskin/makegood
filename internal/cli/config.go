@@ -15,6 +15,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/alpkeskin/makegood/internal/catalog"
 	"github.com/alpkeskin/makegood/internal/notify"
 	"github.com/alpkeskin/makegood/internal/service"
 )
@@ -23,6 +24,8 @@ type client struct {
 	Name  string `yaml:"name"`
 	Role  string `yaml:"role"`
 	Token string `yaml:"token"`
+	// Operations limits what an agent runs; nil means all.
+	Operations []string `yaml:"operations"`
 }
 
 // webhook is a program that gets notifications. Slack is set in the web UI.
@@ -185,9 +188,28 @@ func (c *config) identities() (map[string]service.Identity, error) {
 		if other, taken := out[token]; taken {
 			return nil, fmt.Errorf("clients %s and %s have the same token", other.Name, cl.Name)
 		}
-		out[token] = service.Identity{Name: cl.Name, Role: service.Role(cl.Role)}
+		out[token] = service.Identity{Name: cl.Name, Role: service.Role(cl.Role), Operations: cl.Operations}
 	}
 	return out, nil
+}
+
+// checkClients checks the settings of clients that depend on the catalog.
+func (c *config) checkClients(cat *catalog.Catalog) error {
+	for _, cl := range c.Clients {
+		if cl.Operations == nil {
+			continue
+		}
+		if cl.Role != "agent" {
+			return fmt.Errorf("client %s: operations is only for role agent", cl.Name)
+		}
+		if len(cl.Operations) == 0 {
+			return fmt.Errorf("client %s: operations is empty; leave it out to allow all", cl.Name)
+		}
+		if err := service.CheckOperations(cl.Operations, cat.Names()); err != nil {
+			return fmt.Errorf("client %s: %w", cl.Name, err)
+		}
+	}
+	return nil
 }
 
 // operator returns where the server is, and the operator to act as with their
