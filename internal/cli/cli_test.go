@@ -133,6 +133,29 @@ func TestBadConfig(t *testing.T) {
 	}
 }
 
+func TestReservedClientNames(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "makegood.yaml")
+	write(t, filepath.Join(dir, "catalog.yaml"), "operations:\n  a:\n    request: { method: POST, url: https://x.test }\n")
+	write(t, filepath.Join(dir, "a.token"), "aaaaaaaaaaaaaaaaaaaa\n")
+	for name, want := range map[string]string{
+		"*":     "* stands for all clients in a stop; rename the client",
+		"sweep": "sweep is a name makegood uses itself, for what sweep undoes; rename the client",
+		"Sweep": "sweep is a name makegood uses itself, for what sweep undoes; rename the client",
+	} {
+		write(t, cfg, "listen: 127.0.0.1:0\ndatabase: x.db\nclients:\n  - { name: \""+name+"\", role: agent, token: \"file:a.token\" }\n")
+		for _, command := range []string{"validate", "serve"} {
+			if code, _, errs := run(t, command, "--config", cfg); code != 1 || !strings.Contains(errs, want) {
+				t.Errorf("%s, %s: %d %s", name, command, code, errs)
+			}
+		}
+		// Opening the database would upgrade it.
+		if _, err := os.Stat(filepath.Join(dir, "x.db")); !os.IsNotExist(err) {
+			t.Errorf("%s: serve opened the database: %v", name, err)
+		}
+	}
+}
+
 // live starts a server on a free port and returns the config path and a stop.
 func live(t *testing.T, catalog string) (cfg string, logs *buffer, stop func() int) {
 	t.Helper()

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"strconv"
 	"strings"
 	"sync"
@@ -12,7 +11,6 @@ import (
 	"time"
 
 	"github.com/alpkeskin/makegood/internal/engine"
-	"github.com/alpkeskin/makegood/internal/service"
 	"github.com/alpkeskin/makegood/internal/store"
 	"github.com/alpkeskin/makegood/internal/sweep"
 )
@@ -110,18 +108,6 @@ func TestSweepUndoTwiceMakesOneTransaction(t *testing.T) {
 	tx := s.until(ids[0].(string), engine.Completed)
 	if tx.get("operations.0.operation") != "server.delete" || tx.get("operations.0.input.id") != "srv_9" || tx.get("key") != "sweep-"+seq {
 		t.Errorf("%s", tx.Body)
-	}
-}
-
-func TestSweepIsNotAClientName(t *testing.T) {
-	st, err := store.Open(t.TempDir() + "/x.db")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	auth := service.NewAuth(map[string]service.Identity{"tok": {Name: "sweep", Role: service.Agent}}, st, slog.New(slog.DiscardHandler))
-	if err := auth.CheckNames(); err == nil || !strings.Contains(err.Error(), "sweep") {
-		t.Errorf("a client called sweep: %v", err)
 	}
 }
 

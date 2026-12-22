@@ -21,6 +21,7 @@ import (
 	"github.com/alpkeskin/makegood/internal/engine"
 	"github.com/alpkeskin/makegood/internal/notify"
 	"github.com/alpkeskin/makegood/internal/service"
+	"github.com/alpkeskin/makegood/internal/store"
 )
 
 type client struct {
@@ -228,6 +229,12 @@ func (c *config) identities() (map[string]service.Identity, error) {
 			return nil, fmt.Errorf("client name %q is empty or used twice", cl.Name)
 		}
 		names[cl.Name] = true
+		if strings.EqualFold(cl.Name, store.SweepOwner) {
+			return nil, fmt.Errorf("%s is a name makegood uses itself, for what sweep undoes; rename the client", store.SweepOwner)
+		}
+		if cl.Name == store.Everyone {
+			return nil, fmt.Errorf("%s stands for all clients in a stop; rename the client", store.Everyone)
+		}
 		if !slices.Contains([]string{"agent", "operator", "viewer"}, cl.Role) {
 			return nil, fmt.Errorf("client %s: role must be agent, operator or viewer", cl.Name)
 		}
