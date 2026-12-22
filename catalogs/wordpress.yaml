@@ -23,7 +23,7 @@
 # Undo moves the post or page to the trash, where it stays for 30 days. People
 # who were sent a notification or a feed entry still got it.
 #
-# Tried with WordPress 7.2 on 2026-12-21: create, undo, a lost reply, and sweep.
+# Tested only with a stand-in for WordPress, not yet on a real site.
 operations:
   wordpress.post.create:
     description: Create a post on the WordPress site, as a draft unless status says otherwise.
