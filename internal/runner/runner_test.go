@@ -31,6 +31,7 @@ type memStore struct {
 	unique map[string]string
 	stops  map[string]store.Stop
 	fail   func() (before, after error)
+	noList error // what Active fails with
 }
 
 func newMem() *memStore {
@@ -109,7 +110,7 @@ func (m *memStore) Active() (ids []string, _ error) {
 			ids = append(ids, id)
 		}
 	}
-	return ids, nil
+	return ids, m.noList
 }
 
 func (m *memStore) Due(now time.Time) (ids []string, next time.Time, _ error) {
@@ -668,6 +669,39 @@ func TestStopThatCannotBeSaved(t *testing.T) {
 			time.Sleep(6 * time.Second)
 			wantCompleted(t, s, "t1")
 		})
+	}
+}
+
+// Nobody may read "0 calls in progress" when the calls could not be counted.
+func TestStopSaysWhenCallsCannotBeCounted(t *testing.T) {
+	for _, saved := range []bool{true, false} {
+		s := newMem()
+		r, err := New(s, executor.Func(ok), time.Now, quiet)
+		if err != nil {
+			t.Fatal(err)
+		}
+		full, gone := errors.New("disk full"), errors.New("connection lost")
+		if s.noList = gone; !saved {
+			s.failWith(full)
+		}
+		_, err = r.Stop(stopOf("a", "ann"))
+		if !errors.Is(err, ErrNotCounted) || !errors.Is(err, gone) || errors.Is(err, ErrStopNotSaved) == saved || errors.Is(err, full) == saved {
+			t.Errorf("saved=%v: %v", saved, err)
+		}
+		if len(r.Stops()) != 1 {
+			t.Errorf("saved=%v: not stopped", saved)
+		}
+	}
+}
+
+func TestStopNeedsAName(t *testing.T) {
+	s := newMem()
+	r, err := New(s, executor.Func(ok), time.Now, quiet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Stop(stopOf("a", "")); err == nil || len(r.Stops()) != 0 || len(s.stops) != 0 {
+		t.Fatalf("%v, stops %v, saved %v", err, r.Stops(), s.stops)
 	}
 }
 

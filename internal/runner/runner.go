@@ -39,6 +39,10 @@ type Store interface {
 // ends.
 var ErrStopNotSaved = errors.New("the stop could not be saved")
 
+// ErrNotCounted means that the client is stopped, but the number of its calls
+// in progress is not known.
+var ErrNotCounted = errors.New("the client is stopped, but its calls in progress could not be counted")
+
 type Runner struct {
 	store Store
 	exec  executor.Executor
@@ -147,14 +151,21 @@ func (r *Runner) wake() {
 // Stop holds the forward work of a client and returns how many of its calls are
 // still in progress. The first stop of a client stays until it is lifted.
 func (r *Runner) Stop(st store.Stop) (inProgress int, err error) {
-	if err := r.setStop(st); err != nil {
-		inProgress, _ = r.inProgress(st.Client)
-		return inProgress, fmt.Errorf("%w: %w", ErrStopNotSaved, err)
+	if st.By == "" { // no name means not held
+		return 0, errors.New("a stop needs the name of who asked for it")
 	}
-	if inProgress, err = r.inProgress(st.Client); err != nil {
-		return 0, fmt.Errorf("the client is stopped, but its calls in progress could not be counted: %w", err)
+	if err = r.setStop(st); err != nil {
+		err = fmt.Errorf("%w: %w", ErrStopNotSaved, err)
 	}
-	return inProgress, nil
+	inProgress, countErr := r.inProgress(st.Client)
+	if countErr != nil {
+		countErr = fmt.Errorf("%w: %w", ErrNotCounted, countErr)
+		if err == nil {
+			return 0, countErr
+		}
+		err = fmt.Errorf("%w; %w", err, countErr)
+	}
+	return inProgress, err
 }
 
 func (r *Runner) setStop(st store.Stop) error {
