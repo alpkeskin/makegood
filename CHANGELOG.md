@@ -2,7 +2,7 @@
 
 Until version 1.0, the catalog, the API and the database can still change. Changes that need your attention are marked **Breaking**.
 
-## Unreleased
+## 0.3.0 - 2026-12-22
 
 - Postgres as a second database, for one makegood process per schema. See [self-hosting](docs/self-hosting.md#postgres).
 - Sweep compares makegood's records with the services and reports what is still there, missing, unknown or duplicate. A person decides, on the new Sweep page or through the API. It is off until `sweep:` is set. See [concepts](docs/concepts.md#sweep).
