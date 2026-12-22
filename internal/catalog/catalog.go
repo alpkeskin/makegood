@@ -71,9 +71,10 @@ type Link struct {
 }
 
 // ReplyRule turns a reply that would count as succeeded into Outcome when every
-// field in Present is there.
+// field in Present is there and every field in Absent is not.
 type ReplyRule struct {
-	Present []string       `yaml:"present" json:"present"`
+	Present []string       `yaml:"present" json:"present,omitempty"`
+	Absent  []string       `yaml:"absent" json:"absent,omitempty"`
 	Outcome engine.Outcome `yaml:"outcome" json:"outcome"`
 }
 
@@ -674,20 +675,31 @@ func (r ReplyRule) validate() error {
 	default:
 		return fmt.Errorf("outcome %q is not one of rejected, not_applied, unknown", r.Outcome)
 	}
-	if len(r.Present) == 0 {
-		return errors.New("present needs at least one field, such as ${response.error}")
+	if len(r.Present)+len(r.Absent) == 0 {
+		return errors.New("needs at least one field in present or absent, such as ${response.error}")
 	}
-	for _, f := range r.Present {
-		seg, err := segments(f)
-		if err != nil {
-			return err
-		}
-		if len(seg) != 3 || seg[0] != "" || seg[2] != "" {
-			return fmt.Errorf("present: %q must be one field, such as ${response.error}", f)
-		}
-		if seg[1] != "response" && !strings.HasPrefix(seg[1], "response.") {
-			return fmt.Errorf("present can only use response, not %s", seg[1])
+	for name, fields := range map[string][]string{"present": r.Present, "absent": r.Absent} {
+		for _, f := range fields {
+			seg, err := segments(f)
+			if err != nil {
+				return err
+			}
+			if len(seg) != 3 || seg[0] != "" || seg[2] != "" {
+				return fmt.Errorf("%s: %q must be one field, such as ${response.error}", name, f)
+			}
+			if seg[1] != "response" && !strings.HasPrefix(seg[1], "response.") {
+				return fmt.Errorf("%s can only use response, not %s", name, seg[1])
+			}
 		}
 	}
 	return nil
+}
+
+// Fields lists the paths a rule looks at, without ${}.
+func (r ReplyRule) Fields() []string {
+	var out []string
+	for _, f := range append(slices.Clone(r.Present), r.Absent...) {
+		out = append(out, strings.TrimSuffix(strings.TrimPrefix(f, "${"), "}"))
+	}
+	return out
 }

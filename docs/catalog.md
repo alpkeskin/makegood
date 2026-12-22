@@ -64,7 +64,7 @@ A "not found" before then means nothing. If the service gives no bound for one o
 
 ### Reading the body
 
-Some services answer 200 and put a refusal in the body. Without `reply` makegood counts such an answer as succeeded. With it, the first rule whose fields are all there decides:
+Some services answer 200 and put a refusal in the body. Without `reply` makegood counts such an answer as succeeded. With it, the first rule that matches decides. A rule matches when every field in `present` is there and every field in `absent` is not:
 
 ```yaml
   erp.order.create:
@@ -76,10 +76,18 @@ Some services answer 200 and put a refusal in the body. Without `reply` makegood
         outcome: rejected
 ```
 
+A service that answers `{"ok": false}`, as Slack's API does:
+
+```yaml
+    reply:
+      - absent: ["${response.ok}"]
+        outcome: rejected
+```
+
 - "There" means what it means for `found`: not missing, null, `false`, `0` or empty.
 - Rules are read only for a reply that would otherwise count as succeeded, including a code that `status` made `applied`. On a check with `status: { 404: applied }`, a rule that matches the body of that 404 turns every "not there" into no answer. `outcome` is `rejected`, `not_applied` or `unknown`, never `applied`: a rule cannot make a failure look like a success.
 - `rejected` and `not_applied` say that nothing happened. If that is wrong, `rejected` leaves an effect that nobody undoes, and `not_applied` sends the request again. If you are not sure, say `unknown`: makegood then settles it as any unknown outcome, with the key, the check or a person.
-- A body that is not JSON matches no rule.
+- A body that is not JSON matches no rule. A rule with `absent` also needs a JSON object or list: a body that is `null`, a number or text says nothing about missing fields.
 - The same works for tools of MCP servers.
 
 ### A check must recognise this one action

@@ -312,3 +312,25 @@ func TestReplyRuleOnACheck(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 }
+
+// {"ok": false} in a 200 is a refusal, but only a JSON body can say so.
+func TestReplyRuleAbsent(t *testing.T) {
+	rules := []catalog.ReplyRule{{Absent: []string{"${response.ok}"}, Present: []string{"${response.error}"}, Outcome: engine.Rejected},
+		{Absent: []string{"${response.ok}"}, Outcome: engine.Unknown}}
+	for body, want := range map[string]engine.Outcome{
+		`{"ok":false,"error":"channel_not_found"}`: engine.Rejected,
+		`{"ok":false}`:            engine.Unknown,
+		`{}`:                      engine.Unknown,
+		`{"ok":true,"error":"x"}`: engine.Applied,
+		`<html>ok`:                engine.Applied,
+		`null`:                    engine.Applied,
+		`"text"`:                  engine.Applied,
+	} {
+		url := serve(t, func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, body) })
+		d := def(url)
+		d.Reply = rules
+		if r := do(d, `{}`); r.Outcome != want {
+			t.Errorf("%s: %+v", body, r)
+		}
+	}
+}

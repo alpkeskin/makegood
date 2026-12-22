@@ -112,12 +112,8 @@ func interpret(c catalog.Call, resp *http.Response) engine.Result {
 func read(c catalog.Call, r engine.Result, body any, readable bool) engine.Result {
 	r.Output, r.OutputMissing = c.Def.ReadOutput(body)
 	if n, rule, ok := replyRule(c.Def, body); ok {
-		fields := make([]string, len(rule.Present))
-		for i, f := range rule.Present {
-			fields[i] = strings.TrimSuffix(strings.TrimPrefix(f, "${"), "}")
-		}
 		// The names only: the values may be sensitive.
-		r.Outcome, r.Error = rule.Outcome, fmt.Sprintf("reply rule %d matched: %s", n, strings.Join(fields, ", "))
+		r.Outcome, r.Error = rule.Outcome, fmt.Sprintf("reply rule %d matched: %s", n, strings.Join(rule.Fields(), ", "))
 		return r
 	}
 	if c.Found != "" {
@@ -144,14 +140,22 @@ func read(c catalog.Call, r engine.Result, body any, readable bool) engine.Resul
 	return r
 }
 
-// replyRule is the first rule of the catalog whose fields are all there in the
-// body, numbered from 1.
+// replyRule is the first rule of the catalog that matches the body, numbered
+// from 1.
 func replyRule(d *catalog.Definition, body any) (int, catalog.ReplyRule, bool) {
+	there := func(f string) bool {
+		v, err := catalog.Render(f, map[string]any{"response": body})
+		return err == nil && !saysNo(v)
+	}
+	// Only a JSON object or list can say that a field is missing: an error page
+	// or a sentence says nothing about it.
+	_, object := body.(map[string]any)
+	_, list := body.([]any)
 	for i, rule := range d.Reply {
-		if !slices.ContainsFunc(rule.Present, func(f string) bool {
-			v, err := catalog.Render(f, map[string]any{"response": body})
-			return err != nil || saysNo(v)
-		}) {
+		if len(rule.Absent) > 0 && !object && !list {
+			continue
+		}
+		if !slices.ContainsFunc(rule.Present, func(f string) bool { return !there(f) }) && !slices.ContainsFunc(rule.Absent, there) {
 			return i + 1, rule, true
 		}
 	}

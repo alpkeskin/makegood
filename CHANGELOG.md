@@ -12,7 +12,7 @@ Until version 1.0, the catalog, the API and the database can still change. Chang
 - Webhooks can get a new message type, `findings`.
 - **Breaking**: no client and no person can be called `sweep`. makegood does not start while a client has that name.
 - A ready-made catalog for WordPress posts and pages: `catalogs/wordpress.yaml`.
-- `reply` in the catalog reads the body of a 2xx: a service that refuses inside a 200 is recorded as refused or unknown, not as succeeded. See [Reading the body](docs/catalog.md#reading-the-body).
+- `reply` in the catalog reads the body of a 2xx: a service that refuses inside a 200, with an error field or with `"ok": false`, is recorded as refused or unknown, not as succeeded. See [Reading the body](docs/catalog.md#reading-the-body).
 - The docs say what `settle` has to cover: until a lost request has taken effect and the check can see it.
 
 ## 0.2.0 - 2026-12-20
