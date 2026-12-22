@@ -112,7 +112,7 @@ func newServer(svc *service.Service, who service.Identity, version string, log *
 	}, func(_ context.Context, a byID) (any, error) { return svc.Cancel(who, a.TransactionID) })
 
 	for _, name := range svc.Catalog().Names() {
-		if !svc.Catalog().Hidden(name) && who.Runs(name) {
+		if !svc.Catalog().Hidden(name) && (who.Role != service.Agent || who.Runs(name)) {
 			addOperation(s, svc, who, name)
 		}
 	}

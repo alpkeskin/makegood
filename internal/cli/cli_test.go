@@ -108,17 +108,18 @@ func TestBadConfig(t *testing.T) {
 	write(t, filepath.Join(dir, "short.token"), "x\n")
 	const head = "listen: 127.0.0.1:0\ndatabase: x.db\ncatalog: catalog.yaml\nclients:\n"
 	for name, tc := range map[string]struct{ yaml, want string }{
-		"unknown field": {"listne: x\n", "listne"},
-		"no clients":    {"catalog: catalog.yaml\n", "clients"},
-		"bad role":      {head + "  - { name: a, role: boss, token: \"file:a.token\" }\n", "role"},
-		"raw token":     {head + "  - { name: a, role: agent, token: supersecretvalue1234 }\n", "file: or env:"},
-		"short token":   {head + "  - { name: a, role: agent, token: \"file:short.token\" }\n", "16"},
-		"same token":    {head + "  - { name: a, role: agent, token: \"file:a.token\" }\n  - { name: b, role: operator, token: \"file:a.token\" }\n", "same token"},
-		"same name":     {head + "  - { name: a, role: agent, token: \"file:a.token\" }\n  - { name: a, role: operator, token: \"file:a.token\" }\n", "twice"},
-		"no operations": {head + "  - { name: a, role: agent, token: \"file:a.token\", operations: [] }\n", "operations is empty"},
-		"viewer runs":   {head + "  - { name: a, role: viewer, token: \"file:a.token\", operations: [a] }\n", "only for role agent"},
-		"no match":      {head + "  - { name: a, role: agent, token: \"file:a.token\", operations: [\"nope.*\"] }\n", "no operation in the catalog matches"},
-		"credential":    {head + "  - { name: a, role: agent, token: \"file:a.token\" }\n", "MG_TEST_MISSING"},
+		"unknown field":   {"listne: x\n", "listne"},
+		"no clients":      {"catalog: catalog.yaml\n", "clients"},
+		"bad role":        {head + "  - { name: a, role: boss, token: \"file:a.token\" }\n", "role"},
+		"raw token":       {head + "  - { name: a, role: agent, token: supersecretvalue1234 }\n", "file: or env:"},
+		"short token":     {head + "  - { name: a, role: agent, token: \"file:short.token\" }\n", "16"},
+		"same token":      {head + "  - { name: a, role: agent, token: \"file:a.token\" }\n  - { name: b, role: operator, token: \"file:a.token\" }\n", "same token"},
+		"same name":       {head + "  - { name: a, role: agent, token: \"file:a.token\" }\n  - { name: a, role: operator, token: \"file:a.token\" }\n", "twice"},
+		"no operations":   {head + "  - { name: a, role: agent, token: \"file:a.token\", operations: [] }\n", "operations is empty"},
+		"null operations": {head + "  - name: a\n    role: agent\n    token: file:a.token\n    operations:\n      # - a\n", "operations is empty"},
+		"viewer runs":     {head + "  - { name: a, role: viewer, token: \"file:a.token\", operations: [a] }\n", "only for role agent"},
+		"no match":        {head + "  - { name: a, role: agent, token: \"file:a.token\", operations: [\"nope.*\"] }\n", "no operation in the catalog matches"},
+		"credential":      {head + "  - { name: a, role: agent, token: \"file:a.token\" }\n", "MG_TEST_MISSING"},
 	} {
 		write(t, cfg, tc.yaml)
 		for _, command := range []string{"serve", "validate"} {

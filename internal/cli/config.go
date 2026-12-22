@@ -83,6 +83,9 @@ func loadConfig(path string) (*config, error) {
 	if err := d.Decode(c); err != nil && err != io.EOF {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
+	if err := c.keepEmpty(raw); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
 	if _, _, err := net.SplitHostPort(c.Listen); err != nil {
 		return nil, fmt.Errorf("%s: listen must be an address and a port, such as 127.0.0.1:7979", path)
 	}
@@ -108,6 +111,25 @@ func loadConfig(path string) (*config, error) {
 		c.Catalog[i] = c.path(p)
 	}
 	return c, nil
+}
+
+// keepEmpty makes "operations:" without a value an empty list. YAML reads it
+// like a missing field, which would allow every operation.
+func (c *config) keepEmpty(raw []byte) error {
+	var written struct {
+		Clients []struct {
+			Fields map[string]any `yaml:",inline"`
+		} `yaml:"clients"`
+	}
+	if err := yaml.Unmarshal(raw, &written); err != nil {
+		return err
+	}
+	for i, cl := range written.Clients {
+		if v, there := cl.Fields["operations"]; there && v == nil {
+			c.Clients[i].Operations = []string{}
+		}
+	}
+	return nil
 }
 
 // database is a SQLite file next to the configuration, or a Postgres URL. A

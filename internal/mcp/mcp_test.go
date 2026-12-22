@@ -50,6 +50,7 @@ func setup(t *testing.T, reply engine.Result) func(token string) (*sdk.ClientSes
 	done := make(chan struct{})
 	go func() { run.Run(ctx); close(done) }()
 	auth := service.NewAuth(map[string]service.Identity{"a": {Name: "agent-a", Role: service.Agent}, "b": {Name: "agent-b", Role: service.Agent}, "op": {Name: "ops", Role: service.Operator},
+		"v": {Name: "eve", Role: service.Viewer},
 		"t": {Name: "ticker", Role: service.Agent, Operations: []string{"ticket.*"}}}, nil, log)
 	h := httptest.NewServer(auth.Require(New(service.New(st, run, c, time.Now), "test", log)))
 	t.Cleanup(func() { h.Close(); cancel(); <-done; st.Close() })
@@ -143,7 +144,16 @@ func TestFailureIsAnError(t *testing.T) {
 }
 
 func TestToolList(t *testing.T) {
-	s, err := setup(t, worked)("op")
+	connect := setup(t, worked)
+	// Only a list on an agent shortens the tools.
+	for _, token := range []string{"op", "v", "a"} {
+		checkFullToolList(t, connect, token)
+	}
+}
+
+func checkFullToolList(t *testing.T, connect func(string) (*sdk.ClientSession, error), token string) {
+	t.Helper()
+	s, err := connect(token)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +175,7 @@ func TestToolList(t *testing.T) {
 	// Even an operator token gets no tool for decisions that belong to people.
 	want := []string{"makegood_begin", "makegood_commit", "makegood_rollback", "makegood_status", "payment_refund", "ticket_create"}
 	if !slices.Equal(names, want) {
-		t.Fatalf("%v", names)
+		t.Fatalf("%s: %v", token, names)
 	}
 }
 
