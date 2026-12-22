@@ -75,7 +75,7 @@ func (s *Store) noted(note *AuditEntry, query string, args ...any) error {
 	return q.Commit()
 }
 
-// AuditEntry is a decision of a person, or a change to accounts or channels.
+// AuditEntry is a decision of a person, or a change to accounts, channels or stops.
 type AuditEntry struct {
 	Seq           int64          `json:"id"`
 	Time          time.Time      `json:"time"`
@@ -108,6 +108,9 @@ type AuditFilter struct {
 	Offset       int
 }
 
+// everyonesAudit chooses the records that are not about accounts or channels.
+const everyonesAudit = `(transaction_id <> '' OR type IN ('client.stopped', 'client.started'))`
+
 // AuditLog returns the newest entries first, and how many match in all.
 func (s *Store) AuditLog(f AuditFilter) (out []AuditEntry, total int, err error) {
 	types, err := json.Marshal(f.Types)
@@ -122,7 +125,7 @@ func (s *Store) AuditLog(f AuditFilter) (out []AuditEntry, total int, err error)
 	}
 	where := ` FROM audit WHERE (?1 = '' OR actor = ?1) AND (?2 = 0 OR type IN (` + fmt.Sprintf(s.db.d.stmt("jsonList"), "?3") + `))
 		AND (?4 = '' OR instr(lower(task), lower(?4)) > 0 OR instr(transaction_id, lower(?4)) > 0 OR instr(lower(operation), lower(?4)) > 0)
-		AND (CAST(?5 AS BIGINT) = 0 OR time >= ?5) AND (CAST(?6 AS BIGINT) = 0 OR time < ?6) AND (?7 OR transaction_id <> '')`
+		AND (CAST(?5 AS BIGINT) = 0 OR time >= ?5) AND (CAST(?6 AS BIGINT) = 0 OR time < ?6) AND (?7 OR ` + everyonesAudit + `)`
 	args := []any{f.By, len(f.Types), string(types), f.Search, ms(f.Since), ms(f.Until), f.Accounts}
 	if err := s.db.QueryRow(`SELECT count(*)`+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
@@ -148,7 +151,7 @@ func (s *Store) AuditLog(f AuditFilter) (out []AuditEntry, total int, err error)
 
 // AuditPeople lists who appears in the records.
 func (s *Store) AuditPeople(accounts bool) ([]string, error) {
-	out, err := s.ids(`SELECT DISTINCT actor FROM audit WHERE ? OR transaction_id <> '' ORDER BY actor`, accounts)
+	out, err := s.ids(`SELECT DISTINCT actor FROM audit WHERE ? OR `+everyonesAudit+` ORDER BY actor`, accounts)
 	if out == nil {
 		out = []string{}
 	}
