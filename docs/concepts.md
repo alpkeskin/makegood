@@ -75,10 +75,10 @@ Above a limit nobody is asked, the operation is refused:
 | When it does not fit | What happens |
 |---|---|
 | The agent runs it in an interactive transaction | The request is refused with `limit_reached`. Nothing is recorded, and the agent can go on, commit or roll back |
-| It would start at once in a submitted transaction | The whole request is refused with `limit_reached`. Nothing is saved |
+| It would start, or ask for an approval, at once in a submitted transaction | The whole request is refused with `limit_reached`. Nothing is saved |
 | Its turn comes later in a submitted transaction | It fails, and [`on_failure`](#failure) decides about the rest |
 | A person has just approved it | The approval is recorded, and the operation fails |
-| A person retries it | The retry is refused, and it stays failed |
+| A person retries it | If it would start at once, the retry is refused, and it stays failed. During a stop or a pause the retry is accepted, and the operation can still fail when its turn comes |
 
 An operation that needs an approval is compared with the limit before a person is asked, and again when it starts. Only the start takes a place, so an approved operation can still find the limit used up.
 
@@ -99,14 +99,14 @@ Operators and admins can do this, also on the **Agents** page of the web UI or t
 |---|---|
 | Calls in progress. They cannot be taken back, and their results are saved. The answer to the stop says how many there are | New transactions and operations. They are refused with `stopped` |
 | Checks that settle an unknown outcome | Operations that were accepted but have not started, and repeats |
-| Undoing, with all its compensations. A request is sent again only if that is how to settle its unknown outcome before the undo | Approvals that nobody was asked for yet |
+| Undoing, with all its compensations. A request of an operation that is being undone is sent again only if that is how to settle its unknown outcome first. Compensations are repeated as usual | Approvals that nobody was asked for yet |
 | Decisions of people, and commit and rollback by the agent | What people approve during the stop |
 
 - Transactions that are held are `WAITING`. `idle_timeout` does not run, and starts from the beginning when the stop is lifted. So a stop does not make makegood undo them.
 - If the outcome of a request is unknown and its idempotency key expires during the stop, that key can no longer settle it. Without a `check` or `safe_to_repeat`, a person has to decide.
 - A stop survives a restart. If the answer is the error `stop_not_saved`, the client is stopped, but only until makegood restarts. Stop it again to save the stop.
 - `--all` and the stop of one client are separate. A client works again when neither is in force, so `makegood start --all` leaves those that were stopped by name stopped.
-- `--all` includes operators. A client with the role `operator` that is stopped runs no operations, not even in the transactions of others. It can still decide, stop and start.
+- `--all` includes operators. A client with the role `operator` that is stopped runs no operations, not even in the transactions of others. It can still decide and lift stops, also its own, so a stop is no protection against a leaked token. Replace the token instead.
 - What people choose to undo on the [Sweep](#sweep) page goes on, also with `--all`.
 
 ## Duplicates

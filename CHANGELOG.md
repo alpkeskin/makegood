@@ -5,7 +5,7 @@ Until version 1.0, the catalog, the API and the database can still change. Chang
 ## 0.4.0
 
 - `operations` in `makegood.yaml` lists what an agent may run. Without it, an agent may run everything, as before. See [self-hosting](docs/self-hosting.md#what-an-agent-may-run).
-- An emergency stop for one agent or all of them: `makegood stop`, the web UI or the API. New work waits, and undoing goes on. See [concepts](docs/concepts.md#stopping-an-agent).
+- An emergency stop for one agent or all of them: `makegood stop`, the web UI or the API. New requests are refused with `stopped`, accepted work waits, and undoing goes on. See [concepts](docs/concepts.md#stopping-an-agent).
 - Daily limits per agent, on how often it runs operations and on the sum of an amount. See [self-hosting](docs/self-hosting.md#daily-limits).
 - A new page in the web UI, Agents: what each one may run, what it used today, and who stopped it.
 - New in the API: `GET /v1/clients`, `POST /v1/clients/{name}/stop` and `/start`, and the codes `limit_reached`, `stopped`, `not_stopped`, `client_not_found` and `stop_not_saved`. See the [API](docs/api.md#clients).

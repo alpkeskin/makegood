@@ -42,7 +42,8 @@ func (r *Run) sends() (n int, first, last *Attempt) {
 }
 
 // next says what to do about a run that has no attempt in progress. stopping
-// means the transaction is being undone.
+// means that no new forward work is wanted: the transaction stopped after a
+// failure, is being undone, or its client is stopped.
 func (r *Run) next(p Policy, stopping bool, now time.Time) (stepKind, time.Time) {
 	n, first, last := r.sends()
 	if n == 0 {
@@ -62,8 +63,8 @@ func (r *Run) next(p Policy, stopping bool, now time.Time) (stepKind, time.Time)
 	}
 
 	resend := n < r.Allowed && (p.SafeToRepeat || p.Idempotent && now.Before(first.StartedAt.Add(p.KeyTTL)))
-	// While undoing, looking is safer than sending: a resend could cause the
-	// very effect we are about to undo.
+	// While stopping, looking is better than sending: a resend could cause the very
+	// effect we are about to undo, and has to wait while the client is stopped.
 	if resend && !(stopping && p.HasCheck && r.checksLeft(p)) {
 		if !now.Before(r.NextAt) {
 			return stepSend, time.Time{}

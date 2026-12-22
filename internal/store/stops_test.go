@@ -171,6 +171,7 @@ func TestStopEveryone(t *testing.T) {
 	wantDue(t, s, t0, "a-open", "b-open")
 	later := t0.Add(time.Hour)
 	must(t, s.LiftStop(Everyone, "alice", later))
+	wantDue(t, s, later.Add(-1))
 	wantDue(t, s, later, "a-open", "b-open")
 	if stops, err := s.Stops(); err != nil || len(stops) != 1 || stops[0].Client != "b" {
 		t.Errorf("%+v %v", stops, err)

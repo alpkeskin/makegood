@@ -46,7 +46,7 @@ With `operations`, everything else is refused, and over MCP the agent sees only 
 - The checks and compensations of an allowed operation run even if they are not in the list.
 - Work that was accepted before you shorten the list goes on. The agent can no longer send such an operation again to read its result, but the transaction still shows it.
 
-To hold everything an agent does, [stop it](concepts.md#stopping-an-agent).
+To stop new work by an agent, including work that was already accepted, [stop it](concepts.md#stopping-an-agent). Undoing goes on.
 
 ### Daily limits
 
