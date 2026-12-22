@@ -23,11 +23,9 @@
 | Other 4xx, except 408 and 409 | Failed, not applied |
 | 3xx, 408, 409, 5xx, a timeout or a lost connection | Unknown |
 | makegood stopped during the attempt | Unknown |
-
-The catalog can change this: `status` for a code, and `reply` for a 2xx that refuses in its body. See [Reading the body](catalog.md#reading-the-body).
 | 2xx without a declared output | Succeeded, but a person has to supply the output |
 
-`status` in the catalog changes the meaning of a code for one operation. An operation with `effect: none` can always be tried again, and its missing outputs are simply `null`.
+`status` in the catalog changes the meaning of a code for one operation, and `reply` the meaning of a 2xx that refuses in its body ([Reading the body](catalog.md#reading-the-body)). An operation with `effect: none` can always be tried again, and its missing outputs are simply `null`.
 
 ## How an unknown outcome is settled
 

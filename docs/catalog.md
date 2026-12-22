@@ -77,8 +77,8 @@ Some services answer 200 and put a refusal in the body. Without `reply` makegood
 ```
 
 - "There" means what it means for `found`: not missing, null, `false`, `0` or empty.
-- Rules are read only for a reply that would otherwise count as succeeded, including a code that `status` made `applied`. `outcome` is `rejected`, `not_applied` or `unknown`, never `applied`: a rule can only make makegood more careful.
-- If you are not sure whether a refusal left an effect behind, say `unknown`. A person then decides.
+- Rules are read only for a reply that would otherwise count as succeeded, including a code that `status` made `applied`. On a check with `status: { 404: applied }`, a rule that matches the body of that 404 turns every "not there" into no answer. `outcome` is `rejected`, `not_applied` or `unknown`, never `applied`: a rule cannot make a failure look like a success.
+- `rejected` and `not_applied` say that nothing happened. If that is wrong, `rejected` leaves an effect that nobody undoes, and `not_applied` sends the request again. If you are not sure, say `unknown`: makegood then settles it as any unknown outcome, with the key, the check or a person.
 - A body that is not JSON matches no rule.
 - The same works for tools of MCP servers.
 

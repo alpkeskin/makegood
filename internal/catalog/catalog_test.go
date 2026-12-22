@@ -88,7 +88,7 @@ func TestLoadRejects(t *testing.T) {
 		"open template":        {"operations:\n  a:\n    request: { method: POST, url: https://x.test, json: { n: \"${input.n\" } }\n", "${"},
 		"bad effect":           {"operations:\n  a:\n    effect: maybe\n    request: { method: POST, url: https://x.test }\n", "maybe"},
 		"bad status":           {"operations:\n  a:\n    request: { method: POST, url: https://x.test }\n    status: { 404: fine }\n", "fine"},
-		"reply applied":        {"operations:\n  a:\n    request: { method: POST, url: https://x.test }\n    reply: [{ present: [\"${response.e}\"], outcome: applied }]\n", "reply 1: outcome applied"},
+		"reply applied":        {"operations:\n  a:\n    request: { method: POST, url: https://x.test }\n    reply: [{ present: [\"${response.e}\"], outcome: applied }]\n", "reply 1: outcome \"applied\""},
 		"reply bad outcome":    {"operations:\n  a:\n    request: { method: POST, url: https://x.test }\n    reply: [{ present: [\"${response.e}\"], outcome: fine }]\n", "fine"},
 		"reply no fields":      {"operations:\n  a:\n    request: { method: POST, url: https://x.test }\n    reply: [{ present: [], outcome: unknown }]\n", "present"},
 		"reply scope":          {"operations:\n  a:\n    input: { required: [x], properties: { x: {} } }\n    request: { method: POST, url: https://x.test }\n    reply: [{ present: [\"${input.x}\"], outcome: unknown }]\n", "response"},

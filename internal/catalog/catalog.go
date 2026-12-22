@@ -672,7 +672,7 @@ func (r ReplyRule) validate() error {
 	switch r.Outcome {
 	case engine.Rejected, engine.NotApplied, engine.Unknown:
 	default:
-		return fmt.Errorf("outcome %s is not one of rejected, not_applied, unknown", r.Outcome)
+		return fmt.Errorf("outcome %q is not one of rejected, not_applied, unknown", r.Outcome)
 	}
 	if len(r.Present) == 0 {
 		return errors.New("present needs at least one field, such as ${response.error}")
