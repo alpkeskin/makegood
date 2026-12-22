@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -900,12 +901,15 @@ func wantOver(t *testing.T, err error, opID string) {
 
 const oneRun = "the daily limit of 1 runs is reached; it starts again at 00:00 UTC"
 
-// needsApproval makes a person decide: the ref is not a number.
-func needsApproval(t *testing.T, id, name string, deps ...string) engine.Operation {
+// needsApproval makes one or two people decide: the ref is not a number.
+func needsApproval(t *testing.T, people int, id, name string, deps ...string) engine.Operation {
 	t.Helper()
 	c := simCatalog(t)
 	def, _ := c.Get(name)
 	def.ApprovalAbove = map[string]float64{"input.ref": 0}
+	if people == 2 {
+		def.SecondAbove = def.ApprovalAbove
+	}
 	return build(t, c, id, name, ref(id), deps...)
 }
 
@@ -995,23 +999,27 @@ func TestLimitRefusesNewWork(t *testing.T) {
 }
 
 func TestLimitAfterApproval(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		s := newMem()
-		r, calls, stop := limited(t, s, "do.*", 1, yes)
-		defer stop()
-		create(t, r, owned(t, "t1", "a", needsApproval(t, "a", "do.plain")))
-		if tx := load(t, s, "t1"); tx.Op("a").State != engine.OpAwaitingApproval || len(s.usage) != 0 {
-			t.Fatalf("a %s, usage %v", tx.Op("a").State, s.usage)
-		}
-		s.fill("do.key", time.Now())
-		if _, err := r.Do("t1", func(tx *engine.Transaction) error { return engine.Approve(tx, "a", "op", time.Now().UTC()) }); err != nil {
-			t.Fatal(err)
-		}
-		a := load(t, s, "t1").Op("a")
-		if !a.Approved || len(a.ApprovedBy) != 1 || a.State != engine.OpFailed || a.Error != oneRun || len(calls) != 0 {
-			t.Fatalf("%+v, calls %v", a, calls)
-		}
-	})
+	for _, people := range [][]string{{"ann"}, {"ann", "bob"}} {
+		synctest.Test(t, func(t *testing.T) {
+			s := newMem()
+			r, calls, stop := limited(t, s, "do.*", 1, yes)
+			defer stop()
+			create(t, r, owned(t, "t1", "a", needsApproval(t, len(people), "a", "do.plain")))
+			s.fill("do.key", time.Now())
+			for _, by := range people {
+				if a := load(t, s, "t1").Op("a"); a.State != engine.OpAwaitingApproval || len(s.usage) != 1 {
+					t.Fatalf("before %s: a %s, usage %v", by, a.State, s.usage)
+				}
+				if _, err := r.Do("t1", func(tx *engine.Transaction) error { return engine.Approve(tx, "a", by, time.Now().UTC()) }); err != nil {
+					t.Fatal(err)
+				}
+			}
+			a := load(t, s, "t1").Op("a")
+			if !a.Approved || !slices.Equal(a.ApprovedBy, people) || a.State != engine.OpFailed || a.Error != oneRun || len(calls) != 0 {
+				t.Fatalf("%+v, calls %v", a, calls)
+			}
+		})
+	}
 }
 
 func TestLimitBeforeApproval(t *testing.T) {
@@ -1022,7 +1030,7 @@ func TestLimitBeforeApproval(t *testing.T) {
 		defer stop()
 		r.log = slog.New(slog.NewTextHandler(&log, nil))
 		s.fill("do.plain", time.Now())
-		create(t, r, owned(t, "t1", "a", build(t, c, "a", "read", ref("1")), needsApproval(t, "b", "do.plain", "a")))
+		create(t, r, owned(t, "t1", "a", build(t, c, "a", "read", ref("1")), needsApproval(t, 1, "b", "do.plain", "a")))
 		b := load(t, s, "t1").Op("b")
 		if b.State != engine.OpFailed || b.Error != oneRun || calls["do.plain"] != 0 || strings.Contains(log.String(), "approval_required") {
 			t.Fatalf("%+v, calls %v\n%s", b, calls, log.String())

@@ -126,14 +126,25 @@ func (w *world) Do(_ context.Context, c catalog.Call) engine.Result {
 // life is the store as one process sees it. After a crash it saves nothing.
 type life struct {
 	*memStore
+	h    *history
 	dead bool
+}
+
+func (l *life) Create(tx *engine.Transaction, e []engine.Event, due time.Time) error {
+	before := l.usage
+	err := l.memStore.Create(tx, e, due)
+	l.h.checkUsage(tx, before)
+	return err
 }
 
 func (l *life) Save(tx *engine.Transaction, e []engine.Event, due time.Time) error {
 	if l.dead {
 		return errors.New("the process is gone")
 	}
-	return l.memStore.Save(tx, e, due)
+	before := l.usage
+	err := l.memStore.Save(tx, e, due)
+	l.h.checkUsage(tx, before)
+	return err
 }
 
 type history struct {
@@ -185,7 +196,7 @@ func (h *history) tx() *engine.Transaction {
 }
 
 func (h *history) boot() {
-	h.store = &life{memStore: h.mem}
+	h.store = &life{memStore: h.mem, h: h}
 	r, err := New(h.store, h.w, time.Now, quiet)
 	if err != nil {
 		h.t.Fatal(err)
@@ -515,21 +526,29 @@ func (h *history) run() engine.TxState {
 	return ""
 }
 
+// checkUsage looks at what counts after every write. Only a failed operation
+// gives its row back, so a row can never move to another day in one write.
+func (h *history) checkUsage(tx *engine.Transaction, before map[string]engine.Reservation) {
+	days := map[string]int{}
+	for _, r := range h.mem.usage {
+		if days[r.Day]++; days[r.Day] > h.limits["a"][0].Runs {
+			h.fatal("more runs on %s than the limit of %d", r.Day, h.limits["a"][0].Runs)
+		}
+	}
+	for i := range tx.Operations {
+		op := &tx.Operations[i]
+		old, had := before["t."+op.ID]
+		now, has := h.mem.usage["t."+op.ID]
+		if had && (has && now.Day != old.Day || !has && op.State != engine.OpFailed) {
+			h.fatal("%s is %s and counted on %s, now on %q", op.ID, op.State, old.Day, now.Day)
+		}
+	}
+}
+
 func (h *history) check(final engine.TxState) {
 	time.Sleep(3 * time.Minute)
 	h.w.settle() // nothing may arrive after the end and spoil the result
 	tx := h.tx()
-	if h.limits != nil {
-		days := map[string]int{}
-		for _, r := range h.mem.usage {
-			days[r.Day]++
-		}
-		for day, n := range days {
-			if n > h.limits["a"][0].Runs {
-				h.fatal("%d runs on %s, more than the limit of %d", n, day, h.limits["a"][0].Runs)
-			}
-		}
-	}
 	effects := 0
 	for i := range tx.Operations {
 		op := &tx.Operations[i]
