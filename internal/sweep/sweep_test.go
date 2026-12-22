@@ -686,3 +686,50 @@ func TestMissingAgain(t *testing.T) {
 		t.Errorf("%+v", f)
 	}
 }
+
+// A duplicate that one operation's check found is the same thing in the list
+// that another operation reads first: one finding, not two.
+func TestDuplicateInASharedList(t *testing.T) {
+	w := newWorldWith(t, catalogYAML+`  server.clone:
+    effect: compensatable
+    input: { required: [name], properties: { name: { type: string } } }
+    request: { method: POST, url: CLOUD/clone, json: { name: "${input.name}" } }
+    output: { id: "${response.id}" }
+    check: { operation: server.find, input: { name: "${input.name}" }, found: output.id, settle: 1m }
+    compensate: { operation: server.delete, input: { id: "${output.id}" } }
+    inventory: { operation: server.list, items: output.items, id: id }
+`)
+	w.record("srv_1", "a", engine.OpSucceeded, engine.Completed)
+	w.cloud.add("srv_0", "a") // what the check finds first
+	w.cloud.add("srv_1", "a")
+	opened := 0
+	for range 3 {
+		opened += w.sw.Pass(context.Background()).Opened
+		w.now = w.now.Add(2 * time.Minute)
+	}
+	list, _, err := w.st.Findings(store.FindingFilter{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	list = slices.DeleteFunc(list, func(f store.Finding) bool { return f.State == "gone" })
+	if opened != 1 || len(list) != 1 || list[0].Kind != "duplicate" || list[0].ResourceID != "srv_0" {
+		t.Errorf("want one duplicate srv_0, opened %d: %+v", opened, list)
+	}
+}
+
+// When the check finds what another record of makegood's has, it says nothing
+// about this one: a missing finding stays as it was.
+func TestMissingStaysWhenTheNameIsReused(t *testing.T) {
+	w := newWorld(t)
+	w.record("srv_100", "x", engine.OpSucceeded, engine.Completed)
+	w.twice()
+	if f := w.findings()["srv_100"]; f.Kind != "missing" || f.State != "open" {
+		t.Fatalf("deleted, but %+v", f)
+	}
+	w.record("srv_200", "x", engine.OpSucceeded, engine.Completed)
+	w.cloud.add("srv_200", "x")
+	w.twice()
+	if f := w.findings()["srv_100"]; f.Kind != "missing" || f.State != "open" {
+		t.Errorf("the name came back with another ID, and %+v", f)
+	}
+}

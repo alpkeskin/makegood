@@ -202,6 +202,7 @@ func (s *Sweeper) recheck(ctx context.Context, r *Report, d *catalog.Definition,
 		}
 		kind, id, other := recheck(res.State, res.ID, out.Found, catalog.FoundValue(op, out.Output))
 		made := func(time.Time) []string { return nil }
+		theirs := false
 		if kind == "duplicate" || kind == "still_there" {
 			open, err := s.unsettled(names)
 			if err != nil {
@@ -212,16 +213,20 @@ func (s *Sweeper) recheck(ctx context.Context, r *Report, d *catalog.Definition,
 				return dups, err
 			}
 			if kind == "duplicate" && recorded || kind == "still_there" && live {
-				kind = "" // it belongs to another operation of makegood's
+				// It belongs to another operation of makegood's. The check showed that one,
+				// which says nothing about whether this one is still there.
+				kind, theirs = "", kind == "duplicate"
 			}
 			input := texts(decode(call.Input))
 			made = func(first time.Time) []string {
 				return maybeMade(open, first, func(o liveInput) bool { return maps.Equal(texts(o.input), input) })
 			}
 		}
-		if kind == "" {
+		switch {
+		case theirs:
+		case kind == "":
 			err = s.st.Gone([]string{"missing", "still_there"}, d.Name, res.ID, now)
-		} else {
+		default:
 			f := store.Finding{Kind: kind, Operation: d.Name, ResourceID: id, OtherID: other, TransactionID: tx.ID, OperationID: op.ID}
 			err = s.report(r, current, f, made, now, 0, settle)
 		}
@@ -252,6 +257,7 @@ func (s *Sweeper) recheck(ctx context.Context, r *Report, d *catalog.Definition,
 // Makers lists the operations that may have made what this one makes: those
 // like it in the catalog, and those the catalog no longer has, since they may
 // have been renamed.
+// shortcut: a removed operation of another service also counts, so an ID they share is not reported and cannot be undone, and its open work holds findings back; narrow it only where the undo guard keeps every name
 func Makers(st *store.Store, c *catalog.Catalog, name string) ([]string, error) {
 	out := c.Siblings(name)
 	all, err := st.MakerNames()
@@ -411,8 +417,9 @@ func (s *Sweeper) inventory(ctx context.Context, r *Report, d *catalog.Definitio
 				f.Kind, f.OtherID, f.TransactionID, f.OperationID = "duplicate", m.id, m.tx, m.op
 			}
 		}
-		if i := slices.IndexFunc(current[id], func(old store.Finding) bool { return old.Kind == "duplicate" && old.Operation == d.Name }); i >= 0 && f.Kind == "unknown" {
-			f = current[id][i] // a check found it
+		// A check found it, maybe the check of another operation that reads this list.
+		if i := slices.IndexFunc(current[id], func(old store.Finding) bool { return old.Kind == "duplicate" }); i >= 0 && f.Kind == "unknown" {
+			f = current[id][i]
 		}
 		seen[f.Kind] = append(seen[f.Kind], id)
 		made := func(first time.Time) []string {

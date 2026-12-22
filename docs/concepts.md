@@ -98,6 +98,7 @@ The first two need only a `check`. Unknown needs an [`inventory`](catalog.md#inv
 - An undo that failed, or after which the thing is still there, opens the finding again.
 - Nothing new is reported as left over while an operation that is not settled may have made it: its outcome is open, or its reply lacked the ID. The run then names the transactions to settle. An operation that was sent after sweep first saw the thing holds it back only if it asked for the same.
 - A thing that makegood has a live record of is never offered for undo.
+- An operation that was removed from the catalog may have been renamed, so its records count for every operation that sweep looks at. Until they are erased, a thing that has the same ID as one of them is not reported, and an operation of it that is not settled holds new findings back.
 
 ## When a person is needed
 
