@@ -44,6 +44,9 @@ var ErrStopNotSaved = errors.New("the stop could not be saved")
 var ErrNotCounted = errors.New("the client is stopped, but its calls in progress could not be counted")
 
 type Runner struct {
+	// Limits are the daily limits by client. Set them before Run.
+	Limits map[string][]engine.Limit
+
 	store Store
 	exec  executor.Executor
 	now   func() time.Time
@@ -321,16 +324,13 @@ func (r *Runner) Do(id string, change func(*engine.Transaction) error) (tx *engi
 			}
 		}
 		err = r.advance(tx, r.store.Save)
-		var taken *store.UniqueTaken
-		if errors.As(err, &taken) && refused[taken.OperationID] == "" {
-			// The value became known only now. That operation fails, and the
-			// change we were asked to make is still saved.
+		if opID := refusedOperation(err); opID != "" && refused[opID] == "" {
 			before, loadErr := r.store.Load(id)
 			if loadErr != nil {
 				return nil, loadErr
 			}
-			if op := before.Op(taken.OperationID); op != nil && op.State == engine.OpPending && !op.Prepared {
-				refused[taken.OperationID] = err.Error()
+			if op := before.Op(opID); op != nil && failsAlone(op, err) {
+				refused[opID] = err.Error()
 				continue
 			}
 		}
@@ -339,6 +339,31 @@ func (r *Runner) Do(id string, change func(*engine.Transaction) error) (tx *engi
 		}
 		return tx, nil
 	}
+}
+
+// refusedOperation names the operation that must not start, or "" when err is
+// about something else.
+func refusedOperation(err error) string {
+	var taken *store.UniqueTaken
+	var over *engine.LimitReached
+	switch {
+	case errors.As(err, &taken):
+		return taken.OperationID
+	case errors.As(err, &over):
+		return over.OperationID
+	}
+	return ""
+}
+
+// failsAlone reports whether a refused operation, as it was before the change,
+// had been accepted earlier. Then it fails, and the change we were asked to make
+// is still saved. Otherwise the change itself asked for it, and is refused.
+func failsAlone(op *engine.Operation, err error) bool {
+	var over *engine.LimitReached
+	if errors.As(err, &over) {
+		return op.State == engine.OpPending || op.State == engine.OpAwaitingApproval
+	}
+	return op.State == engine.OpPending && !op.Prepared // the value became known only now
 }
 
 // guard turns a broken rule into an error for one transaction. Nothing has been
@@ -357,7 +382,11 @@ func (r *Runner) advance(tx *engine.Transaction, save saveFunc) error {
 	if r.stopping {
 		return r.save(tx, r.now(), save) // the next process decides what follows
 	}
-	plan := engine.Decide(tx, r.now(), catalog.Prepare)
+	now := r.now()
+	plan := engine.Decide(tx, now, catalog.Prepare)
+	if err := r.reserve(tx, plan, now); err != nil {
+		return err
+	}
 	if err := r.save(tx, plan.WakeAt, save); err != nil {
 		return err
 	}
@@ -375,6 +404,37 @@ func (r *Runner) advance(tx *engine.Transaction, save saveFunc) error {
 			}
 			r.record(id, start, res)
 		})
+	}
+	return nil
+}
+
+// reserve tells the save what to take from the daily limits of the client: only
+// for first sends, so that nothing else can be refused.
+func (r *Runner) reserve(tx *engine.Transaction, plan engine.Plan, now time.Time) error {
+	tx.Reservations = nil
+	limits := r.Limits[tx.Owner]
+	if limits == nil {
+		return nil
+	}
+	add := func(opID string, askOnly bool) error {
+		res, err := engine.Reserve(limits, tx.Owner, tx.Op(opID), now)
+		if res != nil {
+			res.AskOnly = askOnly
+			tx.Reservations = append(tx.Reservations, *res)
+		}
+		return err
+	}
+	for _, start := range plan.Start {
+		if start.First {
+			if err := add(start.OperationID, false); err != nil {
+				return err
+			}
+		}
+	}
+	for _, opID := range plan.Asked {
+		if err := add(opID, true); err != nil {
+			return err
+		}
 	}
 	return nil
 }

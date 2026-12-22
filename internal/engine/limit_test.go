@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -49,6 +50,20 @@ func TestReserve(t *testing.T) {
 		if want := "the daily limit for input.amount needs a number of 0 or more in that field"; over.Message != want {
 			t.Errorf("%s: %q", input, over.Message)
 		}
+	}
+
+	list := func(n int) string { return `{"amount":[[1],[` + strings.Repeat("1,", n-2) + `1]]}` }
+	if r, err := reserve(list(1000)); err != nil || r.Amounts["input.amount"] != "1000" {
+		t.Errorf("1000 amounts: %+v, %v", r, err)
+	}
+	var many *LimitReached
+	if r, err := reserve(list(1001)); r != nil || !errors.As(err, &many) || many.OperationID != "a" ||
+		many.Message != "the daily limit for input.amount cannot add up more than 1000 amounts in that field" {
+		t.Errorf("1001 amounts: %+v, %v", r, err)
+	}
+	// It stops at the cap: what comes after it is not even looked at.
+	if _, err := reserve(strings.Replace(list(1001), "1]]", `1,"x"]]`, 1)); !errors.As(err, &many) || !strings.Contains(many.Message, "more than 1000") {
+		t.Errorf("text after 1001 amounts: %v", err)
 	}
 
 	// A list in the middle of the path.
@@ -135,6 +150,14 @@ func TestFirstAndAsked(t *testing.T) {
 	first(s.wantKind("a", false, true), "a", false).reply("a", found)
 	first(s, "b", true).reply("b", rejected)
 	first(s.wantKind("a", true, false), "a", false)
+
+	// Nor is the send after a check that found nothing, or after a person said so.
+	s = submit(t, Options{}, op("a", checked())).reply("a", unknown).reply("a", notFound)
+	s.after(2*time.Minute).wantKind("a", false, true).reply("a", notFound).wantOp("a", OpRetryWait).after(time.Minute)
+	first(s.wantKind("a", false, false), "a", false)
+	s = submit(t, Options{}, op("a", plain())).reply("a", unknown).want(RequiresAttention)
+	s.do(Resolve(s.tx, "a", ResolvedNotApplied, nil, "op", s.now)).after(time.Minute)
+	first(s.wantKind("a", false, false), "a", false)
 
 	// Nor is the send that settles an unknown outcome while undoing.
 	s = submit(t, Options{}, op("a", keyed())).reply("a", unknown).hold("ann").after(time.Minute)

@@ -187,6 +187,7 @@ func serve(ctx context.Context, path string, errOut io.Writer) error {
 	if err != nil {
 		return err
 	}
+	run.Limits = cfg.limits()
 	people, err := notify.New(st, channels, time.Now, log)
 	if err != nil {
 		return err

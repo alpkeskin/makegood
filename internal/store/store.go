@@ -228,6 +228,9 @@ func (s *Store) write(tx *engine.Transaction, events []engine.Event, due time.Ti
 	if err := writeUnique(q, tx); err != nil {
 		return err
 	}
+	if err := writeUsage(q, tx); err != nil {
+		return err
+	}
 	if err := writeEvents(q, tx, events); err != nil {
 		return err
 	}
@@ -235,6 +238,7 @@ func (s *Store) write(tx *engine.Transaction, events []engine.Event, due time.Ti
 		return err
 	}
 	tx.Version++
+	tx.Reservations = nil
 	return nil
 }
 

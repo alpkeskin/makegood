@@ -49,6 +49,10 @@ func (e *LimitReached) Error() string { return e.Message }
 // no longer counts.
 func (o *Operation) FreesLimit() bool { return o.State == OpFailed }
 
+// maxAmounts bounds how many numbers of one field are added up: it happens while
+// every other transaction waits.
+const maxAmounts = 1000
+
 // Reserve reads from the operation what it takes from the limits that match it.
 // It returns nil when none does.
 func Reserve(limits []Limit, client string, op *Operation, now time.Time) (*Reservation, error) {
@@ -70,7 +74,11 @@ func Reserve(limits []Limit, client string, op *Operation, now time.Time) (*Rese
 	decoded := d.Decode(&input) == nil
 	slices.Sort(fields)
 	for _, field := range slices.Compact(fields) {
-		sum, ok := amount(input, strings.Split(field, ".")[1:])
+		left := maxAmounts
+		sum, ok := amount(input, strings.Split(field, ".")[1:], &left)
+		if left < 0 {
+			return nil, &LimitReached{op.ID, fmt.Sprintf("the daily limit for %s cannot add up more than %d amounts in that field", field, maxAmounts)}
+		}
 		if !decoded || !ok {
 			return nil, &LimitReached{op.ID, "the daily limit for " + field + " needs a number of 0 or more in that field"}
 		}
@@ -80,11 +88,12 @@ func Reserve(limits []Limit, client string, op *Operation, now time.Time) (*Rese
 }
 
 // amount adds up the numbers at a path, over all items of any list on the way.
-func amount(v any, path []string) (*big.Rat, bool) {
+// It gives up when left, the numbers it may still read, falls below 0.
+func amount(v any, path []string, left *int) (*big.Rat, bool) {
 	if list, ok := v.([]any); ok {
 		sum := new(big.Rat)
 		for _, item := range list {
-			n, ok := amount(item, path)
+			n, ok := amount(item, path, left)
 			if !ok {
 				return nil, false
 			}
@@ -98,7 +107,10 @@ func amount(v any, path []string) (*big.Rat, bool) {
 		if !ok {
 			return nil, false
 		}
-		return amount(child, path[1:])
+		return amount(child, path[1:], left)
+	}
+	if *left--; *left < 0 {
+		return nil, false
 	}
 	n, ok := v.(json.Number)
 	f, err := n.Float64()
