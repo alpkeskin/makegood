@@ -37,6 +37,20 @@ func New(svc *service.Service, auth *service.Auth, n *notify.Notifier, log *slog
 	m.HandleFunc("GET /v1/events", a.events)
 	m.HandleFunc("POST /v1/transactions/{id}/operations", a.run)
 	a.people(m)
+	m.HandleFunc("GET /v1/sweep", a.findings)
+	m.HandleFunc("POST /v1/sweep/run", func(w http.ResponseWriter, r *http.Request) {
+		rep, err := svc.SweepNow(r.Context(), identity(r))
+		a.reply(w, http.StatusOK, rep, err)
+	})
+	m.HandleFunc("POST /v1/sweep/findings/{seq}/{decision}", func(w http.ResponseWriter, r *http.Request) {
+		seq, err := strconv.ParseInt(r.PathValue("seq"), 10, 64)
+		if err != nil {
+			a.fail(w, &service.Error{Code: "finding_not_found", Message: "a finding is a number"})
+			return
+		}
+		f, err := svc.DecideFinding(identity(r), seq, r.PathValue("decision"))
+		a.reply(w, http.StatusOK, f, err)
+	})
 
 	type body struct {
 		AcceptFailed []string        `json:"accept_failed"`
@@ -244,7 +258,7 @@ func statusOf(code string) int {
 		return http.StatusBadRequest
 	case "forbidden":
 		return http.StatusForbidden
-	case "not_found", "transaction_not_found", "operation_not_found", "user_not_found", "channel_not_found":
+	case "not_found", "sweep_off", "finding_not_found", "transaction_not_found", "operation_not_found", "user_not_found", "channel_not_found":
 		return http.StatusNotFound
 	case "too_large":
 		return http.StatusRequestEntityTooLarge
@@ -254,4 +268,20 @@ func statusOf(code string) int {
 		return http.StatusInternalServerError
 	}
 	return http.StatusConflict
+}
+
+func (a *api) findings(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	f := store.FindingFilter{Limit: 100}
+	if v := q.Get("state"); v != "" {
+		f.States = strings.Split(v, ",")
+	}
+	if n, err := strconv.Atoi(q.Get("limit")); err == nil {
+		f.Limit = n
+	}
+	if n, err := strconv.Atoi(q.Get("offset")); err == nil && n >= 0 {
+		f.Offset = n
+	}
+	page, err := a.svc.Findings(identity(r), f)
+	a.reply(w, http.StatusOK, page, err)
 }

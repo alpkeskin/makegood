@@ -31,6 +31,9 @@ Bodies are JSON, up to 1 MiB. Unknown fields are refused.
 | `POST /v1/channels` | operator, admin | Add a Slack channel: `{"name": "#refunds", "url": "https://hooks.slack.com/services/...", "link": "https://makegood.example.com", "operations": ["payment.*"], "remind_after": "4h"}`. The last two are optional |
 | `PATCH /v1/channels/{name}`, `DELETE /v1/channels/{name}` | operator, admin | Change or remove a Slack channel |
 | `POST /v1/channels/{name}/test` | operator, admin | Send a test message |
+| `GET /v1/sweep?state=&limit=&offset=` | not agents | The last [sweep](concepts.md#sweep) and its findings, open ones first. `state` is a comma-separated list of `pending`, `open`, `resolved`, `gone`. Each finding lists the `decisions` it takes. 404 `sweep_off` when sweep is not configured |
+| `POST /v1/sweep/run` | operator, admin | Run sweep now and wait for it |
+| `POST /v1/sweep/findings/{id}/{decision}` | operator, admin | `ignore`, `undo` or `acknowledge`. Undo opens a transaction of the client `sweep`, keyed `sweep-{id}`, that runs the compensation for the found ID; asking twice returns the same one |
 | `GET /metrics` | not agents | Prometheus metrics |
 
 ### Begin

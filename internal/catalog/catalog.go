@@ -70,6 +70,16 @@ type Link struct {
 	Settle    Duration       `yaml:"settle" json:"settle,omitempty"`
 }
 
+// ReplyRule turns a reply that would count as succeeded into Outcome when every
+// field in Present is there, every field in Absent is not, and every field in
+// Equals has its value.
+type ReplyRule struct {
+	Present []string       `yaml:"present" json:"present,omitempty"`
+	Absent  []string       `yaml:"absent" json:"absent,omitempty"`
+	Equals  map[string]any `yaml:"equals" json:"equals,omitempty"`
+	Outcome engine.Outcome `yaml:"outcome" json:"outcome"`
+}
+
 type Idempotency struct {
 	Header string   `yaml:"header" json:"header"`
 	TTL    Duration `yaml:"ttl" json:"ttl"`
@@ -92,10 +102,12 @@ type Definition struct {
 	Tool          *Tool                  `yaml:"tool" json:"tool,omitempty"`
 	Output        map[string]string      `yaml:"output" json:"output,omitempty"`
 	Status        map[int]engine.Outcome `yaml:"status" json:"status,omitempty"`
+	Reply         []ReplyRule            `yaml:"reply" json:"reply,omitempty"`
 	SafeToRepeat  bool                   `yaml:"safe_to_repeat" json:"safe_to_repeat,omitempty"`
 	Idempotency   *Idempotency           `yaml:"idempotency" json:"idempotency,omitempty"`
 	Check         *Link                  `yaml:"check" json:"check,omitempty"`
 	Compensate    *Link                  `yaml:"compensate" json:"compensate,omitempty"`
+	Inventory     *Inventory             `yaml:"inventory" json:"inventory,omitempty"`
 	Unique        string                 `yaml:"unique" json:"unique,omitempty"`
 	ApprovalAbove map[string]float64     `yaml:"approval_above" json:"approval_above,omitempty"`
 	SecondAbove   map[string]float64     `yaml:"second_approval_above" json:"second_approval_above,omitempty"`
@@ -115,13 +127,15 @@ func (c *Catalog) Get(name string) (*Definition, bool) {
 
 func (c *Catalog) Names() []string { return slices.Sorted(maps.Keys(c.ops)) }
 
-// Hidden reports whether an operation exists only to check or compensate others.
+// Hidden reports whether an operation exists only to check, compensate or list
+// for others.
 func (c *Catalog) Hidden(name string) bool {
 	if c.ops[name].Expose {
 		return false
 	}
 	for _, d := range c.ops {
-		if d.Check != nil && d.Check.Operation == name || d.Compensate != nil && d.Compensate.Operation == name {
+		if d.Check != nil && d.Check.Operation == name || d.Compensate != nil && d.Compensate.Operation == name ||
+			d.Inventory != nil && d.Inventory.Operation == name {
 			return true
 		}
 	}
@@ -296,6 +310,11 @@ func (d *Definition) validate() error {
 		case engine.Applied, engine.NotApplied, engine.Rejected, engine.Unknown:
 		default:
 			return fmt.Errorf("status %d: %q is not one of applied, not_applied, rejected, unknown", code, o)
+		}
+	}
+	for i, rule := range d.Reply {
+		if err := rule.validate(); err != nil {
+			return fmt.Errorf("reply %d: %w", i+1, err)
 		}
 	}
 	constants := []any{d.Input, d.Request.JSON, d.Request.Form}
@@ -588,7 +607,7 @@ func (c *Catalog) validateLinks(d *Definition) error {
 			return errors.New("check: settle is needed, the longest time a lost request can still take effect")
 		}
 	}
-	return nil
+	return c.validateInventory(d)
 }
 
 func (d *Definition) schema() (*jsonschema.Resolved, error) {
@@ -648,4 +667,44 @@ func (d *Definition) completeInput(raw json.RawMessage, secret bool) (json.RawMe
 		}
 	}
 	return json.Marshal(exact)
+}
+
+// validate allows only outcomes that make makegood more careful: a rule that
+// turned a failure into a success could cause a duplicate.
+func (r ReplyRule) validate() error {
+	switch r.Outcome {
+	case engine.Rejected, engine.NotApplied, engine.Unknown:
+	default:
+		return fmt.Errorf("outcome %q is not one of rejected, not_applied, unknown", r.Outcome)
+	}
+	if len(r.Present)+len(r.Absent)+len(r.Equals) == 0 {
+		return errors.New("needs at least one field in present, absent or equals, such as ${response.error}")
+	}
+	if err := checkConstants(r.Equals); err != nil {
+		return fmt.Errorf("equals: %w", err)
+	}
+	for name, fields := range map[string][]string{"present": r.Present, "absent": r.Absent, "equals": slices.Sorted(maps.Keys(r.Equals))} {
+		for _, f := range fields {
+			seg, err := segments(f)
+			if err != nil {
+				return err
+			}
+			if len(seg) != 3 || seg[0] != "" || seg[2] != "" {
+				return fmt.Errorf("%s: %q must be one field, such as ${response.error}", name, f)
+			}
+			if seg[1] != "response" && !strings.HasPrefix(seg[1], "response.") {
+				return fmt.Errorf("%s can only use response, not %s", name, seg[1])
+			}
+		}
+	}
+	return nil
+}
+
+// Fields lists the paths a rule looks at, without ${}.
+func (r ReplyRule) Fields() []string {
+	var out []string
+	for _, f := range slices.Concat(r.Present, r.Absent, slices.Sorted(maps.Keys(r.Equals))) {
+		out = append(out, strings.TrimSuffix(strings.TrimPrefix(f, "${"), "}"))
+	}
+	return out
 }

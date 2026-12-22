@@ -16,6 +16,7 @@ import { Route as AppIndexRouteImport } from './routes/_app/index'
 import { Route as AppAuditRouteImport } from './routes/_app/audit'
 import { Route as AppNotificationsRouteImport } from './routes/_app/notifications'
 import { Route as AppPeopleRouteImport } from './routes/_app/people'
+import { Route as AppSweepRouteImport } from './routes/_app/sweep'
 import { Route as AppTransactionsIndexRouteImport } from './routes/_app/transactions.index'
 import { Route as AppTransactionsIdRouteImport } from './routes/_app/transactions.$id'
 
@@ -53,6 +54,11 @@ const AppPeopleRoute = AppPeopleRouteImport.update({
   path: '/people',
   getParentRoute: () => AppRoute,
 } as any)
+const AppSweepRoute = AppSweepRouteImport.update({
+  id: '/sweep',
+  path: '/sweep',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppTransactionsIndexRoute = AppTransactionsIndexRouteImport.update({
   id: '/transactions/',
   path: '/transactions/',
@@ -71,6 +77,7 @@ export interface FileRoutesByFullPath {
   '/audit': typeof AppAuditRoute
   '/notifications': typeof AppNotificationsRoute
   '/people': typeof AppPeopleRoute
+  '/sweep': typeof AppSweepRoute
   '/transactions/$id': typeof AppTransactionsIdRoute
   '/transactions/': typeof AppTransactionsIndexRoute
 }
@@ -80,6 +87,7 @@ export interface FileRoutesByTo {
   '/audit': typeof AppAuditRoute
   '/notifications': typeof AppNotificationsRoute
   '/people': typeof AppPeopleRoute
+  '/sweep': typeof AppSweepRoute
   '/': typeof AppIndexRoute
   '/transactions/$id': typeof AppTransactionsIdRoute
   '/transactions': typeof AppTransactionsIndexRoute
@@ -92,6 +100,7 @@ export interface FileRoutesById {
   '/_app/audit': typeof AppAuditRoute
   '/_app/notifications': typeof AppNotificationsRoute
   '/_app/people': typeof AppPeopleRoute
+  '/_app/sweep': typeof AppSweepRoute
   '/_app/': typeof AppIndexRoute
   '/_app/transactions/$id': typeof AppTransactionsIdRoute
   '/_app/transactions/': typeof AppTransactionsIndexRoute
@@ -105,6 +114,7 @@ export interface FileRouteTypes {
     | '/audit'
     | '/notifications'
     | '/people'
+    | '/sweep'
     | '/transactions/$id'
     | '/transactions/'
   fileRoutesByTo: FileRoutesByTo
@@ -114,6 +124,7 @@ export interface FileRouteTypes {
     | '/audit'
     | '/notifications'
     | '/people'
+    | '/sweep'
     | '/'
     | '/transactions/$id'
     | '/transactions'
@@ -125,6 +136,7 @@ export interface FileRouteTypes {
     | '/_app/audit'
     | '/_app/notifications'
     | '/_app/people'
+    | '/_app/sweep'
     | '/_app/'
     | '/_app/transactions/$id'
     | '/_app/transactions/'
@@ -187,6 +199,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppPeopleRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/sweep': {
+      id: '/_app/sweep'
+      path: '/sweep'
+      fullPath: '/sweep'
+      preLoaderRoute: typeof AppSweepRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/transactions/': {
       id: '/_app/transactions/'
       path: '/transactions'
@@ -208,6 +227,7 @@ interface AppRouteChildren {
   AppAuditRoute: typeof AppAuditRoute
   AppNotificationsRoute: typeof AppNotificationsRoute
   AppPeopleRoute: typeof AppPeopleRoute
+  AppSweepRoute: typeof AppSweepRoute
   AppIndexRoute: typeof AppIndexRoute
   AppTransactionsIdRoute: typeof AppTransactionsIdRoute
   AppTransactionsIndexRoute: typeof AppTransactionsIndexRoute
@@ -217,6 +237,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppAuditRoute: AppAuditRoute,
   AppNotificationsRoute: AppNotificationsRoute,
   AppPeopleRoute: AppPeopleRoute,
+  AppSweepRoute: AppSweepRoute,
   AppIndexRoute: AppIndexRoute,
   AppTransactionsIdRoute: AppTransactionsIdRoute,
   AppTransactionsIndexRoute: AppTransactionsIndexRoute,

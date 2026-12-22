@@ -27,6 +27,7 @@ import (
 	"github.com/alpkeskin/makegood/internal/runner"
 	"github.com/alpkeskin/makegood/internal/service"
 	"github.com/alpkeskin/makegood/internal/store"
+	"github.com/alpkeskin/makegood/internal/sweep"
 	"github.com/alpkeskin/makegood/internal/web"
 	"github.com/alpkeskin/makegood/ui"
 )
@@ -185,6 +186,11 @@ func serve(ctx context.Context, path string, errOut io.Writer) error {
 		return err
 	}
 	svc := service.New(st, run, c, time.Now)
+	var sw *sweep.Sweeper
+	if cfg.Sweep != nil {
+		sw = sweep.New(st, c, calls, sweep.Config{Every: cfg.Sweep.Every, Limit: cfg.Sweep.Limit}, time.Now, log)
+		svc.Sweep = sw
+	}
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", auth.Require(mcp.New(svc, version(), log)))
 	mux.Handle("/v1/", auth.RequireAny(api.New(svc, auth, people, log)))
@@ -208,11 +214,20 @@ func serve(ctx context.Context, path string, errOut io.Writer) error {
 	var helpers sync.WaitGroup
 	helpers.Go(func() { people.Run(runCtx) })
 	helpers.Go(func() { cleanUp(runCtx, st, cfg.RetentionDays, log) })
+	if sw != nil {
+		helpers.Go(func() { sw.Run(runCtx) })
+	}
 	go func() { served <- srv.Serve(l) }()
 	log.Info("makegood is ready", "address", l.Addr().String(), "version", version())
 
 	select {
 	case err = <-served:
+	case <-st.Lost():
+		log.Error("lost the database lock; stopping so another process can take over")
+		err = errors.New("lost the database lock; stopping so another process can take over")
+		limit, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(limit)
 	case <-ctx.Done():
 		log.Info("stopping; waiting for calls in progress")
 		limit, cancel := context.WithTimeout(context.Background(), 10*time.Second)

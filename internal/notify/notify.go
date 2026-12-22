@@ -53,8 +53,20 @@ type Question struct {
 
 type Message struct {
 	ID        string     `json:"id"`
-	Type      string     `json:"type"` // questions, reminder or test
+	Type      string     `json:"type"` // questions, reminder, findings or test
 	Questions []Question `json:"questions"`
+	Findings  []Finding  `json:"findings,omitempty"`
+}
+
+// Finding is a difference that sweep found between makegood's records and a
+// service.
+type Finding struct {
+	Kind          string `json:"kind"` // still_there, missing, unknown or duplicate
+	Operation     string `json:"operation"`
+	ResourceID    string `json:"resource_id"`
+	OtherID       string `json:"other_id,omitempty"`
+	TransactionID string `json:"transaction_id,omitempty"`
+	Link          string `json:"link"`
 }
 
 type channel struct {
@@ -182,6 +194,9 @@ func (n *Notifier) pass(ctx context.Context, c *channel) error {
 		}
 	}
 	c.pos = pos
+	if !n.findings(ctx, c) {
+		return nil
+	}
 
 	if c.RemindAfter <= 0 || now.Sub(c.looked) < lookOld {
 		return nil
@@ -199,6 +214,35 @@ func (n *Notifier) pass(ctx context.Context, c *channel) error {
 	}
 	c.looked = now
 	return nil
+}
+
+// findings sends the findings of sweep that opened since the last time. It
+// reports false when sending failed.
+func (n *Notifier) findings(ctx context.Context, c *channel) bool {
+	list, err := n.store.FindingsAfter(c.cursor.FindingSeq, perPass)
+	if err != nil || len(list) == 0 {
+		if err != nil {
+			n.log.Error("notifications", "channel", c.Name, "error", err)
+		}
+		return err == nil
+	}
+	var out []Finding
+	for _, f := range list {
+		if f.State == "open" && (len(c.Operations) == 0 || service.Matches(c.Operations, f.Operation)) {
+			out = append(out, Finding{Kind: f.Kind, Operation: f.Operation, ResourceID: service.Clean(f.ResourceID),
+				OtherID: service.Clean(f.OtherID), TransactionID: f.TransactionID, Link: c.Link + "/sweep"})
+		}
+	}
+	next := c.cursor
+	next.FindingSeq = list[len(list)-1].OpenSeq
+	if len(out) == 0 {
+		if err := n.keep(c, next); err != nil {
+			n.log.Error("notifications", "channel", c.Name, "error", err)
+			return false
+		}
+		return true
+	}
+	return n.deliver(ctx, c, Message{Type: "findings", Findings: out}, next)
 }
 
 // read collects what was asked after an event. It stops early when that is

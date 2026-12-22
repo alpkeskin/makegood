@@ -46,6 +46,7 @@ type Service struct {
 	catalog *catalog.Catalog
 	now     func() time.Time
 	MaxWait time.Duration // how long Run waits for an operation to finish
+	Sweep   Sweeper       // nil when sweep is off
 }
 
 func New(s *store.Store, r *runner.Runner, c *catalog.Catalog, now func() time.Time) *Service {

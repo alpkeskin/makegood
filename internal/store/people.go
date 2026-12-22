@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -53,12 +54,12 @@ func (s *Store) SaveUser(u *User, note *AuditEntry) error {
 	if err != nil {
 		return err
 	}
-	return s.noted(note, `INSERT INTO users (name, data) VALUES (?, ?) ON CONFLICT DO UPDATE SET data = excluded.data`, u.Name, string(data))
+	return s.noted(note, `INSERT INTO users (name, data) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET data = excluded.data`, u.Name, string(data))
 }
 
 // noted makes a change together with its record in the audit log.
 func (s *Store) noted(note *AuditEntry, query string, args ...any) error {
-	q, err := s.db.Begin()
+	q, err := s.begin()
 	if err != nil {
 		return err
 	}
@@ -87,7 +88,7 @@ type AuditEntry struct {
 	Data          map[string]any `json:"data,omitempty"`
 }
 
-func writeAudit(q *sql.Tx, e AuditEntry) error {
+func writeAudit(q dbtx, e AuditEntry) error {
 	data, err := json.Marshal(e.Data)
 	if err != nil {
 		return err
@@ -119,9 +120,9 @@ func (s *Store) AuditLog(f AuditFilter) (out []AuditEntry, total int, err error)
 		}
 		return t.UnixMilli()
 	}
-	const where = ` FROM audit WHERE (?1 = '' OR actor = ?1) AND (?2 = 0 OR type IN (SELECT value FROM json_each(?3)))
-		AND (?4 = '' OR instr(lower(task), lower(?4)) OR instr(transaction_id, lower(?4)) OR instr(lower(operation), lower(?4)))
-		AND (?5 = 0 OR time >= ?5) AND (?6 = 0 OR time < ?6) AND (?7 OR transaction_id <> '')`
+	where := ` FROM audit WHERE (?1 = '' OR actor = ?1) AND (?2 = 0 OR type IN (` + fmt.Sprintf(s.db.d.stmt("jsonList"), "?3") + `))
+		AND (?4 = '' OR instr(lower(task), lower(?4)) > 0 OR instr(transaction_id, lower(?4)) > 0 OR instr(lower(operation), lower(?4)) > 0)
+		AND (CAST(?5 AS BIGINT) = 0 OR time >= ?5) AND (CAST(?6 AS BIGINT) = 0 OR time < ?6) AND (?7 OR transaction_id <> '')`
 	args := []any{f.By, len(f.Types), string(types), f.Search, ms(f.Since), ms(f.Until), f.Accounts}
 	if err := s.db.QueryRow(`SELECT count(*)`+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
@@ -181,20 +182,34 @@ func (s *Store) SaveChannel(c Channel, note AuditEntry) error {
 	if err != nil {
 		return err
 	}
-	return s.noted(&note, `INSERT INTO channels (name, data) VALUES (?, ?) ON CONFLICT DO UPDATE SET data = excluded.data`, c.Name, string(data))
+	return s.noted(&note, `INSERT INTO channels (name, data) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET data = excluded.data`, c.Name, string(data))
 }
 
 // RemoveChannel also forgets how far it had read, so that a new one with the
 // same name starts afresh.
 func (s *Store) RemoveChannel(name string, note AuditEntry) error {
-	return s.noted(&note, `DELETE FROM channels WHERE name = ?1; DELETE FROM cursors WHERE name = ?1`, name)
+	q, err := s.begin()
+	if err != nil {
+		return err
+	}
+	defer q.Rollback()
+	for _, query := range []string{`DELETE FROM channels WHERE name = ?`, `DELETE FROM cursors WHERE name = ?`} {
+		if _, err := q.Exec(query, name); err != nil {
+			return err
+		}
+	}
+	if err := writeAudit(q, note); err != nil {
+		return err
+	}
+	return q.Commit()
 }
 
 // Cursor is how far a notification channel has read the events, and how it went.
 type Cursor struct {
 	Name        string    `json:"-"`
 	Seq         int64     `json:"seq"`
-	Attempts    int       `json:"attempts,omitempty"` // failed ones for the next message
+	FindingSeq  int64     `json:"finding_seq,omitempty"` // how far it has read the findings of sweep, in the order they opened
+	Attempts    int       `json:"attempts,omitempty"`    // failed ones for the next message
 	NextAt      time.Time `json:"next_at,omitzero"`
 	Error       string    `json:"error,omitempty"`
 	DeliveredAt time.Time `json:"delivered_at,omitzero"`
@@ -213,7 +228,10 @@ func (s *Store) Cursor(name string) (Cursor, error) {
 	if !errors.Is(err, sql.ErrNoRows) {
 		return c, err
 	}
-	if err := s.db.QueryRow(`SELECT coalesce(max(seq), 0) FROM sqlite_sequence WHERE name = 'events'`).Scan(&c.Seq); err != nil {
+	if err := s.db.QueryRow(s.db.d.stmt("lastEventSeq")).Scan(&c.Seq); err != nil {
+		return c, err
+	}
+	if err := s.db.QueryRow(`SELECT coalesce(max(open_seq), 0) FROM findings`).Scan(&c.FindingSeq); err != nil {
 		return c, err
 	}
 	return c, s.SaveCursor(c)
@@ -224,8 +242,7 @@ func (s *Store) SaveCursor(c Cursor) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Exec(`INSERT INTO cursors (name, data) VALUES (?, ?) ON CONFLICT DO UPDATE SET data = excluded.data`, c.Name, string(data))
-	return err
+	return s.one(`INSERT INTO cursors (name, data) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET data = excluded.data`, c.Name, string(data))
 }
 
 // Erase removes the details of up to limit transactions that finished before a
@@ -233,7 +250,7 @@ func (s *Store) SaveCursor(c Cursor) error {
 // values held by "unique" stay, so that nothing can run a second time because
 // its record was cleaned up.
 func (s *Store) Erase(before, now time.Time, limit int) (int, error) {
-	q, err := s.db.Begin()
+	q, err := s.begin()
 	if err != nil {
 		return 0, err
 	}
@@ -244,7 +261,7 @@ func (s *Store) Erase(before, now time.Time, limit int) (int, error) {
 		err := row.Scan(&id)
 		ids = append(ids, id)
 		return err
-	}, `SELECT id FROM transactions WHERE final = 1 AND erased = 0 AND julianday(data ->> '$.completed_at') < julianday(?) ORDER BY id LIMIT ?`,
+	}, s.db.d.stmt("erasable"),
 		before.UTC().Format(time.RFC3339Nano), limit); err != nil {
 		return 0, err
 	}
@@ -254,7 +271,7 @@ func (s *Store) Erase(before, now time.Time, limit int) (int, error) {
 			`DELETE FROM operations WHERE transaction_id = ?1`,
 			`DELETE FROM events WHERE transaction_id = ?1`,
 			`UPDATE transactions SET erased = 1, version = version + 1, last_hash = '',
-				data = json_set(json_remove(data, '$.metadata', '$.reason', '$.held_reason', '$.accept_failed'), '$.erased_at', ?2) WHERE id = ?1`,
+				data = ` + s.db.d.stmt("eraseData") + ` WHERE id = ?1`,
 		} {
 			args := []any{id, now.UTC().Format(time.RFC3339Nano)}
 			if query[0] == 'D' {
@@ -271,7 +288,7 @@ func (s *Store) Erase(before, now time.Time, limit int) (int, error) {
 // WaitingSince is when the oldest question to a person came up; zero for none.
 func (s *Store) WaitingSince() (time.Time, error) {
 	var at sql.NullString
-	err := s.db.QueryRow(`SELECT min(data ->> '$.waiting_since') FROM transactions WHERE final = 0 AND state IN ('WAITING', 'REQUIRES_ATTENTION')`).Scan(&at)
+	err := s.db.QueryRow(s.db.d.stmt("waitingSince")).Scan(&at)
 	if err != nil || !at.Valid {
 		return time.Time{}, err
 	}

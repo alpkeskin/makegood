@@ -212,3 +212,11 @@ func TestToolOfAProgram(t *testing.T) {
 		t.Errorf("%d tools, %v", len(tools), err)
 	}
 }
+
+func TestToolReplyRule(t *testing.T) {
+	d, _ := toolDef(t, "json", nil)
+	d.Reply = []catalog.ReplyRule{{Present: []string{"${response.id}"}, Outcome: engine.Rejected}}
+	if r := do(d, `{}`); r.Outcome != engine.Rejected {
+		t.Fatalf("%+v", r)
+	}
+}

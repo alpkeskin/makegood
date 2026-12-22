@@ -168,6 +168,38 @@ export type SlackChange = {
   remind_after?: string
 }
 
+export type FindingKind = "still_there" | "missing" | "unknown" | "duplicate"
+export type FindingDecision = "undo" | "ignore" | "acknowledge"
+
+/** A difference that sweep found between makegood's records and a service. */
+export type Finding = {
+  id: number
+  kind: FindingKind
+  operation: string
+  resource_id: string
+  /** For a duplicate: the one makegood recorded. */
+  other_id?: string
+  transaction_id?: string
+  operation_id?: string
+  state: "pending" | "open" | "resolved" | "gone"
+  first_seen: string
+  last_seen: string
+  decision?: FindingDecision
+  decided_by?: string
+  decided_at?: string
+  undo_transaction?: string
+  can_undo: boolean
+  /** What may be decided now; empty once decided. */
+  decisions: FindingDecision[]
+}
+export type SweepReport = {
+  at?: string
+  checked: number
+  listed: number
+  opened: number
+  errors?: string[]
+}
+
 /** A refusal by makegood, or status 0 when it cannot be reached. */
 export class ApiError extends Error {
   status: number
@@ -252,6 +284,15 @@ export const api = {
       after = page.next
     }
   },
+
+  sweep: (ask: { state?: string; limit: number; offset?: number }) =>
+    request<{ last: SweepReport; findings: Finding[]; total: number }>(
+      "GET",
+      `/v1/sweep?${query(ask)}`
+    ),
+  sweepNow: () => request<SweepReport>("POST", "/v1/sweep/run"),
+  decideFinding: (id: number, decision: FindingDecision) =>
+    request<Finding>("POST", `/v1/sweep/findings/${id}/${decision}`),
 
   audit: (ask: AuditFilter & { limit: number; offset?: number }) =>
     request<{ entries: AuditEntry[]; total: number; people: string[] }>(

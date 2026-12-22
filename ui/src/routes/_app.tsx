@@ -11,6 +11,7 @@ import {
   ChevronsUpDown,
   Inbox,
   Rows3,
+  ScanSearch,
   ScrollText,
   Users,
 } from "lucide-react"
@@ -123,6 +124,10 @@ function Sidebar({ session: { name, role } }: { session: Session }) {
         <Link to="/transactions" className={place}>
           <Rows3 aria-hidden="true" />
           Transactions
+        </Link>
+        <Link to="/sweep" className={place}>
+          <ScanSearch aria-hidden="true" />
+          Sweep
         </Link>
         <Link to="/audit" className={place}>
           <ScrollText aria-hidden="true" />

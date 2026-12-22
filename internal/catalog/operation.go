@@ -53,6 +53,7 @@ func (c *Catalog) Operation(id, name string, input json.RawMessage) (engine.Oper
 	s := snapshot{Main: d}
 	if d.Check != nil {
 		s.Check = c.ops[d.Check.Operation]
+		op.IDOutput = strings.TrimPrefix(d.Check.Found, "output.")
 	}
 	if d.Compensate != nil {
 		s.Undo = c.ops[d.Compensate.Operation]
@@ -296,6 +297,9 @@ func CallFor(txID string, op *engine.Operation, start engine.Start) (Call, error
 	}
 	call := Call{Def: def, Input: input, Key: idempotencyKey(txID, op.ID, start.Compensation, run.KeyFrom)}
 	if start.Check {
+		if def.Check == nil {
+			return Call{}, fmt.Errorf("%s had no check when it was accepted", def.Name)
+		}
 		target := s.Check
 		if start.Compensation {
 			target = s.UndoCheck

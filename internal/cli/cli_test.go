@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/alpkeskin/makegood/internal/service"
+
+	"github.com/alpkeskin/makegood/internal/testpg"
 )
 
 type buffer struct {
@@ -126,6 +128,12 @@ func TestBadConfig(t *testing.T) {
 // live starts a server on a free port and returns the config path and a stop.
 func live(t *testing.T, catalog string) (cfg string, logs *buffer, stop func() int) {
 	t.Helper()
+	return liveWith(t, catalog, "")
+}
+
+// liveWith adds lines to the configuration.
+func liveWith(t *testing.T, catalog, extra string) (cfg string, logs *buffer, stop func() int) {
+	t.Helper()
 	dir := t.TempDir()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -134,7 +142,12 @@ func live(t *testing.T, catalog string) (cfg string, logs *buffer, stop func() i
 	addr := l.Addr().String()
 	l.Close()
 	cfg = filepath.Join(dir, "makegood.yaml")
-	write(t, cfg, "listen: "+addr+"\ndatabase: x.db\ncatalog: catalog.yaml\nclients:\n  - { name: bot, role: agent, token: \"file:a.token\" }\n  - { name: ops, role: operator, token: \"file:o.token\" }\n")
+	database := "x.db"
+	if testpg.On() {
+		write(t, filepath.Join(dir, "db.url"), testpg.URL(t))
+		database = "file:db.url"
+	}
+	write(t, cfg, "listen: "+addr+"\ndatabase: "+database+"\ncatalog: catalog.yaml\nclients:\n  - { name: bot, role: agent, token: \"file:a.token\" }\n  - { name: ops, role: operator, token: \"file:o.token\" }\n"+extra)
 	write(t, filepath.Join(dir, "catalog.yaml"), catalog)
 	write(t, filepath.Join(dir, "a.token"), "agent-agent-agent-agent\n")
 	write(t, filepath.Join(dir, "o.token"), "operator-operator-operator\n")

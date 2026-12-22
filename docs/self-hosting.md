@@ -23,6 +23,39 @@ People are not listed here. They have accounts with a password.
 
 Credentials for your APIs come from environment variables named in the catalog. makegood refuses to start when one is missing. Unfinished transactions keep the definitions they were accepted with, so after renaming a variable, keep the old name set as well until they are finished. It never stores, logs or returns their values.
 
+## Postgres
+
+`database` is a SQLite file unless it is a Postgres URL. The password must not be in `makegood.yaml`: give the whole URL with `env:` or `file:`, or leave the password out and set `PGPASSWORD` or a `.pgpass` file.
+
+```yaml
+database: env:MAKEGOOD_DATABASE   # postgres://makegood@db.internal/makegood?sslmode=verify-full
+```
+
+- **One process per schema.** makegood takes a lock in Postgres, and a second process on the same schema refuses to start. If the connection that holds the lock dies, makegood stops at once, so that your service manager can start it again. Every write also checks that no other process has taken over in the meantime. Two processes never write at the same time, which is why this is not yet a way to run several makegood servers side by side.
+- **Rights.** At the first start makegood creates its tables in the schema of the URL (`search_path`, normally `public`). The role needs to be able to create tables there, and later only to read and write them.
+- **`synchronous_commit` must be on**, which is the default. Without it, a crash of Postgres can lose a write that makegood already acted on, and a call could be repeated. makegood refuses to start when it is off.
+- **Backups.** `pg_dump` while makegood runs, or the backups of your Postgres service. The rules under [Backup](#backup) apply the same way.
+
+Moving an existing SQLite database to Postgres is not supported yet.
+
+## Sweep
+
+[Sweep](concepts.md#sweep) compares makegood's records with what the services have. It is off by default, because it calls your services:
+
+```yaml
+sweep:
+  every: 1h      # at least 1m; the first run comes after one interval
+  limit: 500     # optional, how many recorded resources to look up per operation and run
+```
+
+**Before you undo something unknown, check what it is.** An inventory can list things that makegood made but has no ID for, and they show up as unknown. Choose ignore for them. This happens when:
+
+- the operation had no `check` in the catalog when it ran,
+- the details of the transaction were [removed](#removing-old-details) before version 0.3,
+- a person settled the operation without its ID, and the inventory has no `match`.
+
+With more resources than `limit`, each run takes those that were looked up longest ago. Findings are on the **Sweep** page, where operators and admins decide, and go to the [notifications](#notifications). `makegood sweep` runs it now and prints what is open. The name `sweep` is reserved, so no client or person can have it.
+
 ## Web UI
 
 Releases include a page for people at the address in `listen`. People sign in with their name and password and see what waits for them, what agents did, and where it broke. They can approve several steps at once, search and filter all transactions, share a filtered view by its address, and save it as a CSV file. A session lasts 12 hours and is kept in memory, so a restart signs everyone out.
@@ -101,7 +134,7 @@ Every release is also an image for amd64 and arm64, with the web UI. It works in
 
 ```sh
 mkdir makegood
-docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/makegood:/data" ghcr.io/alpkeskin/makegood:v0.2.0 init
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/makegood:/data" ghcr.io/alpkeskin/makegood:v0.3.0 init
 ```
 
 In `makegood/makegood.yaml`, set `listen: 0.0.0.0:7979`, because localhost inside a container cannot be reached from outside. Then start it, here for this machine only:
@@ -109,7 +142,7 @@ In `makegood/makegood.yaml`, set `listen: 0.0.0.0:7979`, because localhost insid
 ```sh
 docker run -d --name makegood --restart unless-stopped --stop-timeout 60 \
   --user "$(id -u):$(id -g)" -v "$PWD/makegood:/data" --env-file credentials \
-  -p 127.0.0.1:7979:7979 ghcr.io/alpkeskin/makegood:v0.2.0
+  -p 127.0.0.1:7979:7979 ghcr.io/alpkeskin/makegood:v0.3.0
 docker exec makegood makegood user add alice --role admin
 ```
 
@@ -157,7 +190,7 @@ spec:
       securityContext: { runAsNonRoot: true, runAsUser: 65532, fsGroup: 65532 }
       containers:
         - name: makegood
-          image: ghcr.io/alpkeskin/makegood:v0.2.0
+          image: ghcr.io/alpkeskin/makegood:v0.3.0
           args: [serve, --config, /etc/makegood/makegood.yaml]
           envFrom: [{ secretRef: { name: makegood } }]
           ports: [{ containerPort: 7979 }]
@@ -221,7 +254,7 @@ notify:
     remind_after: 4h               # optional, again for as long as nobody answers
 ```
 
-A webhook gets JSON: `{"id", "type", "questions": [...]}`, where `type` is `questions`, `reminder` or `test`. Each question has `kind` (`approval` or `decision`), `transaction_id`, `task`, `client`, `operation_id`, `operation`, `approvals`, `reason`, `waiting_since` and `link`; empty ones are left out. With a `secret`, the header `Makegood-Signature: t=TIME,v1=HEX` carries the HMAC-SHA256 of `TIME.BODY`.
+A webhook gets JSON: `{"id", "type", "questions": [...]}`, where `type` is `questions`, `reminder`, `findings` or `test`. Each question has `kind` (`approval` or `decision`), `transaction_id`, `task`, `client`, `operation_id`, `operation`, `approvals`, `reason`, `waiting_since` and `link`; empty ones are left out. A message of type `findings` has `findings` from [sweep](#sweep) instead, each with `kind` (`still_there`, `missing`, `unknown` or `duplicate`), `operation`, `resource_id`, `other_id`, `transaction_id` and `link`. With a `secret`, the header `Makegood-Signature: t=TIME,v1=HEX` carries the HMAC-SHA256 of `TIME.BODY`.
 
 ### Metrics
 
@@ -249,7 +282,7 @@ it removes the details of a transaction that many days after it ended: inputs, o
 
 ## Backup
 
-Stop makegood and copy `makegood.db` together with `makegood.db-wal` if it exists, or take a snapshot of the disk. While makegood runs, other programs cannot open the database.
+For Postgres, see [Postgres](#postgres). For SQLite, stop makegood and copy `makegood.db` together with `makegood.db-wal` if it exists, or take a snapshot of the disk. While makegood runs, other programs cannot open the database.
 
 After restoring an old backup, makegood does not know about calls made since then and could repeat them. Review unfinished transactions on a copy before you start it.
 

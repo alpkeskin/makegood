@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/alpkeskin/makegood/internal/engine"
+	"github.com/alpkeskin/makegood/internal/testpg"
 )
 
 var t0 = time.Date(2026, 1, 1, 0, 0, 0, 123456789, time.UTC)
@@ -18,6 +19,9 @@ var t0 = time.Date(2026, 1, 1, 0, 0, 0, 123456789, time.UTC)
 func open(t *testing.T) (*Store, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "a b?#%.db")
+	if testpg.On() {
+		path = pgURL(t)
+	}
 	s, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -236,7 +240,11 @@ func TestFailedWriteChangesNothing(t *testing.T) {
 	s, _ := open(t)
 	tx := newTx(t, "t1", "", "")
 	must(t, s.Create(tx, tx.TakeEvents(), time.Time{}))
-	_, err := s.db.Exec(`PRAGMA query_only = 1`)
+	stop := `PRAGMA query_only = 1`
+	if s.Dialect() == "postgres" {
+		stop = `ALTER TABLE transactions ADD CONSTRAINT no_writes CHECK (false) NOT VALID`
+	}
+	_, err := s.db.Exec(stop)
 	must(t, err)
 	v := tx.Version
 	if s.Save(tx, nil, time.Time{}) == nil || tx.Version != v {

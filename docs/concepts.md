@@ -25,7 +25,7 @@
 | makegood stopped during the attempt | Unknown |
 | 2xx without a declared output | Succeeded, but a person has to supply the output |
 
-`status` in the catalog changes the meaning of a code for one operation. An operation with `effect: none` can always be tried again, and its missing outputs are simply `null`.
+`status` in the catalog changes the meaning of a code for one operation, and `reply` the meaning of a 2xx that refuses in its body ([Reading the body](catalog.md#reading-the-body)). An operation with `effect: none` can always be tried again, and its missing outputs are simply `null`.
 
 ## How an unknown outcome is settled
 
@@ -33,7 +33,7 @@ In this order:
 
 1. An idempotency key is declared and its `ttl` has not passed: send again with the same key.
 2. `safe_to_repeat: true`: send again.
-3. A `check` is declared: look. If the effect is there, the operation succeeded. If it is not, that counts only after `settle`, because the request may still be on its way.
+3. A `check` is declared: look. If the effect is there, the operation succeeded. If it is not, that counts only after `settle`, because the request may still be on its way, or done but not yet visible to the lookup.
 4. Otherwise the transaction becomes `REQUIRES_ATTENTION` and a person decides.
 
 While a transaction is being undone, step 3 comes first. Sending a request again could cause the very effect that is about to be undone.
@@ -51,13 +51,13 @@ In an interactive transaction the agent sees the failure and decides. It cannot 
 ## Compensation
 
 - Unknown outcomes are settled first.
-- Compensations run one at a time, in reverse order of dependency, latest first. They follow the same rules for retries and unknown outcomes.
+- Compensations run one at a time, in reverse order of dependency, latest first. They follow the same rules for retries and unknown outcomes. A compensation does not have to be `safe_to_repeat`: without a key, a repeat or a check, an unknown outcome of an undo goes to a person.
 - If one fails, the others still run. Set `on_compensation_failure: stop` to stop instead.
 - A failed or missing compensation always ends in `REQUIRES_ATTENTION`, never in `COMPENSATED`.
 
 ## Duplicates
 
-- The same transaction `key` with the same content returns the existing transaction. With different content it is refused. For an interactive transaction the key alone decides, and the settings of the first request stay in force. An agent that lost its context uses this to find its way back.
+- The same transaction `key` with the same content returns the existing transaction. With different content it is refused. For an interactive transaction the key alone decides, and the settings of the first request stay in force. An agent that lost its context uses this to find its way back. The key stays taken after the transaction has ended: an agent that comes back after it was compensated gets it with what was done and undone, and has to choose a new key to start again.
 - The same operation ID returns the recorded result.
 - The same operation with the same input under a new ID is refused, with the earlier result attached, unless `allow_repeat` is set.
 - `unique` in the catalog allows one live or successful run per value across all transactions.
@@ -78,6 +78,27 @@ In an interactive transaction the agent sees the failure and decides. It cannot 
 | `CANCELLED` | Stopped before any effect |
 
 The last five are final.
+
+## Sweep
+
+makegood settles its own attempts. Sweep looks for what slipped past that, by comparing makegood's records with the services at an interval. It is off until you [turn it on](self-hosting.md#sweep).
+
+| Finding | Meaning | A person can |
+|---|---|---|
+| Still there | makegood undid it, but the check still finds it | undo it again, or ignore it |
+| Missing | The records say it exists, but the check does not find it | acknowledge it |
+| Unknown | The service lists it, but makegood has no record of it | undo it, or ignore it |
+| Duplicate | The service has another one for the same request | undo it, or ignore it |
+
+The first two need only a `check`. Unknown needs an [`inventory`](catalog.md#inventory) in the catalog. Duplicates are found by the check when it returns another ID, or by an inventory with `match`.
+
+- **Sweep changes nothing at a service.** It only looks. When a person chooses undo, makegood runs the compensation in a transaction of its own, by the client `sweep`, with the same guarantees as other work. Undo is offered only when the compensation needs nothing but the ID.
+- Something that was just made is left alone until `settle` has passed. What the inventory turns up is reported only when two runs at least `settle` apart have seen it.
+- A finding that is no longer true closes by itself, when a later run sees that.
+- An undo that failed, or after which the thing is still there, opens the finding again.
+- Nothing new is reported as left over while an operation that is not settled may have made it: its outcome is open, or its reply lacked the ID. The run then names the transactions to settle. An operation that was sent after sweep first saw the thing holds it back only if it asked for the same.
+- A thing that makegood has a live record of is never offered for undo.
+- An operation that was removed from the catalog may have been renamed, so its records count for every operation that sweep looks at. Until they are erased, a thing that has the same ID as one of them is not reported, and an operation of it that is not settled holds new findings back.
 
 ## When a person is needed
 

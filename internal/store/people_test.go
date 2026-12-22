@@ -85,3 +85,36 @@ func TestEraseKeepsWhatPreventsARepeat(t *testing.T) {
 		t.Errorf("the unique value is free again: %v", err)
 	}
 }
+
+// The statements that are written twice, once per database.
+func TestStatementsPerDialect(t *testing.T) {
+	s, _ := open(t)
+	tx := newTx(t, "t1", "k1", "")
+	tx.Metadata = map[string]string{"customer": "Acme Ltd"}
+	tx.State, tx.WaitingSince = engine.Waiting, t0
+	must(t, s.Create(tx, tx.TakeEvents(), time.Time{}))
+
+	if list, err := s.List(ListFilter{Search: "acme", Limit: 10}); err != nil || len(list) != 1 {
+		t.Errorf("search in metadata: %v %v", len(list), err)
+	}
+	if since, err := s.WaitingSince(); err != nil || !since.Equal(t0) {
+		t.Errorf("waiting since %v %v", since, err)
+	}
+	c, err := s.Cursor("slack")
+	must(t, err)
+	var last int64
+	must(t, s.db.QueryRow(`SELECT max(seq) FROM events`).Scan(&last))
+	if c.Seq != last || last == 0 {
+		t.Errorf("a new cursor starts at %d, the last event is %d", c.Seq, last)
+	}
+	note := AuditEntry{Time: t0, By: "alice", Type: "channel.removed"}
+	must(t, s.SaveChannel(Channel{Name: "slack"}, note))
+	must(t, s.RemoveChannel("slack", note))
+	entries, total, err := s.AuditLog(AuditFilter{Types: []string{"channel.removed"}, Accounts: true, Limit: 10})
+	if err != nil || total != 2 || len(entries) != 2 {
+		t.Errorf("audit by type: %d %v", total, err)
+	}
+	if _, total, _ = s.AuditLog(AuditFilter{Types: []string{"nothing"}, Accounts: true, Limit: 10}); total != 0 {
+		t.Errorf("type filter ignored: %d", total)
+	}
+}

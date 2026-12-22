@@ -128,9 +128,9 @@ operations:
 
 `server.find` and `server.delete` are described the same way. Services with idempotency keys do not need a check.
 
-Already using MCP servers? `makegood import` turns their tools into a [draft catalog](docs/catalog.md#tools-of-mcp-servers) for you to complete. For GitHub issues there is a [ready-made one](catalogs/github.yaml). The [catalog reference](docs/catalog.md) has every field.
+Already using MCP servers? `makegood import` turns their tools into a [draft catalog](docs/catalog.md#tools-of-mcp-servers) for you to complete. For GitHub issues and WordPress posts there are ready-made ones: [GitHub](catalogs/github.yaml), [WordPress](catalogs/wordpress.yaml). The [catalog reference](docs/catalog.md) has every field.
 
-**2. Start it.** One binary, with SQLite inside:
+**2. Start it.** One binary, with SQLite inside, or [Postgres](docs/self-hosting.md#postgres) if you prefer:
 
 ```sh
 makegood serve

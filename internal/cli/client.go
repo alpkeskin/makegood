@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,10 +15,14 @@ import (
 
 	"github.com/alpkeskin/makegood/internal/service"
 	"github.com/alpkeskin/makegood/internal/store"
+	"github.com/alpkeskin/makegood/internal/sweep"
 )
 
 // remote talks to a running server, which holds the database.
-type remote struct{ url, token string }
+type remote struct {
+	url, token string
+	timeout    time.Duration // a minute when 0
+}
 
 func (r remote) do(method, path string, body, into any) error {
 	var b io.Reader
@@ -33,7 +38,7 @@ func (r remote) do(method, path string, body, into any) error {
 		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+r.token)
-	resp, err := (&http.Client{Timeout: time.Minute}).Do(req)
+	resp, err := (&http.Client{Timeout: cmp.Or(r.timeout, time.Minute)}).Do(req)
 	if err != nil {
 		return fmt.Errorf("no server answers at %s; start it with: makegood serve", r.url)
 	}
@@ -208,4 +213,37 @@ func (r remote) act(out io.Writer, path string, body any, asJSON bool) error {
 	}
 	printTx(out, &tx)
 	return nil
+}
+
+func (r remote) sweep(out io.Writer, asJSON bool) error {
+	r.timeout = time.Hour // it asks every service
+	var report sweep.Report
+	if err := r.do("POST", "/v1/sweep/run", nil, &report); err != nil {
+		return err
+	}
+	var page service.SweepPage
+	if err := r.do("GET", "/v1/sweep?state=open&limit=500", nil, &page); err != nil {
+		return err
+	}
+	if asJSON {
+		return printJSON(out, page)
+	}
+	fmt.Fprintf(out, "Checked %d, listed %d, %d new.\n", report.Checked, report.Listed, report.Opened)
+	for _, e := range report.Errors {
+		fmt.Fprintln(out, "Error: "+service.Clean(e))
+	}
+	if page.Total == 0 {
+		fmt.Fprintln(out, "No differences.")
+		return nil
+	}
+	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "\nFINDING\tKIND\tOPERATION\tRESOURCE\tTRANSACTION\tFIRST SEEN")
+	for _, f := range page.Findings {
+		resource := service.Clean(f.ResourceID)
+		if f.OtherID != "" {
+			resource += " (recorded " + service.Clean(f.OtherID) + ")"
+		}
+		fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\n", f.Seq, f.Kind, f.Operation, resource, f.TransactionID, stamp(f.FirstSeen))
+	}
+	return w.Flush()
 }

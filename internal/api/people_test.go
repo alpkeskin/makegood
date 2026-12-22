@@ -112,11 +112,12 @@ func TestManagePeople(t *testing.T) {
 	s := newServer(t)
 	s.want(s.do("tok-op", "POST", "/v1/users", `{"name":"Fin@Example.com","role":"approver","operations":["payment.*"]}`), 201, "")
 	for body, code := range map[string]string{
-		`{"name":"fin@example.com"}`:                               "name_taken",
-		`{"name":"AGENT-A"}`:                                       "name_taken",
-		`{"name":"a b"}`:                                           "invalid_request",
-		`{"name":"x","role":"agent"}`:                              "invalid_request",
-		`{"name":"x","role":"operator"}`:                           "invalid_request",
+		`{"name":"fin@example.com"}`:     "name_taken",
+		`{"name":"AGENT-A"}`:             "name_taken",
+		`{"name":"Sweep"}`:               "name_taken",
+		`{"name":"a b"}`:                 "invalid_request",
+		`{"name":"x","role":"agent"}`:    "invalid_request",
+		`{"name":"x","role":"operator"}`: "invalid_request",
 		`{"name":"x","role":"approver","operations":["paymnt.*"]}`: "invalid_request",
 		`{"name":"x","rol":"admin"}`:                               "invalid_request",
 	} {

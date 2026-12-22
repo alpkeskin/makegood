@@ -145,11 +145,14 @@ func (r *Runner) Changed(id string) (saved <-chan struct{}, done func()) {
 }
 
 // Create saves a new transaction and starts it.
-func (r *Runner) Create(tx *engine.Transaction) (err error) {
+func (r *Runner) Create(tx *engine.Transaction) error { return r.CreateWith(tx, r.store.Create) }
+
+// CreateWith is Create with another way to save the new transaction.
+func (r *Runner) CreateWith(tx *engine.Transaction, create func(*engine.Transaction, []engine.Event, time.Time) error) (err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	defer r.guard(tx.ID, &err)
-	return r.advance(tx, r.store.Create)
+	return r.advance(tx, create)
 }
 
 // Do loads a transaction, applies a change, decides what follows and saves it

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -17,6 +16,7 @@ import (
 	"github.com/alpkeskin/makegood/internal/engine"
 	"github.com/alpkeskin/makegood/internal/executor"
 	"github.com/alpkeskin/makegood/internal/store"
+	"github.com/alpkeskin/makegood/internal/testpg"
 )
 
 var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -188,7 +188,7 @@ func state(t *testing.T, s Store, id string) engine.TxState {
 
 func TestRunsToCompletionOnSQLite(t *testing.T) {
 	c := simCatalog(t)
-	s, err := store.Open(filepath.Join(t.TempDir(), "x.db"))
+	s, err := store.Open(testpg.Database(t))
 	if err != nil {
 		t.Fatal(err)
 	}

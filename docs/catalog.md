@@ -37,22 +37,95 @@ Changes take effect after a restart. Work in progress keeps the definition it wa
 | `output` | The fields to keep from the response. Nothing else of it is stored. |
 | `idempotency` | `header` names the header for the key, `ttl` is how long the service remembers it. makegood makes the key and never uses it after `ttl`. A request that certainly did not take effect gets a new key when it is sent again after `ttl`, or when a person asks for the retry. |
 | `safe_to_repeat` | `true` if doing it twice is the same as doing it once. |
-| `check` | How to find out whether it happened. `operation` must have `effect: none`. `found` names the output that proves it; null, `false`, `0` and anything empty mean "not there". If the service answers 404 for something that is not there, give the check operation `status: { 404: applied }`; otherwise a 404 counts as a failed check, and after `max_attempts` of them a person has to decide. The check must declare every output of the operation it checks. `settle` is the longest time a lost request can still take effect. **If it is too short, a duplicate is possible.** |
-| `compensate` | The operation that counteracts this one. Its input can use `input` and `output`. |
+| `check` | How to find out whether it happened. `operation` must have `effect: none`. `found` names the output that proves it; null, `false`, `0` and anything empty mean "not there". If the service answers 404 for something that is not there, give the check operation `status: { 404: applied }`; otherwise a 404 counts as a failed check, and after `max_attempts` of them a person has to decide. The check must declare every output of the operation it checks. `settle` is the longest time until a lost request has taken effect and shows up in the check's lookup. **If it is too short, a duplicate is possible.** See [Choosing settle](#choosing-settle). |
+| `inventory` | Optional, for [sweep](concepts.md#sweep). An operation that lists what exists at the service. See [Inventory](#inventory). |
+| `compensate` | The operation that counteracts this one. Its input can use `input` and `output`. The check must not find what compensate removed: a check that still finds an undone effect says it is still there. |
 | `unique` | At most one live or successful run per value. The value is free again when the operation failed or was compensated. |
 | `approval_above` | Input fields and limits, such as `{ input.amount: 500 }`. A person approves above the limit, and also when the field is missing or not a number. For a field inside a list, such as `input.items.amount`, every item is compared, not their sum. |
 | `second_approval_above` | Like `approval_above`, but two different people have to approve, such as `{ input.amount: 10000 }`. |
 | `retry` | `max_attempts` (default 3), `initial` (1s) and `max` (1m). The wait doubles each time. |
 | `timeout` | For one attempt. Default 30s. |
 | `status` | Changes what a status code means, such as `{ 404: applied }`. Values: `applied`, `not_applied`, `rejected`, `unknown`. |
+| `reply` | Rules for a reply that says it succeeded but refuses in its body. See [Reading the body](#reading-the-body). |
 | `sensitive` | Fields to hide in API replies and tools, such as `[input.email, output.token]`. They are still stored in the database. |
-| `expose` | Operations used only as a check or compensation are hidden from agents over MCP. `true` shows them. |
+| `expose` | Operations used only as a check, a compensation or an inventory are hidden from agents over MCP. `true` shows them. |
+
+`approval_above`, `second_approval_above` and `unique` apply when an operation runs forward, not when it compensates another.
+
+### Choosing settle
+
+`settle` has to cover everything between sending a request and the check being able to see its effect:
+
+- the client's timeout, since a request can still arrive after makegood stopped waiting,
+- plus the longest time the service can work on one request, such as a proxy timeout or PHP's `max_execution_time`,
+- plus any lag of the lookup behind the write, such as a read replica or a queue.
+
+A "not found" before then means nothing. If the service gives no bound for one of these, declare no `check`: a lost reply then goes to a person, which is better than a duplicate.
+
+### Reading the body
+
+Some services answer 200 and put a refusal in the body. Without `reply` makegood counts such an answer as succeeded. With it, the first rule that matches decides. A rule matches when every field in `present` is there, every field in `absent` is not, and every field in `equals` has its value:
+
+```yaml
+  erp.order.create:
+    # ... request and output as usual
+    reply:
+      - present: ["${response.order_no}", "${response.error}"]   # refused, but the order may exist
+        outcome: unknown
+      - present: ["${response.error}"]
+        outcome: rejected
+```
+
+A service that answers `{"ok": false}`, as Slack's API does:
+
+```yaml
+    reply:
+      - absent: ["${response.ok}"]
+        outcome: rejected
+```
+
+A service that answers with a state:
+
+```yaml
+    reply:
+      - equals: { "${response.status}": FAILED }
+        outcome: rejected
+```
+
+`equals` compares exactly: `FAILED` is not `failed`, and `"7"` is not `7`. Numbers are equal when their values are, so `7` is `7.0`. For several values, write one rule for each.
+
+- "There" means what it means for `found`: not missing, null, `false`, `0` or empty.
+- Rules are read only for a reply that would otherwise count as succeeded, including a code that `status` made `applied`. On a check with `status: { 404: applied }`, a rule that matches the body of that 404 turns every "not there" into no answer. `outcome` is `rejected`, `not_applied` or `unknown`, never `applied`: a rule cannot make a failure look like a success.
+- `rejected` and `not_applied` say that nothing happened. If that is wrong, `rejected` leaves an effect that nobody undoes, and `not_applied` sends the request again. If you are not sure, say `unknown`: makegood then settles it as any unknown outcome, with the key, the check or a person.
+- A body that is not JSON matches no rule. A rule with `absent` also needs a JSON object or list: a body that is `null`, a number or text says nothing about missing fields.
+- The same works for tools of MCP servers.
 
 ### A check must recognise this one action
 
 Look for something that only this action has, such as a reference the caller makes up. In the example that is `ref`. If the check looked for the title, it could find another customer's ticket with the same title. makegood would take that ticket for the lost one, and a rollback would close it. For the same reason, do not use `allow_repeat` with an operation whose check cannot tell the two apart.
 
-`approval_above`, `second_approval_above` and `unique` apply when an operation runs forward, not when it compensates another.
+### Inventory
+
+With `inventory`, [sweep](concepts.md#sweep) also finds what makegood has no record of:
+
+```yaml
+  server.create:
+    # ... request, output, check and compensate as usual
+    inventory:
+      operation: server.list     # effect: none, and needs no input
+      items: output.items        # its output that holds the list
+      id: id                     # the field of an item to compare with the check's found
+      match: { name: name }      # optional: field of an item, then input of the check
+
+  server.list:
+    effect: none
+    request: { method: GET, url: "https://api.example.com/servers?tag=makegood" }
+    output: { items: "${response.servers}" }
+```
+
+- **List only what makegood makes.** Otherwise everything that others made shows up as unknown. If the service has tags or labels, send a fixed one in the `request` that creates, and filter the list by it.
+- **Only one page is read.** Ask for the largest page the service allows. What is on later pages is not seen.
+- With `match`, an extra item that answers to the same check as a recorded one is reported as a duplicate. Without it, it is reported as unknown.
 
 ## Request
 
@@ -136,6 +209,12 @@ catalog: [catalog.yaml, github.yaml]
 ```
 
 GitHub offers no safe way to repeat these, so a lost reply waits for a person. A rollback closes the issue and deletes the comment. The comments at the top of the file say which token it needs and how it was tested.
+
+## Ready-made: WordPress
+
+[`catalogs/wordpress.yaml`](../catalogs/wordpress.yaml) creates posts and pages. Replace the site in it with yours, set `WORDPRESS_AUTHORIZATION` from an application password as the file explains, and add it to `catalog` like the GitHub one.
+
+WordPress has no idempotency keys, so a lost reply is settled by looking for the slug. A rollback moves the post or page to the trash. Check that `settle` covers how long your site can take for one request.
 
 ## Example: Stripe refunds
 

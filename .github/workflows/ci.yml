@@ -19,6 +19,21 @@ jobs:
       - run: go test -count=1 -race ./... # the crash tests build the program, which the test cache cannot see
       - run: go test ./internal/runner -run Random -seeds 10000
       - run: GOOS=windows go build ./...
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env: { POSTGRES_PASSWORD: ci-only }
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 15
+    env:
+      MAKEGOOD_TEST_POSTGRES: postgres://postgres:ci-only@localhost:5432/postgres?sslmode=disable
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: { go-version-file: go.mod }
+      - run: go test -count=1 -race ./... # the same tests, with Postgres where a test opens a database
   ui:
     runs-on: ubuntu-latest
     steps:

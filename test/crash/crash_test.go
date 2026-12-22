@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/alpkeskin/makegood/internal/fakeapi"
+	"github.com/alpkeskin/makegood/internal/testpg"
 )
 
 var binary string
@@ -91,11 +92,16 @@ func newWorld(t *testing.T) *world {
 	}
 	w.addr = l.Addr().String()
 	l.Close()
-	for name, body := range map[string]string{
+	files := map[string]string{
 		"makegood.yaml": "listen: " + w.addr + "\nclients:\n  - { name: a, role: agent, token: \"file:t\" }\n",
 		"t":             "a-token-for-the-tests\n",
 		"catalog.yaml":  strings.ReplaceAll(catalog, "API", s.URL),
-	} {
+	}
+	if testpg.On() {
+		files["db.url"] = testpg.URL(t)
+		files["makegood.yaml"] += "database: file:db.url\n"
+	}
+	for name, body := range files {
 		if err := os.WriteFile(filepath.Join(w.dir, name), []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}

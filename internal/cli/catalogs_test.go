@@ -100,3 +100,108 @@ func TestGitHubCatalog(t *testing.T) {
 		t.Errorf("a lost reply was followed by %q", got)
 	}
 }
+
+// The ready-made WordPress catalog, against a stand-in that knows only the
+// calls the WordPress REST API documents.
+func TestWordPressCatalog(t *testing.T) {
+	const site = "https://wordpress.example.com"
+	const statuses = "publish,future,draft,pending,private"
+	var mu sync.Mutex
+	var calls []string
+	posts := map[string]int{} // slug to id
+	lose := false
+	wp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		body, _ := io.ReadAll(r.Body)
+		call := strings.TrimSpace(r.Method + " " + r.URL.RequestURI() + " " + string(body))
+		calls = append(calls, call)
+		if r.Header.Get("Authorization") != "Basic dXNlcjpwYXNz" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		var in struct{ Slug, Status string }
+		switch {
+		case r.Method == "POST" && r.URL.Path == "/wp-json/wp/v2/posts":
+			_ = json.Unmarshal(body, &in)
+			if in.Slug == "" || in.Status != "draft" {
+				t.Errorf("create without slug or draft status: %s", body)
+			}
+			id := 100 + len(posts)
+			posts[in.Slug] = id
+			if lose {
+				panic(http.ErrAbortHandler)
+			}
+			w.WriteHeader(201)
+			fmt.Fprintf(w, `{"id":%d,"slug":%q,"link":"%s/?p=%d"}`, id, in.Slug, site, id)
+		case r.Method == "POST" && r.URL.Path == "/wp-json/wp/v2/pages":
+			w.WriteHeader(400)
+			fmt.Fprint(w, `{"code":"rest_invalid_param"}`)
+		case r.Method == "GET" && r.URL.Path == "/wp-json/wp/v2/posts":
+			if r.URL.Query().Get("status") != statuses {
+				t.Errorf("the check must leave out the trash: %s", r.URL.RawQuery)
+			}
+			id, ok := posts[r.URL.Query().Get("slug")]
+			if !ok {
+				fmt.Fprint(w, `[]`)
+				return
+			}
+			fmt.Fprintf(w, `[{"id":%d,"link":"%s/?p=%d"}]`, id, site, id)
+		case r.Method == "DELETE" && strings.HasPrefix(r.URL.Path, "/wp-json/wp/v2/posts/"):
+			if r.URL.Query().Has("force") {
+				t.Errorf("undo must move to the trash, not delete: %s", call)
+			}
+			fmt.Fprint(w, `{"status":"trash"}`)
+		default:
+			t.Errorf("WordPress has no such call: %s", call)
+			w.WriteHeader(404)
+		}
+	}))
+	defer wp.Close()
+
+	raw, err := os.ReadFile("../../catalogs/wordpress.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WORDPRESS_AUTHORIZATION", "Basic dXNlcjpwYXNz")
+	cfg, _, _ := live(t, strings.ReplaceAll(string(raw), site, wp.URL))
+
+	settle := func(operations, want string) []string {
+		t.Helper()
+		mu.Lock()
+		calls = nil
+		mu.Unlock()
+		id, _ := post(t, cfg, "/v1/transactions", `{"operations":`+operations+`}`)["id"].(string)
+		out := ""
+		for range 500 {
+			var tx struct{ State string }
+			_, out, _ = run(t, "show", id, "--json", "--config", cfg)
+			if json.Unmarshal([]byte(out), &tx) == nil && tx.State == want {
+				mu.Lock()
+				defer mu.Unlock()
+				return append([]string{}, calls...)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("never %s: %s", want, out)
+		return nil
+	}
+
+	if got := settle(`[{"id":"p","operation":"wordpress.post.create","input":{"title":"t","content":"c","slug":"one"}}]`, "COMPLETED"); len(got) != 1 {
+		t.Errorf("%q", got)
+	}
+
+	got := settle(`[{"id":"p","operation":"wordpress.post.create","input":{"title":"t","content":"c","slug":"two"}},
+		{"id":"q","operation":"wordpress.page.create","depends_on":["p"],"input":{"title":"t","content":"c","slug":"two"}}]`, "COMPENSATED")
+	if len(got) != 3 || !strings.HasPrefix(got[2], "DELETE /wp-json/wp/v2/posts/101") {
+		t.Errorf("not moved to the trash: %q", got)
+	}
+
+	mu.Lock()
+	lose = true
+	mu.Unlock()
+	got = settle(`[{"id":"p","operation":"wordpress.post.create","input":{"title":"t","content":"c","slug":"three"}}]`, "COMPLETED")
+	if len(got) != 2 || !strings.HasPrefix(got[1], "GET /wp-json/wp/v2/posts?slug=three") {
+		t.Errorf("a lost reply was followed by %q", got)
+	}
+}

@@ -2,6 +2,7 @@
 package store
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	_ "embed"
@@ -14,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -27,7 +29,10 @@ var schema string
 //go:embed v2.sql
 var v2 string
 
-const schemaVersion = 2
+//go:embed v3.sql
+var v3 string
+
+const schemaVersion = 3
 
 var (
 	ErrNotFound = errors.New("transaction not found")
@@ -46,11 +51,24 @@ func (e *UniqueTaken) Error() string {
 	return fmt.Sprintf("another %s for the same target already ran or is running", e.Name)
 }
 
-type Store struct{ db *sql.DB }
+type Store struct {
+	db conn
+
+	// Postgres only
+	lock      *sql.Conn // holds the advisory lock
+	epoch     int64
+	lost      chan struct{}
+	loseOnce  sync.Once
+	stop      chan struct{}
+	closeOnce sync.Once
+}
 
 // Open opens or creates the database and locks it for this process. The lock
 // disappears with the process, so a crash never leaves it behind.
 func Open(path string) (*Store, error) {
+	if strings.HasPrefix(path, "postgres://") || strings.HasPrefix(path, "postgresql://") {
+		return openPostgres(path)
+	}
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
@@ -72,7 +90,7 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	s := &Store{db: db}
+	s := &Store{db: conn{db, sqlite}, lost: make(chan struct{}), stop: make(chan struct{})}
 	if err := s.init(); err != nil {
 		db.Close()
 		if strings.Contains(err.Error(), "SQLITE_BUSY") || strings.Contains(err.Error(), "locked") {
@@ -96,16 +114,33 @@ func (s *Store) init() error {
 	case schemaVersion:
 		return nil
 	case 0:
-		_, err := s.db.Exec("BEGIN;" + schema + v2 + "COMMIT;")
+		_, err := s.db.Exec("BEGIN;" + schema + v2 + v3 + "COMMIT;")
 		return err
 	case 1:
-		_, err := s.db.Exec("BEGIN;" + v2 + "COMMIT;")
+		_, err := s.db.Exec("BEGIN;" + v2 + v3 + "COMMIT;")
+		return err
+	case 2:
+		_, err := s.db.Exec("BEGIN;" + v3 + "COMMIT;")
 		return err
 	}
 	return fmt.Errorf("the database has version %d, this makegood knows version %d", v, schemaVersion)
 }
 
-func (s *Store) Close() error { return s.db.Close() }
+// Close may be called more than once.
+func (s *Store) Close() error {
+	s.closeOnce.Do(func() { close(s.stop) })
+	if s.lock != nil {
+		s.lock.Close() // ends the session, which gives up the lock
+	}
+	return s.db.Close()
+}
+
+// Lost is closed when this process no longer owns the database: its lock's
+// connection died, or another process took over. Never for SQLite.
+func (s *Store) Lost() <-chan struct{} { return s.lost }
+
+// Dialect is "sqlite" or "postgres".
+func (s *Store) Dialect() string { return s.db.d.name }
 
 func dueValue(t time.Time) any {
 	if t.IsZero() {
@@ -117,39 +152,44 @@ func dueValue(t time.Time) any {
 	return t.UnixNano()
 }
 
-func txData(tx *engine.Transaction) (string, error) {
+func (d *dialect) txData(tx *engine.Transaction) (string, error) {
 	row := *tx
 	row.Operations = nil
 	b, err := json.Marshal(&row)
+	if d == postgres {
+		b = withoutNul(b)
+	}
 	return string(b), err
 }
 
 // Create saves a new transaction with its events. due is when the runner
 // should look at it again.
 func (s *Store) Create(tx *engine.Transaction, events []engine.Event, due time.Time) error {
-	return s.write(tx, events, due, func(q *sql.Tx, data string) error {
-		res, err := q.Exec(`INSERT INTO transactions (id, owner, key, state, version, due_at, final, last_hash, data)
-			VALUES (?, ?, ?, ?, 1, ?, ?, '', ?) ON CONFLICT (owner, key) WHERE key <> '' DO NOTHING`,
-			tx.ID, tx.Owner, tx.Key, tx.State, dueValue(due), tx.State.Final(), data)
-		if err != nil {
-			return err
-		}
-		if n, _ := res.RowsAffected(); n == 1 {
-			return nil
-		}
-		taken := &KeyTaken{}
-		if err := q.QueryRow(`SELECT id FROM transactions WHERE owner = ? AND key = ?`, tx.Owner, tx.Key).Scan(&taken.ID); err != nil {
-			return err
-		}
-		return taken
-	})
+	return s.write(tx, events, due, func(q dbtx, data string) error { return insert(q, tx, due, data) })
+}
+
+func insert(q dbtx, tx *engine.Transaction, due time.Time, data string) error {
+	res, err := q.Exec(`INSERT INTO transactions (id, owner, key, state, version, due_at, final, last_hash, data)
+		VALUES (?, ?, ?, ?, 1, ?, ?, '', ?) ON CONFLICT (owner, key) WHERE key <> '' DO NOTHING`,
+		tx.ID, tx.Owner, tx.Key, tx.State, dueValue(due), flag(tx.State.Final()), data)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 1 {
+		return nil
+	}
+	taken := &KeyTaken{}
+	if err := q.QueryRow(`SELECT id FROM transactions WHERE owner = ? AND key = ?`, tx.Owner, tx.Key).Scan(&taken.ID); err != nil {
+		return err
+	}
+	return taken
 }
 
 // Save writes a changed transaction with its events, or nothing at all.
 func (s *Store) Save(tx *engine.Transaction, events []engine.Event, due time.Time) error {
-	return s.write(tx, events, due, func(q *sql.Tx, data string) error {
+	return s.write(tx, events, due, func(q dbtx, data string) error {
 		res, err := q.Exec(`UPDATE transactions SET state = ?, version = version + 1, due_at = ?, final = ?, data = ?
-			WHERE id = ? AND version = ?`, tx.State, dueValue(due), tx.State.Final(), data, tx.ID, tx.Version)
+			WHERE id = ? AND version = ?`, tx.State, dueValue(due), flag(tx.State.Final()), data, tx.ID, tx.Version)
 		if err != nil {
 			return err
 		}
@@ -160,12 +200,12 @@ func (s *Store) Save(tx *engine.Transaction, events []engine.Event, due time.Tim
 	})
 }
 
-func (s *Store) write(tx *engine.Transaction, events []engine.Event, due time.Time, head func(*sql.Tx, string) error) error {
-	data, err := txData(tx)
+func (s *Store) write(tx *engine.Transaction, events []engine.Event, due time.Time, head func(dbtx, string) error) error {
+	data, err := s.db.d.txData(tx)
 	if err != nil {
 		return err
 	}
-	q, err := s.db.Begin()
+	q, err := s.begin()
 	if err != nil {
 		return err
 	}
@@ -174,6 +214,9 @@ func (s *Store) write(tx *engine.Transaction, events []engine.Event, due time.Ti
 		return err
 	}
 	if err := writeOperations(q, tx); err != nil {
+		return err
+	}
+	if err := writeResources(q, tx); err != nil {
 		return err
 	}
 	if err := writeUnique(q, tx); err != nil {
@@ -189,7 +232,7 @@ func (s *Store) write(tx *engine.Transaction, events []engine.Event, due time.Ti
 	return nil
 }
 
-func writeOperations(q *sql.Tx, tx *engine.Transaction) error {
+func writeOperations(q dbtx, tx *engine.Transaction) error {
 	for i := range tx.Operations {
 		op := tx.Operations[i]
 		runs := [2][]engine.Attempt{op.Forward.Attempts, op.Undo.Attempts}
@@ -199,7 +242,7 @@ func writeOperations(q *sql.Tx, tx *engine.Transaction) error {
 			return err
 		}
 		if _, err := q.Exec(`INSERT INTO operations (transaction_id, id, position, name, state, data) VALUES (?, ?, ?, ?, ?, ?)
-			ON CONFLICT DO UPDATE SET state = excluded.state, data = excluded.data WHERE data <> excluded.data`,
+			ON CONFLICT (transaction_id, id) DO UPDATE SET state = excluded.state, data = excluded.data WHERE operations.data <> excluded.data`,
 			tx.ID, op.ID, i, op.Name, op.State, string(data)); err != nil {
 			return err
 		}
@@ -210,7 +253,7 @@ func writeOperations(q *sql.Tx, tx *engine.Transaction) error {
 					return err
 				}
 				if _, err := q.Exec(`INSERT INTO attempts (transaction_id, operation_id, compensation, number, data) VALUES (?, ?, ?, ?, ?)
-					ON CONFLICT DO UPDATE SET data = excluded.data WHERE data <> excluded.data`,
+					ON CONFLICT (transaction_id, operation_id, compensation, number) DO UPDATE SET data = excluded.data WHERE attempts.data <> excluded.data`,
 					tx.ID, op.ID, c, n, string(data)); err != nil {
 					return err
 				}
@@ -220,7 +263,7 @@ func writeOperations(q *sql.Tx, tx *engine.Transaction) error {
 	return nil
 }
 
-func writeUnique(q *sql.Tx, tx *engine.Transaction) error {
+func writeUnique(q dbtx, tx *engine.Transaction) error {
 	for i := range tx.Operations {
 		if op := &tx.Operations[i]; op.UniqueValue != "" && !op.HoldsUnique() {
 			if _, err := q.Exec(`DELETE FROM unique_values WHERE name = ? AND value = ? AND transaction_id = ? AND operation_id = ?`,
@@ -234,7 +277,7 @@ func writeUnique(q *sql.Tx, tx *engine.Transaction) error {
 		if !op.HoldsUnique() {
 			continue
 		}
-		if _, err := q.Exec(`INSERT INTO unique_values (name, value, transaction_id, operation_id) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+		if _, err := q.Exec(`INSERT INTO unique_values (name, value, transaction_id, operation_id) VALUES (?, ?, ?, ?) ON CONFLICT (name, value) DO NOTHING`,
 			op.Name, op.UniqueValue, tx.ID, op.ID); err != nil {
 			return err
 		}
@@ -250,7 +293,7 @@ func writeUnique(q *sql.Tx, tx *engine.Transaction) error {
 	return nil
 }
 
-func writeEvents(q *sql.Tx, tx *engine.Transaction, events []engine.Event) error {
+func writeEvents(q dbtx, tx *engine.Transaction, events []engine.Event) error {
 	txID := tx.ID
 	if len(events) == 0 {
 		return nil
@@ -297,11 +340,18 @@ func eventHash(fields ...string) string {
 }
 
 func (s *Store) Load(id string) (*engine.Transaction, error) {
-	q, err := s.db.Begin()
+	// Reads only, so no fence. The three reads must see the same moment, which
+	// is the default only in SQLite.
+	var opt *sql.TxOptions
+	if s.db.d == postgres {
+		opt = &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}
+	}
+	b, err := s.db.BeginTx(context.Background(), opt)
 	if err != nil {
 		return nil, err
 	}
-	defer q.Rollback()
+	defer b.Rollback()
+	q := dbtx{b, s.db.d, nil}
 	var data string
 	var version int64
 	err = q.QueryRow(`SELECT data, version FROM transactions WHERE id = ?`, id).Scan(&data, &version)
@@ -320,6 +370,9 @@ func (s *Store) Load(id string) (*engine.Transaction, error) {
 		var op engine.Operation
 		if err := scanJSON(row, &op); err != nil {
 			return err
+		}
+		if op.IDOutput == "" {
+			op.IDOutput = savedIDOutput(&op)
 		}
 		tx.Operations = append(tx.Operations, op)
 		return nil
@@ -395,21 +448,21 @@ type ListFilter struct {
 }
 
 // shortcut: a search and Count read every matching row, 0.25 s for 100,000 transactions; add a search index beyond that
-const listWhere = ` FROM transactions AS t WHERE (?1 = '' OR owner = ?1) AND (?2 = '' OR id >= ?2) AND (?3 = '' OR id < ?3)
-	AND (?4 = '' OR instr(lower(key), lower(?4)) OR instr(id, lower(?4))
-		OR EXISTS (SELECT 1 FROM operations WHERE transaction_id = t.id AND instr(lower(name), lower(?4)))
-		OR EXISTS (SELECT 1 FROM json_each(t.data, '$.metadata') WHERE instr(lower(value), lower(?4))))`
+func (s *Store) listWhere() string {
+	return ` FROM transactions AS t WHERE (?1 = '' OR owner = ?1) AND (?2 = '' OR id >= ?2) AND (?3 = '' OR id < ?3)
+	AND (?4 = '' OR instr(lower(key), lower(?4)) > 0 OR instr(id, lower(?4)) > 0
+		OR EXISTS (SELECT 1 FROM operations WHERE transaction_id = t.id AND instr(lower(name), lower(?4)) > 0)
+		OR ` + s.db.d.stmt("metadataMatch") + `)`
+}
 
-const (
-	listTask     = `CASE key WHEN '' THEN id ELSE key END COLLATE NOCASE`
-	listDuration = `julianday(data ->> '$.completed_at') - julianday(data ->> '$.created_at')`
-)
+// {duration} in an order is replaced by the dialect's statement.
+const listTask = `lower(CASE key WHEN '' THEN id ELSE key END)`
 
 var listOrders = map[string]string{
 	"": "id DESC", "-created": "id DESC", "created": "id",
 	"task": listTask + ", id DESC", "-task": listTask + " DESC, id DESC",
-	"client": "owner COLLATE NOCASE, id DESC", "-client": "owner COLLATE NOCASE DESC, id DESC",
-	"duration": listDuration + " NULLS LAST, id DESC", "-duration": listDuration + " DESC NULLS LAST, id DESC",
+	"client": "lower(owner), id DESC", "-client": "lower(owner) DESC, id DESC",
+	"duration": "{duration} NULLS LAST, id DESC", "-duration": "{duration} DESC NULLS LAST, id DESC",
 }
 
 // CanSort reports whether List knows this order.
@@ -429,8 +482,8 @@ func (s *Store) List(f ListFilter) ([]engine.Transaction, error) {
 		}
 		out = append(out, tx)
 		return nil
-	}, `SELECT data`+listWhere+` AND (?5 = 0 OR state IN (SELECT value FROM json_each(?6)))
-		ORDER BY `+listOrders[f.Sort]+` LIMIT ?7 OFFSET ?8`,
+	}, `SELECT data`+s.listWhere()+` AND (?5 = 0 OR state IN (`+fmt.Sprintf(s.db.d.stmt("jsonList"), "?6")+`))
+		ORDER BY `+strings.ReplaceAll(listOrders[f.Sort], "{duration}", s.db.d.stmt("duration"))+` LIMIT ?7 OFFSET ?8`,
 		f.Owner, f.From, f.Before, f.Search, len(f.States), string(states), f.Limit, f.Offset)
 	return out, err
 }
@@ -447,7 +500,7 @@ func (s *Store) Count(f ListFilter) (map[engine.TxState]int, error) {
 		}
 		out[state] = n
 		return nil
-	}, `SELECT state, count(*)`+listWhere+` GROUP BY state`, f.Owner, f.From, f.Before, f.Search)
+	}, `SELECT state, count(*)`+s.listWhere()+` GROUP BY state`, f.Owner, f.From, f.Before, f.Search)
 	return out, err
 }
 
@@ -507,6 +560,9 @@ func (s *Store) Events(f EventFilter) ([]Event, error) {
 }
 
 func (s *Store) events(f EventFilter, each func(e Event, at, data string) error) error {
+	if f.Limit < 0 {
+		f.Limit = math.MaxInt64 // Postgres does not take -1 for no limit
+	}
 	return scan(s.db, func(row *sql.Rows) error {
 		var e Event
 		var at, data string
