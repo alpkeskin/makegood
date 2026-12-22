@@ -212,6 +212,7 @@ type Transaction struct {
 	AcceptFailed   []string    `json:"accept_failed,omitempty"`
 	Reason         string      `json:"reason,omitempty"`
 	HeldReason     string      `json:"held_reason,omitempty"` // why it was stopped or paused
+	HeldBy         string      `json:"held_by,omitempty"`     // who stopped the client
 	CreatedAt      time.Time   `json:"created_at"`
 	CompletedAt    time.Time   `json:"completed_at,omitzero"`
 	LastActivity   time.Time   `json:"last_activity"`
