@@ -194,9 +194,23 @@ export function opChoice(op: Operation, decision: OpDecision): Choice {
   }
 }
 
-export function txChoice(decision: TxDecision): Choice {
+/** The server commits past a failed step only when it is named. */
+export const failedIn = (tx: Transaction) =>
+  (tx.operations ?? []).filter((op) => op.state === "FAILED")
+
+const named = (ops: Operation[]) =>
+  ops.map((op) => `${op.operation} (${op.id})`).join(", ")
+
+export function txChoice(decision: TxDecision, tx: Transaction): Choice {
+  const failed = failedIn(tx)
   switch (decision) {
     case "commit":
+      if (failed.length > 0)
+        return {
+          label: "Keep the rest",
+          main: true,
+          consequence: `The transaction is completed without the ${failed.length === 1 ? "step" : "steps"} that failed: ${named(failed)}. The other steps stay as they are.`,
+        }
       return {
         label: "Keep everything",
         main: true,
@@ -264,6 +278,7 @@ export function waitingIn(tx: Transaction): Waiting[] {
       decisions:
         op.state === "FAILED" && has("compensate") ? ["compensate"] : [],
     }))
+  const failed = failedIn(tx)
   if (has("commit"))
     items.push({
       id: `${tx.id}/`,
@@ -271,7 +286,11 @@ export function waitingIn(tx: Transaction): Waiting[] {
       tx,
       question: {
         title: "Keep what was done?",
-        body: "A person approved a step and it succeeded, but the agent did not continue.",
+        body:
+          "A person approved a step and it succeeded, but the agent did not continue." +
+          (failed.length > 0
+            ? ` ${failed.length === 1 ? "This step" : "These steps"} failed: ${named(failed)}.`
+            : ""),
       },
       decisions: ["commit", "compensate"],
     })

@@ -326,8 +326,14 @@ export const api = {
   testChannel: (name: string) =>
     request<unknown>("POST", `${channel(name)}/test`, "{}"),
 
-  decide: (id: string, decision: TxDecision) =>
-    request<Transaction>("POST", `${tx(id)}/${decision}`, "{}"),
+  decide: (id: string, decision: TxDecision, acceptFailed: string[] = []) =>
+    request<Transaction>(
+      "POST",
+      `${tx(id)}/${decision}`,
+      JSON.stringify(
+        acceptFailed.length > 0 ? { accept_failed: acceptFailed } : {}
+      )
+    ),
   decideOperation: (
     id: string,
     operation: string,

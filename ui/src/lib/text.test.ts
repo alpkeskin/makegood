@@ -1,4 +1,5 @@
-import { expect, test } from "vitest"
+import { expect, test, vi } from "vitest"
+import { api } from "./api"
 import { bounds, isDay } from "./dates"
 import {
   ago,
@@ -15,8 +16,10 @@ import {
   auditDetail,
   auditKinds,
   eventWords,
+  failedIn,
   findingKinds,
   opChoice,
+  txChoice,
   waitingIn,
 } from "./words"
 
@@ -183,6 +186,71 @@ test("everything that waits for a person becomes a question", () => {
   ])
   // Pausing and undoing are always possible, so they are no question.
   expect(ask({ decisions: ["pause", "compensate"] }, {})).toEqual([])
+})
+
+test("keeping the rest names the steps that failed", () => {
+  const step = (id: string, operation: string, state: Operation["state"]) => ({
+    id,
+    operation,
+    state,
+    effect: "irreversible",
+  })
+  const tx = (...operations: Operation[]): Transaction => ({
+    id: "t",
+    client: "bot",
+    state: "REQUIRES_ATTENTION",
+    created_at: "",
+    decisions: ["commit", "compensate"],
+    operations,
+  })
+  const body = (of: Transaction) => waitingIn(of)[0].question.body
+  const paid = step("op1", "pay", "SUCCEEDED")
+
+  const clean = tx(paid)
+  expect(failedIn(clean)).toEqual([])
+  expect(body(clean)).toBe(
+    "A person approved a step and it succeeded, but the agent did not continue."
+  )
+  expect(txChoice("commit", clean).label).toBe("Keep everything")
+  expect(txChoice("commit", clean).consequence).toBe(
+    "All steps stay as they are, and the transaction is completed."
+  )
+
+  const one = tx(paid, step("op2", "mail.send", "FAILED"))
+  expect(failedIn(one).map((op) => op.id)).toEqual(["op2"])
+  expect(body(one)).toMatch(/This step failed: mail\.send \(op2\)\.$/)
+  expect(txChoice("commit", one).label).toBe("Keep the rest")
+  expect(txChoice("commit", one).consequence).toBe(
+    "The transaction is completed without the step that failed: mail.send (op2). The other steps stay as they are."
+  )
+
+  // The same operation can fail twice, so the ID is there too.
+  const two = tx(
+    step("a", "mail.send", "FAILED"),
+    paid,
+    step("b", "mail.send", "FAILED")
+  )
+  expect(body(two)).toMatch(
+    /These steps failed: mail\.send \(a\), mail\.send \(b\)\.$/
+  )
+  expect(txChoice("commit", two).consequence).toMatch(/without the steps that/)
+})
+
+test("a commit accepts the failed steps, and other requests stay as they were", async () => {
+  const sent: unknown[] = []
+  vi.stubGlobal("fetch", (path: string, init: RequestInit) => {
+    sent.push([path, init.body])
+    return Promise.resolve(new Response("{}"))
+  })
+  await api.decide("t", "commit", ["op2", "op3"])
+  await api.decide("t", "commit", [])
+  await api.decide("t", "pause")
+  vi.unstubAllGlobals()
+  expect(sent).toEqual([
+    ["/v1/transactions/t/commit", '{"accept_failed":["op2","op3"]}'],
+    ["/v1/transactions/t/commit", "{}"],
+    ["/v1/transactions/t/pause", "{}"],
+  ])
 })
 
 test("decisions about sweep findings read as words", () => {

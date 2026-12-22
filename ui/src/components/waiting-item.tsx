@@ -39,7 +39,7 @@ export function WaitingItem({
           <h2 className="text-lg leading-6 font-semibold wrap-anywhere">
             {question.title}
           </h2>
-          <p className="mt-1 max-w-prose text-muted-foreground">
+          <p className="mt-1 max-w-prose wrap-anywhere text-muted-foreground">
             {question.body}
           </p>
         </div>

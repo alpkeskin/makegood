@@ -24,7 +24,13 @@ import { api } from "@/lib/api"
 import type { Entry } from "@/lib/text"
 import { visible, writeOutputs } from "@/lib/text"
 import type { Choice, Waiting } from "@/lib/words"
-import { needsAnother, opChoice, txChoice, undoable } from "@/lib/words"
+import {
+  failedIn,
+  needsAnother,
+  opChoice,
+  txChoice,
+  undoable,
+} from "@/lib/words"
 
 /**
  * A refusal whose question has already left the page, because someone else
@@ -139,7 +145,9 @@ function Confirm({
                 </span>
               )}
             </DialogTitle>
-            <DialogDescription>{choice.consequence}</DialogDescription>
+            <DialogDescription className="wrap-anywhere">
+              {choice.consequence}
+            </DialogDescription>
           </DialogHeader>
           {operation && <Values of={operation.input} />}
           {outputs.map((name) => {
@@ -265,8 +273,14 @@ export function TxButton({
 }) {
   return (
     <Confirm
-      choice={txChoice(decision)}
-      act={() => api.decide(tx.id, decision)}
+      choice={txChoice(decision, tx)}
+      act={() =>
+        api.decide(
+          tx.id,
+          decision,
+          decision === "commit" ? failedIn(tx).map((op) => op.id) : []
+        )
+      }
     />
   )
 }
