@@ -334,3 +334,31 @@ func TestReplyRuleAbsent(t *testing.T) {
 		}
 	}
 }
+
+// {"status": "FAILED"} in a 200 is a refusal; the value has to be exactly it.
+func TestReplyRuleEquals(t *testing.T) {
+	rules := []catalog.ReplyRule{
+		{Equals: map[string]any{"${response.status}": "FAILED"}, Present: []string{"${response.order_no}"}, Outcome: engine.Unknown},
+		{Equals: map[string]any{"${response.status}": "FAILED"}, Outcome: engine.Rejected},
+		{Equals: map[string]any{"${response.code}": 7, "${response.big}": json.Number("12345678901234567890")}, Outcome: engine.Rejected},
+	}
+	for body, want := range map[string]engine.Outcome{
+		`{"status":"FAILED","order_no":"A1"}`: engine.Unknown,
+		`{"status":"FAILED"}`:                 engine.Rejected,
+		`{"status":"failed"}`:                 engine.Applied,
+		`{"status":"OK"}`:                     engine.Applied,
+		`{}`:                                  engine.Applied,
+		`{"code":7.0,"big":12345678901234567890}`: engine.Rejected,
+		`{"code":7,"big":12345678901234567891}`:   engine.Applied,
+		`{"code":"7","big":12345678901234567890}`: engine.Applied,
+	} {
+		url := serve(t, func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, body) })
+		d := def(url)
+		d.Reply = rules
+		if r := do(d, `{}`); r.Outcome != want {
+			t.Errorf("%s: %+v", body, r)
+		} else if want == engine.Rejected && strings.Contains(r.Error, "FAILED") {
+			t.Errorf("a value leaked into the error: %s", r.Error)
+		}
+	}
+}

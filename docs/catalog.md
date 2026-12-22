@@ -64,7 +64,7 @@ A "not found" before then means nothing. If the service gives no bound for one o
 
 ### Reading the body
 
-Some services answer 200 and put a refusal in the body. Without `reply` makegood counts such an answer as succeeded. With it, the first rule that matches decides. A rule matches when every field in `present` is there and every field in `absent` is not:
+Some services answer 200 and put a refusal in the body. Without `reply` makegood counts such an answer as succeeded. With it, the first rule that matches decides. A rule matches when every field in `present` is there, every field in `absent` is not, and every field in `equals` has its value:
 
 ```yaml
   erp.order.create:
@@ -83,6 +83,16 @@ A service that answers `{"ok": false}`, as Slack's API does:
       - absent: ["${response.ok}"]
         outcome: rejected
 ```
+
+A service that answers with a state:
+
+```yaml
+    reply:
+      - equals: { "${response.status}": FAILED }
+        outcome: rejected
+```
+
+`equals` compares exactly: `FAILED` is not `failed`, and `"7"` is not `7`. Numbers are equal when their values are, so `7` is `7.0`. For several values, write one rule for each.
 
 - "There" means what it means for `found`: not missing, null, `false`, `0` or empty.
 - Rules are read only for a reply that would otherwise count as succeeded, including a code that `status` made `applied`. On a check with `status: { 404: applied }`, a rule that matches the body of that 404 turns every "not there" into no answer. `outcome` is `rejected`, `not_applied` or `unknown`, never `applied`: a rule cannot make a failure look like a success.

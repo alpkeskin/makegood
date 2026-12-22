@@ -71,10 +71,12 @@ type Link struct {
 }
 
 // ReplyRule turns a reply that would count as succeeded into Outcome when every
-// field in Present is there and every field in Absent is not.
+// field in Present is there, every field in Absent is not, and every field in
+// Equals has its value.
 type ReplyRule struct {
 	Present []string       `yaml:"present" json:"present,omitempty"`
 	Absent  []string       `yaml:"absent" json:"absent,omitempty"`
+	Equals  map[string]any `yaml:"equals" json:"equals,omitempty"`
 	Outcome engine.Outcome `yaml:"outcome" json:"outcome"`
 }
 
@@ -675,10 +677,13 @@ func (r ReplyRule) validate() error {
 	default:
 		return fmt.Errorf("outcome %q is not one of rejected, not_applied, unknown", r.Outcome)
 	}
-	if len(r.Present)+len(r.Absent) == 0 {
-		return errors.New("needs at least one field in present or absent, such as ${response.error}")
+	if len(r.Present)+len(r.Absent)+len(r.Equals) == 0 {
+		return errors.New("needs at least one field in present, absent or equals, such as ${response.error}")
 	}
-	for name, fields := range map[string][]string{"present": r.Present, "absent": r.Absent} {
+	if err := checkConstants(r.Equals); err != nil {
+		return fmt.Errorf("equals: %w", err)
+	}
+	for name, fields := range map[string][]string{"present": r.Present, "absent": r.Absent, "equals": slices.Sorted(maps.Keys(r.Equals))} {
 		for _, f := range fields {
 			seg, err := segments(f)
 			if err != nil {
@@ -698,7 +703,7 @@ func (r ReplyRule) validate() error {
 // Fields lists the paths a rule looks at, without ${}.
 func (r ReplyRule) Fields() []string {
 	var out []string
-	for _, f := range append(slices.Clone(r.Present), r.Absent...) {
+	for _, f := range slices.Concat(r.Present, r.Absent, slices.Sorted(maps.Keys(r.Equals))) {
 		out = append(out, strings.TrimSuffix(strings.TrimPrefix(f, "${"), "}"))
 	}
 	return out

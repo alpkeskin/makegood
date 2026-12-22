@@ -155,11 +155,28 @@ func replyRule(d *catalog.Definition, body any) (int, catalog.ReplyRule, bool) {
 		if len(rule.Absent) > 0 && !object && !list {
 			continue
 		}
-		if !slices.ContainsFunc(rule.Present, func(f string) bool { return !there(f) }) && !slices.ContainsFunc(rule.Absent, there) {
+		if !slices.ContainsFunc(rule.Present, func(f string) bool { return !there(f) }) && !slices.ContainsFunc(rule.Absent, there) && equal(rule.Equals, body) {
 			return i + 1, rule, true
 		}
 	}
 	return 0, catalog.ReplyRule{}, false
+}
+
+// equal reports whether every field has its value. Numbers compare by value,
+// not by how they are written; text compares exactly.
+func equal(want map[string]any, body any) bool {
+	for f, w := range want {
+		v, err := catalog.Render(f, map[string]any{"response": body})
+		if err != nil {
+			return false
+		}
+		a, errA := json.Marshal(v)
+		b, errB := json.Marshal(w)
+		if errA != nil || errB != nil || !engine.SameJSON(a, b) {
+			return false
+		}
+	}
+	return true
 }
 
 // saysNo recognises the ways a service says that something is not there.

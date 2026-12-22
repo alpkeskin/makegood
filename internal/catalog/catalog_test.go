@@ -90,7 +90,9 @@ func TestLoadRejects(t *testing.T) {
 		"bad status":           {"operations:\n  a:\n    request: { method: POST, url: https://x.test }\n    status: { 404: fine }\n", "fine"},
 		"reply applied":        {"operations:\n  a:\n    request: { method: POST, url: https://x.test }\n    reply: [{ present: [\"${response.e}\"], outcome: applied }]\n", "reply 1: outcome \"applied\""},
 		"reply bad outcome":    {"operations:\n  a:\n    request: { method: POST, url: https://x.test }\n    reply: [{ present: [\"${response.e}\"], outcome: fine }]\n", "fine"},
-		"reply no fields":      {"operations:\n  a:\n    request: { method: POST, url: https://x.test }\n    reply: [{ present: [], outcome: unknown }]\n", "present or absent"},
+		"reply no fields":      {"operations:\n  a:\n    request: { method: POST, url: https://x.test }\n    reply: [{ present: [], outcome: unknown }]\n", "present, absent or equals"},
+		"reply equals scope":   {"operations:\n  a:\n    input: { required: [x], properties: { x: {} } }\n    request: { method: POST, url: https://x.test }\n    reply: [{ equals: { \"${input.x}\": 1 }, outcome: unknown }]\n", "equals can only use response"},
+		"reply equals date":    {"operations:\n  a:\n    request: { method: POST, url: https://x.test }\n    reply: [{ equals: { \"${response.d}\": 2026-01-01 }, outcome: unknown }]\n", "date"},
 		"reply absent scope":   {"operations:\n  a:\n    input: { required: [x], properties: { x: {} } }\n    request: { method: POST, url: https://x.test }\n    reply: [{ absent: [\"${input.x}\"], outcome: unknown }]\n", "absent can only use response"},
 		"reply scope":          {"operations:\n  a:\n    input: { required: [x], properties: { x: {} } }\n    request: { method: POST, url: https://x.test }\n    reply: [{ present: [\"${input.x}\"], outcome: unknown }]\n", "response"},
 		"reply plain text":     {"operations:\n  a:\n    request: { method: POST, url: https://x.test }\n    reply: [{ present: [error], outcome: unknown }]\n", "${"},
@@ -393,6 +395,7 @@ func TestConstantsSurviveBeingSaved(t *testing.T) {
     effect: irreversible
     input: { properties: { account: { type: integer, default: 9007199254740993 } } }
     request: { method: POST, url: https://x.test, json: { big: 9007199254740993, limit: 1000000, share: 0.5, day: "2024-06-01", to: "${input.account}" } }
+    reply: [{ equals: { "${response.code}": 9007199254740993 }, outcome: rejected }]
 `)
 	if err != nil {
 		t.Fatal(err)
@@ -415,6 +418,9 @@ func TestConstantsSurviveBeingSaved(t *testing.T) {
 		if got := fmt.Sprint(call.Def.Request.JSON.(map[string]any)[name]); got != want {
 			t.Errorf("%s became %s, want %s", name, got, want)
 		}
+	}
+	if got := fmt.Sprint(call.Def.Reply[0].Equals["${response.code}"]); got != "9007199254740993" {
+		t.Errorf("reply value became %s", got)
 	}
 }
 
