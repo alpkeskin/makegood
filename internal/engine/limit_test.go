@@ -34,7 +34,7 @@ func TestReserve(t *testing.T) {
 			continue
 		}
 		if r.OperationID != "a" || r.Client != "bot" || r.Operation != "pay.out" || r.Day != "2026-12-22" || r.AskOnly ||
-			len(r.Limits) != 1 || !maps.Equal(r.Amounts, map[string]string{"input.amount": want}) {
+			len(r.Limits) != 2 || !maps.Equal(r.Amounts, map[string]string{"input.amount": want}) {
 			t.Errorf("%s: %+v, want amount %s", input, r, want)
 		}
 	}
@@ -64,6 +64,21 @@ func TestReserve(t *testing.T) {
 	// It stops at the cap: what comes after it is not even looked at.
 	if _, err := reserve(strings.Replace(list(1001), "1]]", `1,"x"]]`, 1)); !errors.As(err, &many) || !strings.Contains(many.Message, "more than 1000") {
 		t.Errorf("text after 1001 amounts: %v", err)
+	}
+
+	// Long numbers are slow to add up. What counts is the shortest form, not the text.
+	fifty := "1" + strings.Repeat("0", 49)
+	for _, input := range []string{`{"amount":1e49}`, `{"amount":` + fifty + `.` + strings.Repeat("0", 99) + `}`} {
+		if r, err := reserve(input); err != nil || r.Amounts["input.amount"] != fifty {
+			t.Errorf("%s: %+v, %v", input, r, err)
+		}
+	}
+	for _, input := range []string{`{"amount":1e50}`, `{"amount":[1,2e-49]}`, `{"amount":1.7e308}`} {
+		var long *LimitReached
+		if r, err := reserve(input); r != nil || !errors.As(err, &long) || long.OperationID != "a" ||
+			long.Message != "the daily limit for input.amount cannot add up a number with more than 50 characters in that field" {
+			t.Errorf("%s: %+v, %v", input, r, err)
+		}
 	}
 
 	// A list in the middle of the path.
@@ -111,12 +126,13 @@ func TestFits(t *testing.T) {
 		{"50th run", []Limit{runs(50)}, many(49), "1", ""},
 		{"51st run", []Limit{runs(50)}, many(50), "1", runsOver},
 		{"second full", []Limit{sum(1000), runs(50)}, many(50), "1", runsOver},
+		{"limit of other operations", []Limit{{Operations: []string{"mail.*"}, Runs: 1}, sum(500)}, used("mail.send", "1"), "500", ""},
 		{"other operations", []Limit{sum(500), runs(1)}, used("mail.send", "500", "500"), "500", ""},
 		// A row from before the limit had this field.
 		{"row without the field", []Limit{sum(500)}, []Usage{{Operation: "pay.out"}}, "500", ""},
 	} {
 		r := &Reservation{OperationID: "a", Usage: used("pay.out", c.amount)[0], Limits: c.limits}
-		err := r.Fits(c.used)
+		err := r.Fits(AddUp(c.limits, c.used))
 		if c.want == "" {
 			if err != nil {
 				t.Errorf("%s: %v", c.name, err)

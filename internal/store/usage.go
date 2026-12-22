@@ -48,19 +48,19 @@ func writeUsage(q dbtx, tx *engine.Transaction) error {
 		}
 	}
 	type clientDay struct{ client, day string }
-	read := map[clientDay][]engine.Usage{} // once per write: many can start together, while everyone waits
-	// shortcut: every start adds up the day again, 3 ms for 10,000 rows; keep running sums when 100 at once are too slow
+	read := map[clientDay]engine.Totals{} // once per write: many can start together, while everyone waits
 	for _, r := range tx.Reservations {
 		k := clientDay{r.Client, r.Day}
-		used, ok := read[k]
+		totals, ok := read[k]
 		if !ok {
-			var err error
-			if used, err = usage(q, r.Client, r.Day); err != nil {
+			used, err := usage(q, r.Client, r.Day)
+			if err != nil {
 				return err
 			}
-			read[k] = used
+			totals = engine.AddUp(r.Limits, used)
+			read[k] = totals
 		}
-		if err := r.Fits(used); err != nil {
+		if err := r.Fits(totals); err != nil {
 			return err
 		}
 		if r.AskOnly {
@@ -74,7 +74,7 @@ func writeUsage(q dbtx, tx *engine.Transaction) error {
 			tx.ID, r.OperationID, r.Client, r.Day, r.Operation, string(amounts)); err != nil {
 			return err
 		}
-		read[k] = append(used, r.Usage)
+		totals.Add(r.Usage)
 	}
 	return nil
 }

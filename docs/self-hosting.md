@@ -55,10 +55,10 @@ Each limit has `operations` and at least one of `runs`, how often they may run i
 - All operations that match a limit share it. If several limits match an operation, each needs room for it.
 - **Put only operations with the same unit and currency in one limit.** makegood adds up the numbers as they are. If one operation takes cents and another takes euros, give each its own limit.
 - A field in `sum` starts with `input.`. Every operation in the limit that agents can see over MCP has to declare it as a number, or as a list with numbers. For a field inside a list, such as `input.items.amount`, all items are added up.
-- An operation is refused when an amount is missing, negative or not a number, or when a list has no amounts or more than 1000.
+- An operation is refused when an amount is missing, negative or not a number, when a list has no amounts or more than 1000, or when a number has more than 50 characters.
 - A new limit counts from the restart on. What ran before under no limit does not count. If you only change the number of a limit, what was used that day still counts.
 - Limits and stops belong to the name of a client. A renamed client starts at zero, and a stop stays with the old name. Stop the new name as well if it should not work.
-- For every start of a limited operation, makegood adds up what the client has used that day. With tens of thousands of counted operations per client and day, starts get slower.
+- When limited operations start, makegood adds up once what the client has used that day, and other transactions wait meanwhile. With 10,000 counted operations that takes about 0.02 seconds.
 
 ## Postgres
 

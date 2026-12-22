@@ -163,6 +163,39 @@ func TestTwoInOneWrite(t *testing.T) {
 	wantUsage(t, s, "o1", day1, engine.Usage{Operation: "svc.b", Amounts: map[string]string{}})
 }
 
+func TestManyInOneWrite(t *testing.T) {
+	s, _ := open(t)
+	limits := func(most float64) []engine.Limit {
+		return []engine.Limit{{Operations: []string{"svc.b"}, Runs: 1}, {Operations: []string{"svc.*"}, Sum: map[string]float64{"input.n": most}}}
+	}
+	first := pair(t, "t1")
+	reserve(t, first, t0, limits(3))
+	must(t, s.Create(first, nil, time.Time{}))
+
+	// 3 are used and 4.5 more are asked for, each counting for the next.
+	next := func(most float64) *engine.Transaction {
+		var ops []engine.Operation
+		for _, id := range []string{"a", "b", "c"} {
+			op := pair(t, "x").Operations[0]
+			op.ID, op.AllowRepeat = id, true
+			ops = append(ops, op)
+		}
+		tx, err := engine.New("t2", engine.Options{Owner: "o1"}, ops, t0)
+		must(t, err)
+		reserve(t, tx, t0, limits(most))
+		return tx
+	}
+	err := s.Create(next(7.4), nil, time.Time{})
+	wantOver(t, err, "c")
+	if want := "the daily limit of 7.4 for input.n is reached: 6 used, 1.5 asked for; it starts again at 00:00 UTC"; err.Error() != want {
+		t.Fatalf("%v, want %s", err, want)
+	}
+	must(t, s.Create(next(7.5), nil, time.Time{}))
+	if used, err := s.Usage("o1", day1); err != nil || len(used) != 5 {
+		t.Fatalf("%v %v", used, err)
+	}
+}
+
 func TestOwnRowIsReplaced(t *testing.T) {
 	s, _ := open(t)
 	tx := newTx(t, "t1", "", "")

@@ -35,8 +35,8 @@ type Usage struct {
 type Reservation struct {
 	OperationID, Client, Day string
 	Usage
-	Limits  []Limit
-	AskOnly bool // compare only, do not reserve
+	Limits  []Limit // all of the client, also those that do not match
+	AskOnly bool    // compare only, do not reserve
 }
 
 // LimitReached says that an operation does not fit its client's limits. It is
@@ -49,23 +49,27 @@ func (e *LimitReached) Error() string { return e.Message }
 // no longer counts.
 func (o *Operation) FreesLimit() bool { return o.State == OpFailed }
 
-// maxAmounts bounds how many numbers of one field are added up: it happens while
-// every other transaction waits.
-const maxAmounts = 1000
+// These bound how many numbers of one field are added up, and how long each may
+// be: it happens while every other transaction waits.
+const (
+	maxAmounts = 1000
+	maxLength  = 50
+)
 
 // Reserve reads from the operation what it takes from the limits that match it.
 // It returns nil when none does.
 func Reserve(limits []Limit, client string, op *Operation, now time.Time) (*Reservation, error) {
 	r := &Reservation{OperationID: op.ID, Client: client, Day: now.UTC().Format(time.DateOnly),
-		Usage: Usage{Operation: op.Name, Amounts: map[string]string{}}}
+		Usage: Usage{Operation: op.Name, Amounts: map[string]string{}}, Limits: limits}
 	var fields []string
+	matches := false
 	for _, l := range limits {
 		if Matches(l.Operations, op.Name) {
-			r.Limits = append(r.Limits, l)
+			matches = true
 			fields = slices.AppendSeq(fields, maps.Keys(l.Sum))
 		}
 	}
-	if r.Limits == nil {
+	if !matches {
 		return nil, nil
 	}
 	var input any
@@ -75,55 +79,65 @@ func Reserve(limits []Limit, client string, op *Operation, now time.Time) (*Rese
 	slices.Sort(fields)
 	for _, field := range slices.Compact(fields) {
 		left := maxAmounts
-		sum, ok := amount(input, strings.Split(field, ".")[1:], &left)
-		if left < 0 {
-			return nil, &LimitReached{op.ID, fmt.Sprintf("the daily limit for %s cannot add up more than %d amounts in that field", field, maxAmounts)}
+		sum, problem := amount(input, strings.Split(field, ".")[1:], &left)
+		if !decoded {
+			problem = noAmount
 		}
-		if !decoded || !ok {
-			return nil, &LimitReached{op.ID, "the daily limit for " + field + " needs a number of 0 or more in that field"}
+		if problem != "" {
+			return nil, &LimitReached{op.ID, "the daily limit for " + field + " " + problem + " in that field"}
 		}
 		r.Amounts[field] = decimal(sum)
 	}
 	return r, nil
 }
 
-// amount adds up the numbers at a path, over all items of any list on the way.
-// It gives up when left, the numbers it may still read, falls below 0.
-func amount(v any, path []string, left *int) (*big.Rat, bool) {
+const noAmount = "needs a number of 0 or more"
+
+// amount adds up the numbers at a path, over all items of any list on the way,
+// or says what is wrong with them. left is how many numbers it may still read.
+func amount(v any, path []string, left *int) (sum *big.Rat, problem string) {
 	if list, ok := v.([]any); ok {
+		if len(list) == 0 {
+			return nil, noAmount
+		}
 		sum := new(big.Rat)
 		for _, item := range list {
-			n, ok := amount(item, path, left)
-			if !ok {
-				return nil, false
+			n, problem := amount(item, path, left)
+			if problem != "" {
+				return nil, problem
 			}
 			sum.Add(sum, n)
 		}
-		return sum, len(list) > 0
+		return sum, ""
 	}
 	if len(path) > 0 {
 		m, _ := v.(map[string]any)
 		child, ok := m[path[0]]
 		if !ok {
-			return nil, false
+			return nil, noAmount
 		}
 		return amount(child, path[1:], left)
 	}
 	if *left--; *left < 0 {
-		return nil, false
+		return nil, fmt.Sprintf("cannot add up more than %d amounts", maxAmounts)
 	}
 	n, ok := v.(json.Number)
 	f, err := n.Float64()
 	if !ok || err != nil || f < 0 {
-		return nil, false
+		return nil, noAmount
 	}
-	return rat(f), true
+	if len(shortest(f)) > maxLength {
+		return nil, fmt.Sprintf("cannot add up a number with more than %d characters", maxLength)
+	}
+	return rat(f), ""
 }
 
-// rat takes the shortest decimal form of the value, never the text of the input:
-// an exponent such as 1e-999999999 would make big.Rat use huge memory.
+// shortest is the shortest decimal form of a number. Use it and never the text of
+// the input: an exponent such as 1e-999999999 would make big.Rat use huge memory.
+func shortest(f float64) string { return strconv.FormatFloat(f, 'f', -1, 64) }
+
 func rat(f float64) *big.Rat {
-	r, _ := new(big.Rat).SetString(strconv.FormatFloat(f, 'f', -1, 64))
+	r, _ := new(big.Rat).SetString(shortest(f))
 	return r
 }
 
@@ -133,48 +147,71 @@ func decimal(r *big.Rat) string {
 	return r.FloatString(digits)
 }
 
-// Used says what of the usage counts towards the limit, to show it.
-func (l Limit) Used(u []Usage) (runs int, sums map[string]float64) {
-	runs, exact := l.used(u)
-	sums = map[string]float64{}
-	for field, sum := range exact {
-		sums[field], _ = sum.Float64()
-	}
-	return runs, sums
+// Totals is what counts towards each limit of a client on one day. Adding to it
+// is cheap, so that a day is read and added up only once for many starts.
+type Totals []total
+
+type total struct {
+	Limit
+	runs int
+	sums map[string]*big.Rat
 }
 
-func (l Limit) used(used []Usage) (runs int, sums map[string]*big.Rat) {
-	sums = map[string]*big.Rat{}
-	for field := range l.Sum {
-		sums[field] = new(big.Rat)
+// AddUp starts the totals of some limits with what was used so far.
+func AddUp(limits []Limit, used []Usage) Totals {
+	t := make(Totals, len(limits))
+	for i, l := range limits {
+		t[i] = total{Limit: l, sums: map[string]*big.Rat{}}
+		for field := range l.Sum {
+			t[i].sums[field] = new(big.Rat)
+		}
 	}
 	for _, u := range used {
-		if !Matches(l.Operations, u.Operation) {
+		t.Add(u)
+	}
+	return t
+}
+
+// Add counts one more operation towards the limits that match it.
+func (t Totals) Add(u Usage) {
+	for i := range t {
+		if !Matches(t[i].Operations, u.Operation) {
 			continue
 		}
-		runs++
-		for field, sum := range sums {
+		t[i].runs++
+		for field, sum := range t[i].sums {
 			if n, ok := new(big.Rat).SetString(u.Amounts[field]); ok {
 				sum.Add(sum, n)
 			}
 		}
 	}
-	return runs, sums
 }
 
-// Fits compares the reservation with what already counts on its day.
-func (r *Reservation) Fits(used []Usage) error {
-	for _, l := range r.Limits {
-		runs, sums := l.used(used)
-		if l.Runs > 0 && runs >= l.Runs {
-			return r.over(fmt.Sprintf("the daily limit of %d runs is reached", l.Runs))
+// Used says what of the usage counts towards the limit, to show it.
+func (l Limit) Used(u []Usage) (runs int, sums map[string]float64) {
+	t := AddUp([]Limit{l}, u)[0]
+	sums = map[string]float64{}
+	for field, sum := range t.sums {
+		sums[field], _ = sum.Float64()
+	}
+	return t.runs, sums
+}
+
+// Fits compares the reservation with the totals of its limits on its day.
+func (r *Reservation) Fits(totals Totals) error {
+	for _, t := range totals {
+		if !Matches(t.Operations, r.Operation) {
+			continue
 		}
-		for _, field := range slices.Sorted(maps.Keys(l.Sum)) {
+		if t.Runs > 0 && t.runs >= t.Runs {
+			return r.over(fmt.Sprintf("the daily limit of %d runs is reached", t.Runs))
+		}
+		for _, field := range slices.Sorted(maps.Keys(t.Sum)) {
 			asked, ok := new(big.Rat).SetString(r.Amounts[field])
-			limit := rat(l.Sum[field])
-			if !ok || new(big.Rat).Add(sums[field], asked).Cmp(limit) > 0 {
+			limit := rat(t.Sum[field])
+			if !ok || new(big.Rat).Add(t.sums[field], asked).Cmp(limit) > 0 {
 				return r.over(fmt.Sprintf("the daily limit of %s for %s is reached: %s used, %s asked for",
-					decimal(limit), field, decimal(sums[field]), r.Amounts[field]))
+					decimal(limit), field, decimal(t.sums[field]), r.Amounts[field]))
 			}
 		}
 	}

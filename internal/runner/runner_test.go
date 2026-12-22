@@ -92,7 +92,7 @@ func (m *memStore) put(tx *engine.Transaction, due time.Time) error {
 				used = append(used, u.Usage)
 			}
 		}
-		if err := r.Fits(used); err != nil {
+		if err := r.Fits(engine.AddUp(r.Limits, used)); err != nil {
 			return err
 		}
 		if !r.AskOnly {
