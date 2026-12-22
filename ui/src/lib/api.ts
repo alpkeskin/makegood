@@ -200,6 +200,31 @@ export type SweepReport = {
   errors?: string[]
 }
 
+/** The client of a stop that holds for all of them. */
+export const everyone = "*"
+
+export type Stop = { client: string; by: string; reason?: string; at: string }
+
+/** A daily limit, and what counts towards it today. */
+export type LimitUse = {
+  operations: string[]
+  runs?: number
+  runs_used: number
+  /** Input field, such as input.amount, to the most it may add up to. */
+  sum?: Record<string, number>
+  sum_used?: Record<string, number>
+}
+
+export type Client = {
+  name: string
+  /** Nothing here means that it is stopped but no longer configured. */
+  role?: "agent" | "operator" | "viewer"
+  /** What it may run. Nothing here means everything. */
+  operations?: string[]
+  stopped?: Stop
+  limits?: LimitUse[]
+}
+
 /** A refusal by makegood, or status 0 when it cannot be reached. */
 export class ApiError extends Error {
   status: number
@@ -243,6 +268,7 @@ function query(ask: Record<string, string | number | boolean | undefined>) {
 }
 
 const channel = (name: string) => `/v1/channels/${encodeURIComponent(name)}`
+const client = (name: string) => `/v1/clients/${encodeURIComponent(name)}`
 const user = (name: string) => `/v1/users/${encodeURIComponent(name)}`
 const tx = (id: string) => `/v1/transactions/${encodeURIComponent(id)}`
 
@@ -299,6 +325,17 @@ export const api = {
       "GET",
       `/v1/audit?${query(ask)}`
     ),
+
+  clients: () =>
+    request<{ clients: Client[]; everyone?: Stop }>("GET", "/v1/clients"),
+  stopClient: (name: string, reason: string) =>
+    request<{ in_progress?: number }>(
+      "POST",
+      `${client(name)}/stop`,
+      JSON.stringify({ reason })
+    ),
+  startClient: (name: string) =>
+    request<unknown>("POST", `${client(name)}/start`, "{}"),
 
   people: () =>
     request<{ users: Person[]; operations: string[] }>("GET", "/v1/users"),

@@ -11,6 +11,12 @@ export const sessionQuery = queryOptions({
   refetchInterval: 60_000,
 })
 
+export const clientsQuery = queryOptions({
+  queryKey: ["clients"],
+  queryFn: api.clients,
+  refetchInterval: every5s,
+})
+
 const waitingQuery = queryOptions({
   queryKey: ["tx", "list", "waiting"],
   refetchInterval: every5s,

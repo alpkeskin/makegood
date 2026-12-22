@@ -4,14 +4,17 @@ import type {
   Finding,
   FindingDecision,
   FindingKind,
+  LimitUse,
   OpDecision,
   OpState,
   Operation,
   Role,
+  Stop,
   Transaction,
   TxDecision,
   TxState,
 } from "./api"
+import { everyone } from "./api"
 import { show } from "./text"
 
 export const txWords: Record<TxState, string> = {
@@ -374,12 +377,48 @@ const channelEvents: Record<string, string> = {
   "channel.changed": "Slack channel changed",
   "channel.removed": "Slack channel removed",
 }
+const clientEvents: Record<string, string> = {
+  "client.stopped": "Agent stopped",
+  "client.started": "Agent started",
+}
 const sweepEvents: Record<string, string> = {
   "sweep.undo": "Undo of a sweep finding requested",
   "sweep.ignore": "Sweep finding ignored",
   "sweep.acknowledge": "Sweep finding acknowledged",
 }
-Object.assign(eventNames, personEvents, channelEvents, sweepEvents)
+Object.assign(
+  eventNames,
+  personEvents,
+  channelEvents,
+  clientEvents,
+  sweepEvents
+)
+
+export const stopText = ({ client, by, reason }: Stop) =>
+  `${client === everyone ? "All agents are" : `${show(client)} is`} stopped by ${show(by)}` +
+  (reason ? `: ${show(reason)}` : "")
+
+/** What a stop could not hold back. Undefined means that it is not known. */
+export function callsLeft(n?: number): string {
+  if (n === undefined)
+    return "The number of calls still in progress is not known."
+  if (n === 0) return "No call is in progress."
+  return `${n} ${n === 1 ? "call is" : "calls are"} still in progress and cannot be taken back.`
+}
+
+/** What is used of a limit. The server adds up exactly, so nothing is rounded. */
+export function limitsUsed(l: LimitUse): { text: string; full: boolean }[] {
+  const line = (used: number, most: number, of: string) => ({
+    text: `${used} of ${most} ${of}`,
+    full: used >= most,
+  })
+  return [
+    ...(l.runs ? [line(l.runs_used, l.runs, "runs")] : []),
+    ...Object.entries(l.sum ?? {}).map(([field, most]) =>
+      line(l.sum_used?.[field] ?? 0, most, `for ${field}`)
+    ),
+  ]
+}
 
 /** What sweep can find when it compares makegood's records with a service. */
 export const findingKinds: Record<
@@ -432,6 +471,7 @@ export const auditKinds = {
   },
   accounts: { name: "Accounts", types: Object.keys(personEvents) },
   channels: { name: "Notifications", types: Object.keys(channelEvents) },
+  agents: { name: "Agents stopped", types: Object.keys(clientEvents) },
   sweep: { name: "Sweep", types: Object.keys(sweepEvents) },
 }
 export type AuditKind = keyof typeof auditKinds
@@ -467,6 +507,13 @@ export function auditDetail({ by, type, data = {} }: AuditEntry): string {
       data.kind as FindingKind
     ]
     return (kind ? `${kind.name}: ` : "") + show(data.resource)
+  }
+  if (typeof data.client === "string") {
+    const of = data.client === everyone ? "All agents" : show(data.client)
+    if (!data.reason) return of
+    // The reason is that of the stop, also when it is lifted.
+    const link = type === "client.started" ? ", stopped for: " : ": "
+    return of + link + show(data.reason)
   }
   const name = data.user ?? data.channel
   if (name === undefined) return data.reason ? show(data.reason) : ""

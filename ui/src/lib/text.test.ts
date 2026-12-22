@@ -15,10 +15,13 @@ import type { Operation, Transaction } from "./api"
 import {
   auditDetail,
   auditKinds,
+  callsLeft,
   eventWords,
   failedIn,
   findingKinds,
+  limitsUsed,
   opChoice,
+  stopText,
   txChoice,
   waitingIn,
 } from "./words"
@@ -269,4 +272,77 @@ test("decisions about sweep findings read as words", () => {
     "sweep.acknowledge",
   ])
   expect(findingKinds.missing.name).toBe("Missing")
+})
+
+test("a stop says who, by whom and why", () => {
+  const stop = { client: "team/bot", by: "ann", at: "" }
+  expect(stopText({ ...stop, reason: "too many refunds" })).toBe(
+    "team/bot is stopped by ann: too many refunds"
+  )
+  expect(stopText(stop)).toBe("team/bot is stopped by ann")
+  expect(stopText({ ...stop, client: "*" })).toBe(
+    "All agents are stopped by ann"
+  )
+})
+
+test("an unknown number of calls is never shown as none", () => {
+  expect(callsLeft(undefined)).toMatch(/not known/)
+  expect(callsLeft(0)).toBe("No call is in progress.")
+  expect(callsLeft(1)).toMatch(/^1 call is /)
+  expect(callsLeft(2)).toMatch(/^2 calls are /)
+})
+
+test("each limit shows what is used, and when it is full", () => {
+  expect(
+    limitsUsed({
+      operations: ["payment.*"],
+      runs: 5,
+      runs_used: 5,
+      sum: { "input.amount": 500, "input.fee": 0.3 },
+      sum_used: { "input.amount": 120.5 },
+    })
+  ).toEqual([
+    { text: "5 of 5 runs", full: true },
+    { text: "120.5 of 500 for input.amount", full: false },
+    { text: "0 of 0.3 for input.fee", full: false },
+  ])
+  // Runs are always counted, but only shown where they are limited.
+  expect(
+    limitsUsed({
+      operations: ["*"],
+      runs_used: 9,
+      sum: { "input.fee": 0.3 },
+      sum_used: { "input.fee": 0.3 },
+    })
+  ).toEqual([{ text: "0.3 of 0.3 for input.fee", full: true }])
+})
+
+test("the audit log names the agent and the reason of its stop", () => {
+  const entry = { id: 1, time: "", by: "ann", type: "client.stopped" }
+  const data = { client: "bot", reason: "runaway" }
+  expect(eventWords("client.stopped")).toBe("Agent stopped")
+  expect(eventWords("client.started")).toBe("Agent started")
+  expect(auditDetail({ ...entry, data })).toBe("bot: runaway")
+  expect(auditDetail({ ...entry, data: { client: "*", reason: "" } })).toBe(
+    "All agents"
+  )
+  expect(auditDetail({ ...entry, type: "client.started", data })).toBe(
+    "bot, stopped for: runaway"
+  )
+  expect(auditKinds.agents.types).toEqual(["client.stopped", "client.started"])
+})
+
+test("an agent's name is escaped in the address", async () => {
+  const sent: unknown[] = []
+  vi.stubGlobal("fetch", (path: string, init: RequestInit) => {
+    sent.push([path, init.body])
+    return Promise.resolve(new Response("{}"))
+  })
+  await api.stopClient("team/my bot", "why")
+  await api.startClient("*")
+  vi.unstubAllGlobals()
+  expect(sent).toEqual([
+    ["/v1/clients/team%2Fmy%20bot/stop", '{"reason":"why"}'],
+    ["/v1/clients/*/start", "{}"],
+  ])
 })
