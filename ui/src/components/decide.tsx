@@ -26,6 +26,8 @@ import type { Entry } from "@/lib/text"
 import { visible, writeOutputs } from "@/lib/text"
 import type { Choice, Waiting } from "@/lib/words"
 import {
+  NotRun,
+  checkRan,
   failedIn,
   needsAnother,
   opChoice,
@@ -36,7 +38,9 @@ import {
 
 /**
  * A refusal whose question has already left the page, because someone else
- * answered it first. Nobody should believe that their answer counted.
+ * answered it first. Nobody should believe that their answer counted. Also an
+ * approved step that did not run: its question is gone, and its dialog with it,
+ * so this dialog takes over.
  */
 export function Refused() {
   const client = useQueryClient()
@@ -49,6 +53,34 @@ export function Refused() {
     decision: string
     operation?: string
   }
+  const close = () => client.getMutationCache().clear()
+  if (last.error instanceof NotRun)
+    return (
+      <Dialog open onOpenChange={close}>
+        <DialogContent
+          className="p-5 sm:max-w-lg"
+          onCloseAutoFocus={(e) => {
+            e.preventDefault()
+            document.getElementById("content")?.focus()
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle className="pr-10 leading-tight font-semibold">
+              Approved, but it did not run
+              <span className="mt-1 block font-mono text-xs font-normal break-all">
+                {operation}
+              </span>
+            </DialogTitle>
+            <DialogDescription className="wrap-anywhere text-destructive">
+              {last.error.message}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogClose asChild>
+            <Button className="justify-self-end">Close</Button>
+          </DialogClose>
+        </DialogContent>
+      </Dialog>
+    )
   return (
     <div
       role="alert"
@@ -59,10 +91,7 @@ export function Refused() {
         {operation && <span className="font-mono"> {operation}</span>}.{" "}
         {last.error.message}
       </p>
-      <Button
-        variant="outline"
-        onClick={() => client.getMutationCache().clear()}
-      >
+      <Button variant="outline" onClick={close}>
         Close
       </Button>
     </div>
@@ -96,6 +125,9 @@ function Confirm({
     meta: { decision: choice.label, operation: operation?.operation },
     mutationFn: act,
     onSuccess: () => setOpen(false),
+    onError: (error) => {
+      if (error instanceof NotRun) setOpen(false) // Refused shows it from here
+    },
     // Also after a refusal: someone else may have decided first.
     onSettled: () => void client.invalidateQueries({ queryKey: ["tx"] }),
   })
@@ -263,7 +295,13 @@ export function OpButton({
           ? op.outputs
           : undefined
       }
-      act={(extra) => api.decideOperation(tx.id, op.id, decision, extra)}
+      act={async (extra) =>
+        checkRan(
+          await api.decideOperation(tx.id, op.id, decision, extra),
+          op.id,
+          decision
+        )
+      }
     />
   )
 }
@@ -294,8 +332,9 @@ export type Asked = Waiting & { op: Operation }
 
 /**
  * One answer to several requests for approval. Every one of them is shown
- * again, and those that makegood refused stay on the screen. Keep it outside
- * the list: the rows are gone before the refusals have been read.
+ * again, and those that makegood refused, or that did not run, stay on the
+ * screen. Keep it outside the list: the rows are gone before the refusals have
+ * been read.
  */
 export function DecideAll({
   items: asked,
@@ -318,14 +357,18 @@ export function DecideAll({
 
   const send = useMutation({
     mutationFn: async (all: Asked[]) => {
-      const refused: { item: Asked; message: string }[] = []
+      const refused: { item: Asked; error: Error }[] = []
       for (const [i, item] of all.entries()) {
         try {
-          await api.decideOperation(item.tx.id, item.op.id, decision, {
-            reason: reason.trim(),
-          })
+          const tx = await api.decideOperation(
+            item.tx.id,
+            item.op.id,
+            decision,
+            { reason: reason.trim() }
+          )
+          checkRan(tx, item.op.id, decision)
         } catch (error) {
-          refused.push({ item, message: (error as Error).message })
+          refused.push({ item, error: error as Error })
         }
         setAnswered(i + 1)
       }
@@ -337,6 +380,7 @@ export function DecideAll({
     onSettled: () => void client.invalidateQueries({ queryKey: ["tx"] }),
   })
   const refused = send.data?.length ? send.data : undefined
+  const someNotRun = refused?.some(({ error }) => error instanceof NotRun)
 
   return (
     <Dialog
@@ -358,12 +402,14 @@ export function DecideAll({
         <DialogHeader>
           <DialogTitle className="pr-10 leading-tight font-semibold">
             {refused
-              ? `${refused.length} of ${asked.length} answers did not count`
+              ? `${refused.length} of ${asked.length} ${someNotRun ? "did not go through" : "answers did not count"}`
               : `${label} ${asked.length} ${asked.length === 1 ? "step" : "steps"}`}
           </DialogTitle>
           <DialogDescription>
             {refused
-              ? "The others did. These are still as they were, or someone else answered first."
+              ? someNotRun
+                ? "The others did. Below is what happened to these."
+                : "The others did. These are still as they were, or someone else answered first."
               : decision === "reject"
                 ? "None of these will run. The agent, or the rule each transaction was started with, decides what happens to the other steps."
                 : `${runsWhen(held, asked.length)} ${lasting === 0 ? "All of them can be undone later." : lasting === asked.length ? "None of them has an automatic undo." : `${lasting} of them ${lasting === 1 ? "has" : "have"} no automatic undo.`}${halfway > 0 ? ` ${halfway} of them ${halfway === 1 ? "runs" : "run"} only after another person has approved too.` : ""}`}
@@ -374,8 +420,8 @@ export function DecideAll({
           tabIndex={0}
           aria-label="Steps"
         >
-          {(refused ?? asked.map((item) => ({ item, message: "" }))).map(
-            ({ item, message }) => (
+          {(refused ?? asked.map((item) => ({ item, error: undefined }))).map(
+            ({ item, error }) => (
               <li key={item.id} className="border-b p-3 last:border-b-0">
                 <p className="mb-1.5 flex flex-wrap justify-between gap-x-4">
                   <span className="font-mono text-xs font-semibold break-all">
@@ -385,9 +431,9 @@ export function DecideAll({
                     <bdi>{visible(item.tx.key ?? item.tx.id)}</bdi>
                   </span>
                 </p>
-                {message ? (
+                {error ? (
                   <p role="alert" className="text-destructive">
-                    {message}
+                    {error.message}
                   </p>
                 ) : (
                   <Values of={item.op.input} />

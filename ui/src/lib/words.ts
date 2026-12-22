@@ -16,7 +16,7 @@ import type {
   TxState,
 } from "./api"
 import { everyone } from "./api"
-import { show } from "./text"
+import { show, visible } from "./text"
 
 export const txWords: Record<TxState, string> = {
   CREATED: "Open, nothing run yet",
@@ -223,6 +223,26 @@ export function opChoice(
           "The effect stays, and the transaction ends as failed with some effects kept.",
       }
   }
+}
+
+/** An approval that counted, of a step that then could not start. */
+export class NotRun extends Error {}
+
+/**
+ * The server records an approval even when a limit refuses the step at its
+ * start. That is no refusal, but whoever approved has to learn it.
+ */
+export function checkRan(
+  tx: Transaction,
+  opID: string,
+  decision: OpDecision
+): Transaction {
+  const op = tx.operations?.find(({ id }) => id === opID)
+  if (decision === "approve" && op?.state === "FAILED")
+    throw new NotRun(
+      `It was approved, but it did not run${op.error ? `: ${visible(op.error)}` : "."}`
+    )
+  return tx
 }
 
 /** The server commits past a failed step only when it is named. */

@@ -13,9 +13,11 @@ import {
 import { validateTo } from "./to"
 import type { Operation, Transaction } from "./api"
 import {
+  NotRun,
   auditDetail,
   auditKinds,
   callsLeft,
+  checkRan,
   eventWords,
   failedIn,
   findingKinds,
@@ -420,4 +422,28 @@ test("approving several says how many a stop holds back", () => {
   expect(runsWhen(3, 3)).toBe(
     "makegood runs each of these only once its agent, which is stopped, is started again."
   )
+})
+
+test("an approved step that a limit refuses is no success", () => {
+  const after = (state: string, error?: string) =>
+    ({
+      operations: [
+        { id: "op1", state: "FAILED", error: "another step" },
+        { id: "op2", state, error },
+      ],
+    }) as Transaction
+  const reached = after("FAILED", "the daily limit of 2 runs is reached")
+  expect(() => checkRan(reached, "op2", "approve")).toThrow(
+    new NotRun(
+      "It was approved, but it did not run: the daily limit of 2 runs is reached"
+    )
+  )
+  expect(() => checkRan(after("FAILED"), "op2", "approve")).toThrow(NotRun)
+
+  // It runs, waits for another person, or was never meant to run.
+  for (const state of ["RUNNING", "PENDING", "AWAITING_APPROVAL"]) {
+    const tx = after(state)
+    expect(checkRan(tx, "op2", "approve")).toBe(tx)
+  }
+  expect(checkRan(reached, "op2", "reject")).toBe(reached)
 })
