@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alpkeskin/makegood/internal/engine"
 	"github.com/alpkeskin/makegood/internal/runner"
 	"github.com/alpkeskin/makegood/internal/service"
 	"github.com/alpkeskin/makegood/internal/store"
@@ -179,4 +180,51 @@ func TestNoClientIsCalledEveryone(t *testing.T) {
 	if err := auth.CheckNames(); err == nil || !strings.Contains(err.Error(), "*") {
 		t.Fatal(err)
 	}
+}
+
+func TestAStoppedOperatorStartsNoWorkForOthers(t *testing.T) {
+	s := newServer(t)
+	run := func(token, id, body string) reply {
+		t.Helper()
+		return s.do(token, "POST", "/v1/transactions/"+id+"/operations", body)
+	}
+	const refund = `{"operation":"payment.refund","input":{"payment":"p1","amount":200}}`
+
+	open := s.begin("tok-a", `{}`)
+	asked := s.begin("tok-a", `{}`)
+	s.want(run("tok-a", asked, refund), 200, "")
+	done := s.begin("tok-a", `{}`)
+	s.want(run("tok-a", done, ticket), 200, "")
+	unsure := s.begin("tok-a", `{}`)
+	s.answer(lost)
+	s.want(run("tok-a", unsure, `{"operation":"payment.refund","input":{"payment":"p2","amount":5}}`), 200, "")
+	s.until(unsure, engine.RequiresAttention)
+	s.answer(yes)
+
+	refused := func(client string) {
+		t.Helper()
+		calls := s.calls.Load()
+		r := s.want(run("tok-op", open, ticket), 409, "stopped")
+		if !strings.Contains(r.Body, "client "+client+" was stopped by ops") {
+			t.Fatal(r.Body)
+		}
+		if r = s.do("tok-op", "GET", "/v1/transactions/"+open, ""); r.get("operations.0") != nil || s.calls.Load() != calls {
+			t.Fatalf("a refused operation was added or called: %s", r.Body)
+		}
+	}
+	s.want(s.do("tok-op", "POST", "/v1/clients/ops/stop", `{}`), 200, "")
+	refused("ops")
+
+	// Decisions are not new work.
+	s.want(s.do("tok-op", "POST", "/v1/transactions/"+asked+"/operations/op1/approve", `{}`), 200, "")
+	s.want(s.do("tok-op", "POST", "/v1/transactions/"+unsure+"/operations/op1/resolve", `{"outcome":"not_applied"}`), 200, "")
+	s.want(s.do("tok-op", "POST", "/v1/transactions/"+done+"/compensate", `{}`), 200, "")
+	s.until(done, engine.Compensated)
+
+	s.want(s.do("tok-op", "POST", "/v1/clients/*/stop", `{}`), 200, "")
+	refused("agent-a")
+	s.want(s.do("tok-op", "POST", "/v1/clients/ops/start", `{}`), 200, "")
+	s.want(run("tok-op", open, ticket), 409, "stopped")
+	s.want(s.do("tok-op", "POST", "/v1/clients/*/start", `{}`), 200, "")
+	s.want(run("tok-op", open, ticket), 200, "")
 }

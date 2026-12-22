@@ -231,6 +231,10 @@ func (r *Runner) heldBy(owner string) string {
 	return r.stops[store.Everyone].By
 }
 
+// StoppedBy is heldBy for any client. It is only for a change passed to Do, which
+// runs with mu held.
+func (r *Runner) StoppedBy(client string) string { return r.heldBy(client) }
+
 // inProgress counts the calls of a client that are being made, without checks.
 func (r *Runner) inProgress(client string) (n int, err error) {
 	ids, err := r.store.Active()

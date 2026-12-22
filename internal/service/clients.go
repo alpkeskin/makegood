@@ -37,8 +37,8 @@ func (s *Service) stops() map[string]*store.Stop {
 	return out
 }
 
-func stopped(by string) *Error {
-	return refuse("stopped", "this client was stopped by %s; it starts no new work until a person starts it again", by)
+func stopped(client, by string) *Error {
+	return refuse("stopped", "client %s was stopped by %s; no new work starts for it until a person starts it again", client, by)
 }
 
 // ListClients shows the clients and their stops to people who see everything.
