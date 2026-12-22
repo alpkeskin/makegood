@@ -46,6 +46,7 @@ Changes take effect after a restart. Work in progress keeps the definition it wa
 | `retry` | `max_attempts` (default 3), `initial` (1s) and `max` (1m). The wait doubles each time. |
 | `timeout` | For one attempt. Default 30s. |
 | `status` | Changes what a status code means, such as `{ 404: applied }`. Values: `applied`, `not_applied`, `rejected`, `unknown`. |
+| `reply` | Rules for a reply that says it succeeded but refuses in its body. See [Reading the body](#reading-the-body). |
 | `sensitive` | Fields to hide in API replies and tools, such as `[input.email, output.token]`. They are still stored in the database. |
 | `expose` | Operations used only as a check, a compensation or an inventory are hidden from agents over MCP. `true` shows them. |
 
@@ -60,6 +61,26 @@ Changes take effect after a restart. Work in progress keeps the definition it wa
 - plus any lag of the lookup behind the write, such as a read replica or a queue.
 
 A "not found" before then means nothing. If the service gives no bound for one of these, declare no `check`: a lost reply then goes to a person, which is better than a duplicate.
+
+### Reading the body
+
+Some services answer 200 and put a refusal in the body. Without `reply` makegood counts such an answer as succeeded. With it, the first rule whose fields are all there decides:
+
+```yaml
+  erp.order.create:
+    # ... request and output as usual
+    reply:
+      - present: ["${response.order_no}", "${response.error}"]   # refused, but the order may exist
+        outcome: unknown
+      - present: ["${response.error}"]
+        outcome: rejected
+```
+
+- "There" means what it means for `found`: not missing, null, `false`, `0` or empty.
+- Rules are read only for a reply that would otherwise count as succeeded, including a code that `status` made `applied`. `outcome` is `rejected`, `not_applied` or `unknown`, never `applied`: a rule can only make makegood more careful.
+- If you are not sure whether a refusal left an effect behind, say `unknown`. A person then decides.
+- A body that is not JSON matches no rule.
+- The same works for tools of MCP servers.
 
 ### A check must recognise this one action
 

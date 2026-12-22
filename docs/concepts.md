@@ -23,6 +23,8 @@
 | Other 4xx, except 408 and 409 | Failed, not applied |
 | 3xx, 408, 409, 5xx, a timeout or a lost connection | Unknown |
 | makegood stopped during the attempt | Unknown |
+
+The catalog can change this: `status` for a code, and `reply` for a 2xx that refuses in its body. See [Reading the body](catalog.md#reading-the-body).
 | 2xx without a declared output | Succeeded, but a person has to supply the output |
 
 `status` in the catalog changes the meaning of a code for one operation. An operation with `effect: none` can always be tried again, and its missing outputs are simply `null`.
@@ -51,13 +53,13 @@ In an interactive transaction the agent sees the failure and decides. It cannot 
 ## Compensation
 
 - Unknown outcomes are settled first.
-- Compensations run one at a time, in reverse order of dependency, latest first. They follow the same rules for retries and unknown outcomes.
+- Compensations run one at a time, in reverse order of dependency, latest first. They follow the same rules for retries and unknown outcomes. A compensation does not have to be `safe_to_repeat`: without a key, a repeat or a check, an unknown outcome of an undo goes to a person.
 - If one fails, the others still run. Set `on_compensation_failure: stop` to stop instead.
 - A failed or missing compensation always ends in `REQUIRES_ATTENTION`, never in `COMPENSATED`.
 
 ## Duplicates
 
-- The same transaction `key` with the same content returns the existing transaction. With different content it is refused. For an interactive transaction the key alone decides, and the settings of the first request stay in force. An agent that lost its context uses this to find its way back.
+- The same transaction `key` with the same content returns the existing transaction. With different content it is refused. For an interactive transaction the key alone decides, and the settings of the first request stay in force. An agent that lost its context uses this to find its way back. The key stays taken after the transaction has ended: an agent that comes back after it was compensated gets it with what was done and undone, and has to choose a new key to start again.
 - The same operation ID returns the recorded result.
 - The same operation with the same input under a new ID is refused, with the earlier result attached, unless `allow_repeat` is set.
 - `unique` in the catalog allows one live or successful run per value across all transactions.
