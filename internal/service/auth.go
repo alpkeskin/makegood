@@ -9,7 +9,6 @@ import (
 	"maps"
 	"net"
 	"net/http"
-	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -81,7 +80,7 @@ func (who Identity) mayAll(tx *engine.Transaction) bool {
 
 // Matches reports whether a name fits one of the patterns, such as payment.*.
 func Matches(patterns []string, name string) bool {
-	return slices.ContainsFunc(patterns, func(p string) bool { ok, _ := path.Match(p, name); return ok })
+	return engine.Matches(patterns, name)
 }
 
 type identityKey struct{}

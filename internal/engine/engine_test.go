@@ -40,6 +40,8 @@ type sim struct {
 	wake time.Time
 	log  []Event
 	prep Prepare
+
+	asked []string // every Plan.Asked so far
 }
 
 func submit(t *testing.T, opt Options, ops ...Operation) *sim {
@@ -62,6 +64,7 @@ func (s *sim) step() *sim {
 		s.open[st.OperationID] = st
 	}
 	s.wake = plan.WakeAt
+	s.asked = append(s.asked, plan.Asked...)
 	s.log = append(s.log, s.tx.TakeEvents()...)
 	return s
 }

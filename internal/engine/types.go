@@ -220,8 +220,9 @@ type Transaction struct {
 	ErasedAt       time.Time   `json:"erased_at,omitzero"`     // when its details were removed
 	Operations     []Operation `json:"operations,omitempty"`
 
-	Version int64 `json:"-"` // owned by the store
-	events  []Event
+	Reservations []Reservation `json:"-"` // what the next save has to reserve
+	Version      int64         `json:"-"` // owned by the store
+	events       []Event
 }
 
 func (tx *Transaction) Op(id string) *Operation {
