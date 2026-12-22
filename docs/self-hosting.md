@@ -23,6 +23,43 @@ People are not listed here. They have accounts with a password.
 
 Credentials for your APIs come from environment variables named in the catalog. makegood refuses to start when one is missing. Unfinished transactions keep the definitions they were accepted with, so after renaming a variable, keep the old name set as well until they are finished. It never stores, logs or returns their values.
 
+### What an agent may run
+
+Without more settings, an agent may run every operation in the catalog. `operations` and `daily_limits` narrow that down, for clients with the role `agent`:
+
+```yaml
+clients:
+  - name: support-bot
+    role: agent
+    token: file:agent.token
+    operations: ["ticket.*", "payment.refund"]
+    daily_limits:
+      - operations: ["payment.refund"]
+        runs: 50
+        sum: { input.amount: 500 }
+```
+
+makegood reads this when it starts, so restart it after a change. `makegood validate` checks it against the catalog. The **Agents** page of the web UI shows it, with what each agent has used today.
+
+With `operations`, everything else is refused, and over MCP the agent sees only the tools it may run. The list is about what the agent asks for:
+
+- The checks and compensations of an allowed operation run even if they are not in the list.
+- Work that was accepted before you shorten the list goes on. The agent can no longer send such an operation again to read its result, but the transaction still shows it.
+
+To hold everything an agent does, [stop it](concepts.md#stopping-an-agent).
+
+### Daily limits
+
+Each limit has `operations` and at least one of `runs`, how often they may run in a day, and `sum`, how much a field of their input may add up to. The day is the calendar day in UTC. [Concepts](concepts.md#limits) says what counts and what happens when a limit is reached.
+
+- All operations that match a limit share it. If several limits match an operation, each needs room for it.
+- **Put only operations with the same unit and currency in one limit.** makegood adds up the numbers as they are. If one operation takes cents and another takes euros, give each its own limit.
+- A field in `sum` starts with `input.`. Every operation in the limit that agents can see over MCP has to declare it as a number, or as a list with numbers. For a field inside a list, such as `input.items.amount`, all items are added up.
+- An operation is refused when an amount is missing, negative or not a number, or when a list has no amounts or more than 1000.
+- A new limit counts from the restart on. What ran before under no limit does not count. If you only change the number of a limit, what was used that day still counts.
+- Limits and stops belong to the name of a client. A renamed client starts at zero, and a stop stays with the old name. Stop the new name as well if it should not work.
+- For every start of a limited operation, makegood adds up what the client has used that day. With tens of thousands of counted operations per client and day, starts get slower.
+
 ## Postgres
 
 `database` is a SQLite file unless it is a Postgres URL. The password must not be in `makegood.yaml`: give the whole URL with `env:` or `file:`, or leave the password out and set `PGPASSWORD` or a `.pgpass` file.
@@ -32,7 +69,7 @@ database: env:MAKEGOOD_DATABASE   # postgres://makegood@db.internal/makegood?ssl
 ```
 
 - **One process per schema.** makegood takes a lock in Postgres, and a second process on the same schema refuses to start. If the connection that holds the lock dies, makegood stops at once, so that your service manager can start it again. Every write also checks that no other process has taken over in the meantime. Two processes never write at the same time, which is why this is not yet a way to run several makegood servers side by side.
-- **Rights.** At the first start makegood creates its tables in the schema of the URL (`search_path`, normally `public`). The role needs to be able to create tables there, and later only to read and write them.
+- **Rights.** At the first start makegood creates its tables in the schema of the URL (`search_path`, normally `public`). The role needs to be able to create tables there, also when an [upgrade](#upgrading) changes the database. Otherwise it only reads and writes them.
 - **`synchronous_commit` must be on**, which is the default. Without it, a crash of Postgres can lose a write that makegood already acted on, and a call could be repeated. makegood refuses to start when it is off.
 - **Backups.** `pg_dump` while makegood runs, or the backups of your Postgres service. The rules under [Backup](#backup) apply the same way.
 
@@ -58,7 +95,7 @@ With more resources than `limit`, each run takes those that were looked up longe
 
 ## Web UI
 
-Releases include a page for people at the address in `listen`. People sign in with their name and password and see what waits for them, what agents did, and where it broke. They can approve several steps at once, search and filter all transactions, share a filtered view by its address, and save it as a CSV file. A session lasts 12 hours and is kept in memory, so a restart signs everyone out.
+Releases include a page for people at the address in `listen`. People sign in with their name and password and see what waits for them, what agents did, and where it broke. They can approve several steps at once, search and filter all transactions, share a filtered view by its address, and save it as a CSV file. The **Agents** page shows what each agent may run and used today, and [stops](concepts.md#stopping-an-agent) one or all of them. While a stop is in force, every page says so. A session lasts 12 hours and is kept in memory, so a restart signs everyone out.
 
 Programs built with `go install` do not have the page. From a copy of the repository, build it in with Node 22 or newer:
 
@@ -85,13 +122,14 @@ It prints a first password, which alice has to replace when signing in. Admins a
 | `admin` | everything | everything | yes |
 
 - An approver with chosen operations decides about a whole transaction (pause, undo, commit) only if all its operations are among them.
+- Admins can [stop and start agents](concepts.md#stopping-an-agent). Everyone else sees who is stopped.
 - People cannot start work, so nobody approves what they started.
 - For large amounts, `second_approval_above` in the [catalog](catalog.md) asks for two different people.
 - Changed rights count from the next click. Disabling an account or resetting its password ends its sessions. Accounts are not deleted, because the records name them.
 - After five wrong passwords for a name from one address, makegood makes that address wait, longer each time. Behind a proxy all people share one address, and a stranger could lock someone out, unless you set `trusted_proxy`. See [Security](#security).
 - Forgotten password: an admin resets it, or `makegood user password NAME` on the server. There is no reset by e-mail.
 
-**Audit log** in the web UI lists every decision of a person, with filters and CSV export. Admins also see changes to accounts there. Unlike the history of a transaction it has no checksums.
+**Audit log** in the web UI lists every decision of a person and every stop and start of a client, with filters and CSV export. Admins also see changes to accounts there. Unlike the history of a transaction it has no checksums.
 
 There is no single sign-on and no second factor yet.
 
@@ -262,7 +300,7 @@ A webhook gets JSON: `{"id", "type", "questions": [...]}`, where `type` is `ques
 
 | Metric | When |
 |---|---|
-| `makegood_oldest_question_seconds` | a question waits longer than you accept |
+| `makegood_oldest_question_seconds` | a question waits longer than you accept. It also rises while a transaction is paused or its client is stopped |
 | `makegood_notification_failures` | above 0 for a while: messages do not arrive |
 | `makegood_calls_total{outcome="unknown"}` | rises: a service stops answering |
 
@@ -278,7 +316,7 @@ By default makegood keeps everything. With
 retention_days: 365
 ```
 
-it removes the details of a transaction that many days after it ended: inputs, outputs, calls, history and metadata. The key, the state and the values of `unique` stay, so nothing can run a second time because its record was cleaned up. The audit log stays too, including the reasons people gave. This cannot be undone, and backups still have the details.
+it removes the details of a transaction that many days after it ended: inputs, outputs, calls, history and metadata. The key, the state and the values of `unique` stay, so nothing can run a second time because its record was cleaned up. The audit log stays too, including the reasons people gave. So does what counted towards a [daily limit](#daily-limits): the client, the day, the operation and the summed amounts. This cannot be undone, and backups still have the details.
 
 ## Backup
 
@@ -291,3 +329,5 @@ After restoring an old backup, makegood does not know about calls made since the
 Stop, replace the program, start. Until version 1.0, read the release notes first.
 
 Make a backup before. A newer version may change the database when it starts, and the older one then refuses to open it.
+
+Version 0.4 changes the database at its first start, on SQLite and on Postgres. After that, the only way back to 0.3 is the backup.

@@ -41,7 +41,7 @@ Changes take effect after a restart. Work in progress keeps the definition it wa
 | `inventory` | Optional, for [sweep](concepts.md#sweep). An operation that lists what exists at the service. See [Inventory](#inventory). |
 | `compensate` | The operation that counteracts this one. Its input can use `input` and `output`. The check must not find what compensate removed: a check that still finds an undone effect says it is still there. |
 | `unique` | At most one live or successful run per value. The value is free again when the operation failed or was compensated. |
-| `approval_above` | Input fields and limits, such as `{ input.amount: 500 }`. A person approves above the limit, and also when the field is missing or not a number. For a field inside a list, such as `input.items.amount`, every item is compared, not their sum. |
+| `approval_above` | Input fields and limits, such as `{ input.amount: 500 }`. A person approves above the limit, and also when the field is missing or not a number. For a field inside a list, such as `input.items.amount`, every item is compared, not their sum. It looks at one operation at a time. For a total per day, see [daily limits](self-hosting.md#daily-limits). |
 | `second_approval_above` | Like `approval_above`, but two different people have to approve, such as `{ input.amount: 10000 }`. |
 | `retry` | `max_attempts` (default 3), `initial` (1s) and `max` (1m). The wait doubles each time. |
 | `timeout` | For one attempt. Default 30s. |

@@ -23,7 +23,7 @@ Bodies are JSON, up to 1 MiB. Unknown fields are refused.
 | `POST /v1/transactions/{id}/operations/{op}/resolve` | people | Body: `{"outcome": "applied", "output": {...}}`. Outcomes: `applied`, `not_applied`, `compensated`, `kept` |
 | `GET /v1/transactions/{id}/events` | all | History. `intact` is false if it was changed afterwards |
 | `GET /v1/events?after=&limit=` | all | Events of all transactions. Pass `next` as `after` to continue |
-| `GET /v1/audit` | not agents | Decisions of people, newest first. Takes `by`, `type` (several with commas), `q`, `since`, `until`, `limit` and `offset` |
+| `GET /v1/audit` | not agents | Decisions of people, and stops and starts of clients, newest first. Takes `by`, `type` (several with commas), `q`, `since`, `until`, `limit` and `offset` |
 | `GET /v1/users`, `POST /v1/users` | operator, admin | List people, or add one: `{"name": "ann", "role": "approver", "operations": ["payment.*"]}`. The answer has the first password |
 | `PATCH /v1/users/{name}` | operator, admin | Change `role`, `operations` or `disabled` |
 | `POST /v1/users/{name}/password` | operator, admin | Replace the password. The answer has the new one |
@@ -34,6 +34,9 @@ Bodies are JSON, up to 1 MiB. Unknown fields are refused.
 | `GET /v1/sweep?state=&limit=&offset=` | not agents | The last [sweep](concepts.md#sweep) and its findings, open ones first. `state` is a comma-separated list of `pending`, `open`, `resolved`, `gone`. Each finding lists the `decisions` it takes. 404 `sweep_off` when sweep is not configured |
 | `POST /v1/sweep/run` | operator, admin | Run sweep now and wait for it |
 | `POST /v1/sweep/findings/{id}/{decision}` | operator, admin | `ignore`, `undo` or `acknowledge`. Undo opens a transaction of the client `sweep`, keyed `sweep-{id}`, that runs the compensation for the found ID; asking twice returns the same one |
+| `GET /v1/clients` | not agents | The clients, with their limits and stops. See [Clients](#clients) |
+| `POST /v1/clients/{name}/stop` | operator, admin | [Stop](concepts.md#stopping-an-agent) an agent or an operator, or everyone with `*` as the name. Body: `{"reason": "..."}`, optional |
+| `POST /v1/clients/{name}/start` | operator, admin | Lift that stop |
 | `GET /metrics` | not agents | Prometheus metrics |
 
 ### Begin
@@ -63,9 +66,37 @@ Everything is optional. Without `operations` the transaction is interactive. The
 
 The answer comes when the operation is finished, needs a person, or after 30 seconds. Check `operation.state`. When `operation.guidance` is present, it says what to do, and above all what not to do.
 
+Sending an operation again that is already recorded returns its result. It is refused while the client is stopped and the transaction is unfinished (`409`, `stopped`), and after the client lost the right to run it (`403`, `forbidden`). `GET /v1/transactions/{id}` still shows the result.
+
 ### Decisions
 
 For people, a transaction and its operations carry `decisions`: what the one who asks can do at this moment. Where several people have to approve, `approvals` says how many and `approved_by` who already did. On a transaction they are `commit`, `compensate`, `pause` and `resume`. On an operation they are `approve`, `reject` and `retry`, or an `outcome` for `resolve`. `outputs` names the values that `applied` needs. A list has them only with `operations=true`. They can be out of date by the time you answer; makegood then refuses with `409`.
+
+### Clients
+
+`GET /v1/clients` answers:
+
+```json
+{
+  "clients": [
+    {
+      "name": "support-bot",
+      "role": "agent",
+      "operations": ["ticket.*", "payment.refund"],
+      "stopped": {"client": "support-bot", "by": "operator", "reason": "refunds look wrong", "at": "2026-12-22T16:09:50.109382Z"},
+      "limits": [
+        {"operations": ["payment.refund"], "runs": 50, "runs_used": 1, "sum": {"input.amount": 500}, "sum_used": {"input.amount": 300.1}}
+      ]
+    },
+    {"name": "operator", "role": "operator"}
+  ],
+  "everyone": {"client": "*", "by": "operator", "at": "2026-12-22T16:09:50.127362Z"}
+}
+```
+
+`runs_used` and `sum_used` are for today in UTC. `stopped` is there while the client is stopped by name, and `everyone` while all are. Without `operations` a client is not limited to some. A client without a `role` is stopped, but no longer in the configuration.
+
+A stop answers `{"in_progress": 2}`: how many calls were still being made, without checks. If `in_progress` is missing, the client is stopped, but the calls could not be counted. Stopping a client again changes nothing: who stopped it first and why stays.
 
 ### Listing
 
@@ -94,11 +125,11 @@ For people, a transaction and its operations carry `decisions`: what the one who
 |---|---|
 | 400 | `invalid_request`, `invalid_input`, `invalid_operation`, `invalid_resolution`, `unknown_operation`, `output_needed`, `invalid_password`, `wrong_password` |
 | 401, 403 | `unauthorized`, `forbidden`, `password_change_needed` |
-| 404 | `not_found`, `transaction_not_found`, `operation_not_found`, `user_not_found`, `channel_not_found` |
-| 409 | `key_conflict`, `operation_conflict`, `duplicate_operation`, `unique_conflict`, `operation_failed`, `operation_unfinished`, `not_failed`, `nothing_to_commit`, `outcome_unknown`, `not_awaiting_approval`, `already_approved`, `not_retryable`, `nothing_to_resolve`, `requires_attention`, `transaction_paused`, `transaction_committed`, `transaction_stopping`, `transaction_finished`, `too_many_operations`, `name_taken`, `own_account` |
+| 404 | `not_found`, `transaction_not_found`, `operation_not_found`, `user_not_found`, `channel_not_found`, `client_not_found` |
+| 409 | `key_conflict`, `operation_conflict`, `duplicate_operation`, `unique_conflict`, `operation_failed`, `operation_unfinished`, `not_failed`, `nothing_to_commit`, `outcome_unknown`, `not_awaiting_approval`, `already_approved`, `not_retryable`, `nothing_to_resolve`, `requires_attention`, `transaction_paused`, `transaction_committed`, `transaction_stopping`, `transaction_finished`, `too_many_operations`, `name_taken`, `own_account`, `limit_reached`, `stopped`, `not_stopped` |
 | 413 | `too_large` |
 | 429 | `too_many_attempts` |
-| 500 | `internal` |
+| 500 | `internal`, `stop_not_saved` |
 | 502 | `delivery_failed` |
 
 ## MCP
@@ -111,7 +142,7 @@ The endpoint is `/mcp`, over streamable HTTP, with the same tokens.
 | `makegood_status` | Show it |
 | `makegood_commit` | Finish it |
 | `makegood_rollback` | Stop and undo it |
-| one per operation | Takes `transaction_id` and `input`, and optionally `operation_id` and `allow_repeat` |
+| one per operation that the client [may run](self-hosting.md#what-an-agent-may-run) | Takes `transaction_id` and `input`, and optionally `operation_id` and `allow_repeat` |
 
 Approvals and other human decisions are never offered as tools, whatever the token.
 
