@@ -29,11 +29,12 @@ type memStore struct {
 	due    map[string]time.Time
 	final  map[string]bool
 	unique map[string]string
+	stops  map[string]store.Stop
 	fail   func() (before, after error)
 }
 
 func newMem() *memStore {
-	return &memStore{rows: map[string][]byte{}, ver: map[string]int64{}, due: map[string]time.Time{}, final: map[string]bool{}, unique: map[string]string{}}
+	return &memStore{rows: map[string][]byte{}, ver: map[string]int64{}, due: map[string]time.Time{}, final: map[string]bool{}, unique: map[string]string{}, stops: map[string]store.Stop{}}
 }
 
 func (m *memStore) Create(tx *engine.Transaction, e []engine.Event, due time.Time) error {
@@ -124,6 +125,53 @@ func (m *memStore) Due(now time.Time) (ids []string, next time.Time, _ error) {
 		}
 	}
 	return ids, next, nil
+}
+
+func (m *memStore) Stops() (out []store.Stop, _ error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, st := range m.stops {
+		out = append(out, st)
+	}
+	return out, nil
+}
+
+func (m *memStore) SetStop(st store.Stop) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.fail != nil {
+		if err, _ := m.fail(); err != nil {
+			return err
+		}
+	}
+	if _, ok := m.stops[st.Client]; !ok {
+		m.stops[st.Client] = st
+		return m.makeDue(st.Client, st.At)
+	}
+	return nil
+}
+
+func (m *memStore) LiftStop(client, by string, now time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.stops[client]; !ok {
+		return store.ErrNotStopped
+	}
+	delete(m.stops, client)
+	return m.makeDue(client, now)
+}
+
+func (m *memStore) makeDue(client string, now time.Time) error {
+	for id, b := range m.rows {
+		var tx engine.Transaction
+		if err := json.Unmarshal(b, &tx); err != nil {
+			return err
+		}
+		if !m.final[id] && (tx.Owner == client || client == store.Everyone && tx.Owner != store.SweepOwner) {
+			m.due[id] = now
+		}
+	}
+	return nil
 }
 
 func simCatalog(t testing.TB) *catalog.Catalog {
@@ -451,4 +499,243 @@ func TestWaitersAreForgotten(t *testing.T) {
 	if len(r.waiting) != 0 {
 		t.Fatalf("%d left", len(r.waiting))
 	}
+}
+
+func owned(t testing.TB, id, owner string, ops ...engine.Operation) *engine.Transaction {
+	t.Helper()
+	tx := submitted(t, id, ops...)
+	tx.Owner = owner
+	return tx
+}
+
+func stopOf(client, by string) store.Stop {
+	return store.Stop{Client: client, By: by, At: time.Now().UTC()}
+}
+
+func (m *memStore) failWith(err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.fail = func() (error, error) { return err, nil }
+}
+
+func wantHeldBy(t *testing.T, s Store, id, by string) {
+	t.Helper()
+	synctest.Wait()
+	tx, err := s.Load(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tx.State != engine.Waiting || tx.HeldBy != by {
+		t.Fatalf("%s is %s, held by %q, want %q", id, tx.State, tx.HeldBy, by)
+	}
+}
+
+func wantCompleted(t *testing.T, s Store, id string) {
+	t.Helper()
+	synctest.Wait()
+	if got := state(t, s, id); got != engine.Completed {
+		t.Fatalf("%s is %s", id, got)
+	}
+}
+
+// slowly answers after five seconds and counts the calls.
+func slowly(calls *atomic.Int32) executor.Executor {
+	return executor.Func(func(ctx context.Context, call catalog.Call) engine.Result {
+		calls.Add(1)
+		time.Sleep(5 * time.Second)
+		return ok(ctx, call)
+	})
+}
+
+func TestStopHoldsAndStartContinues(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, s := simCatalog(t), newMem()
+		var calls atomic.Int32
+		r, stop := start(t, s, slowly(&calls))
+		defer stop()
+		if err := r.Create(owned(t, "t1", "a", build(t, c, "a", "do.plain", ref("1")), build(t, c, "b", "do.plain", ref("2"), "a"))); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Create(owned(t, "t2", "b", build(t, c, "a", "do.plain", ref("3")))); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if n, err := r.Stop(stopOf("a", "ann")); n != 1 || err != nil {
+			t.Fatalf("%d in progress, %v", n, err)
+		}
+		// A second stop changes nothing.
+		if n, err := r.Stop(stopOf("a", "bob")); n != 1 || err != nil {
+			t.Fatalf("%d in progress, %v", n, err)
+		}
+		time.Sleep(10 * time.Hour)
+		wantHeldBy(t, s, "t1", "ann")
+		tx, _ := s.Load("t1")
+		if tx.Op("a").State != engine.OpSucceeded || calls.Load() != 2 {
+			t.Fatalf("a %s, %d calls", tx.Op("a").State, calls.Load())
+		}
+		if got := r.Stops(); len(got) != 1 || got[0].By != "ann" || s.stops["a"].By != "ann" {
+			t.Fatalf("stops %v, saved %v", got, s.stops)
+		}
+		if err := r.Start("a", "bob"); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(6 * time.Second) // not only when Run looks again after a minute
+		wantCompleted(t, s, "t1")
+		if err := r.Start("a", "bob"); !errors.Is(err, store.ErrNotStopped) || len(r.Stops()) != 0 {
+			t.Fatalf("%v, stops %v", err, r.Stops())
+		}
+	})
+}
+
+func TestNewWorkOfAStoppedClientWaits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, s := simCatalog(t), newMem()
+		r, stop := start(t, s, executor.Func(ok))
+		defer stop()
+		if _, err := r.Stop(stopOf("a", "ann")); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Create(owned(t, "t1", "a", build(t, c, "a", "do.plain", ref("1")))); err != nil {
+			t.Fatal(err)
+		}
+		wantHeldBy(t, s, "t1", "ann")
+		// A change can see the stop.
+		if _, err := r.Do("t1", func(tx *engine.Transaction) error {
+			if tx.HeldBy != "ann" {
+				t.Errorf("held by %q", tx.HeldBy)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestStopSurvivesARestart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, s := simCatalog(t), newMem()
+		var calls atomic.Int32
+		r, stop := start(t, s, slowly(&calls))
+		if err := r.Create(owned(t, "t1", "a", build(t, c, "a", "do.plain", ref("1")), build(t, c, "b", "do.plain", ref("2"), "a"))); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.Stop(stopOf("a", "ann")); err != nil {
+			t.Fatal(err)
+		}
+		stop()
+		r, stop = start(t, s, slowly(&calls))
+		defer stop()
+		time.Sleep(10 * time.Hour)
+		wantHeldBy(t, s, "t1", "ann")
+		if calls.Load() != 1 {
+			t.Fatalf("%d calls", calls.Load())
+		}
+		if err := r.Start("a", "bob"); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(6 * time.Second)
+		wantCompleted(t, s, "t1")
+	})
+}
+
+func TestStopThatCannotBeSaved(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			c, s := simCatalog(t), newMem()
+			var calls atomic.Int32
+			r, stop := start(t, s, slowly(&calls))
+			defer func() { stop() }()
+			if err := r.Create(owned(t, "t1", "a", build(t, c, "a", "do.plain", ref("1")), build(t, c, "b", "do.plain", ref("2"), "a"))); err != nil {
+				t.Fatal(err)
+			}
+			full := errors.New("disk full")
+			s.failWith(full)
+			if n, err := r.Stop(stopOf("a", "ann")); n != 1 || !errors.Is(err, ErrStopNotSaved) || !errors.Is(err, full) {
+				t.Fatalf("%d in progress, %v", n, err)
+			}
+			s.failWith(nil)
+			time.Sleep(10 * time.Hour)
+			wantHeldBy(t, s, "t1", "ann")
+			if calls.Load() != 1 {
+				t.Fatalf("%d calls", calls.Load())
+			}
+			if restart { // nobody can know about the stop any more
+				stop()
+				_, stop = start(t, s, slowly(&calls))
+			} else if err := r.Start("a", "bob"); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(6 * time.Second)
+			wantCompleted(t, s, "t1")
+		})
+	}
+}
+
+func TestStopAgainSavesIt(t *testing.T) {
+	s := newMem()
+	r, err := New(s, executor.Func(ok), time.Now, quiet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.failWith(errors.New("disk full"))
+	if _, err := r.Stop(stopOf("a", "ann")); !errors.Is(err, ErrStopNotSaved) {
+		t.Fatal(err)
+	}
+	s.failWith(nil)
+	if _, err := r.Stop(stopOf("a", "bob")); err != nil || s.stops["a"].By != "ann" {
+		t.Fatalf("%v, saved %v", err, s.stops)
+	}
+}
+
+func TestSweepIsNotStopped(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, s := simCatalog(t), newMem()
+		r, stop := start(t, s, executor.Func(ok))
+		defer stop()
+		if _, err := r.Stop(stopOf(store.Everyone, "ann")); err != nil {
+			t.Fatal(err)
+		}
+		for _, owner := range []string{"a", store.SweepOwner} {
+			if err := r.Create(owned(t, owner, owner, build(t, c, "a", "do.plain", ref(owner)))); err != nil {
+				t.Fatal(err)
+			}
+		}
+		wantCompleted(t, s, store.SweepOwner)
+		time.Sleep(10 * time.Hour)
+		wantHeldBy(t, s, "a", "ann")
+	})
+}
+
+func TestEveryoneAndOne(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, s := simCatalog(t), newMem()
+		r, stop := start(t, s, executor.Func(ok))
+		defer stop()
+		for _, st := range []store.Stop{stopOf(store.Everyone, "bob"), stopOf("a", "ann")} {
+			if _, err := r.Stop(st); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, owner := range []string{"a", "b"} {
+			if err := r.Create(owned(t, owner, owner, build(t, c, "a", "do.plain", ref(owner)))); err != nil {
+				t.Fatal(err)
+			}
+		}
+		wantHeldBy(t, s, "a", "ann")
+		wantHeldBy(t, s, "b", "bob")
+		if err := r.Start(store.Everyone, "bob"); err != nil {
+			t.Fatal(err)
+		}
+		wantCompleted(t, s, "b")
+		wantHeldBy(t, s, "a", "ann")
+
+		// The other way round: everyone's stop still holds a.
+		if _, err := r.Stop(stopOf(store.Everyone, "bob")); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Start("a", "ann"); err != nil {
+			t.Fatal(err)
+		}
+		wantHeldBy(t, s, "a", "bob")
+	})
 }

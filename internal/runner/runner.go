@@ -7,7 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"runtime/debug"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -27,7 +30,14 @@ type Store interface {
 	Load(id string) (*engine.Transaction, error)
 	Active() ([]string, error)
 	Due(now time.Time) (ids []string, next time.Time, err error)
+	Stops() ([]store.Stop, error)
+	SetStop(st store.Stop) error
+	LiftStop(client, by string, now time.Time) error
 }
+
+// ErrStopNotSaved means that the client is stopped, but only until this process
+// ends.
+var ErrStopNotSaved = errors.New("the stop could not be saved")
 
 type Runner struct {
 	store Store
@@ -37,6 +47,7 @@ type Runner struct {
 
 	mu       sync.Mutex // one change at a time; the database has one writer anyway
 	stopping bool
+	stops    map[string]store.Stop // by client
 	waiting  map[string]*waiter
 
 	calls  sync.WaitGroup
@@ -54,8 +65,15 @@ type waiter struct {
 // ended become unknown here, before any new work can begin.
 func New(s Store, e executor.Executor, now func() time.Time, log *slog.Logger) (*Runner, error) {
 	r := &Runner{store: s, exec: e, now: func() time.Time { return now().UTC().Round(0) }, log: log,
-		waiting: map[string]*waiter{}, nudge: make(chan struct{}, 1), closed: make(chan struct{})}
+		stops: map[string]store.Stop{}, waiting: map[string]*waiter{}, nudge: make(chan struct{}, 1), closed: make(chan struct{})}
 	r.spawn = func(f func()) { r.calls.Go(f) }
+	stops, err := s.Stops()
+	if err != nil {
+		return nil, err
+	}
+	for _, st := range stops {
+		r.stops[st.Client] = st
+	}
 	ids, err := s.Active()
 	if err != nil {
 		return nil, err
@@ -65,7 +83,9 @@ func New(s Store, e executor.Executor, now func() time.Time, log *slog.Logger) (
 		if err != nil {
 			return nil, err
 		}
-		if at := r.now(); engine.Recover(tx, at) {
+		// A stop that was never saved ended with the last process. Nothing else
+		// would wake the transactions it held.
+		if at := r.now(); engine.Recover(tx, at) || tx.HeldBy != r.heldBy(tx.Owner) {
 			if err := r.save(tx, at, s.Save); err != nil {
 				return nil, fmt.Errorf("recover transaction %s: %w", id, err)
 			}
@@ -124,6 +144,104 @@ func (r *Runner) wake() {
 	}
 }
 
+// Stop holds the forward work of a client and returns how many of its calls are
+// still in progress. The first stop of a client stays until it is lifted.
+func (r *Runner) Stop(st store.Stop) (inProgress int, err error) {
+	if err := r.setStop(st); err != nil {
+		inProgress, _ = r.inProgress(st.Client)
+		return inProgress, fmt.Errorf("%w: %w", ErrStopNotSaved, err)
+	}
+	if inProgress, err = r.inProgress(st.Client); err != nil {
+		return 0, fmt.Errorf("the client is stopped, but its calls in progress could not be counted: %w", err)
+	}
+	return inProgress, nil
+}
+
+func (r *Runner) setStop(st store.Stop) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	defer r.wake()
+	if first, ok := r.stops[st.Client]; ok {
+		st = first // it may not have been saved
+	}
+	r.stops[st.Client] = st
+	crashPoint()
+	err := r.store.SetStop(st)
+	crashPoint()
+	return err
+}
+
+// Start lets a client go on.
+func (r *Runner) Start(client, by string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	defer r.wake()
+	crashPoint()
+	err := r.store.LiftStop(client, by, r.now())
+	if st, ok := r.stops[client]; ok && errors.Is(err, store.ErrNotStopped) {
+		// The stop was not saved. Saving it now lets the lift wake its transactions.
+		if err = r.store.SetStop(st); err == nil {
+			crashPoint()
+			err = r.store.LiftStop(client, by, r.now())
+		}
+	}
+	if err != nil {
+		return err
+	}
+	crashPoint()
+	delete(r.stops, client)
+	return nil
+}
+
+// Stops returns the stops in force, also those that could not be saved.
+func (r *Runner) Stops() []store.Stop {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.SortedFunc(maps.Values(r.stops), func(a, b store.Stop) int { return strings.Compare(a.Client, b.Client) })
+}
+
+// heldBy says who stopped a client, or "". Its own stop counts before that of
+// everyone. It must be called with mu held.
+func (r *Runner) heldBy(owner string) string {
+	if owner == store.SweepOwner {
+		return ""
+	}
+	if st, ok := r.stops[owner]; ok {
+		return st.By
+	}
+	return r.stops[store.Everyone].By
+}
+
+// inProgress counts the calls of a client that are being made, without checks.
+func (r *Runner) inProgress(client string) (n int, err error) {
+	ids, err := r.store.Active()
+	if err != nil {
+		return 0, err
+	}
+	for _, id := range ids {
+		tx, err := r.store.Load(id)
+		if errors.Is(err, store.ErrNotFound) {
+			continue // removed since
+		}
+		if err != nil {
+			return 0, err
+		}
+		if tx.Owner != client && (client != store.Everyone || tx.Owner == store.SweepOwner) {
+			continue
+		}
+		for i := range tx.Operations {
+			for _, run := range []engine.Run{tx.Operations[i].Forward, tx.Operations[i].Undo} {
+				for _, a := range run.Attempts {
+					if !a.Check && a.EndedAt.IsZero() {
+						n++
+					}
+				}
+			}
+		}
+	}
+	return n, nil
+}
+
 // Changed returns a channel that closes the next time the transaction is saved.
 // Call done when no longer waiting.
 func (r *Runner) Changed(id string) (saved <-chan struct{}, done func()) {
@@ -152,6 +270,7 @@ func (r *Runner) CreateWith(tx *engine.Transaction, create func(*engine.Transact
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	defer r.guard(tx.ID, &err)
+	engine.Hold(tx, r.heldBy(tx.Owner), r.now())
 	return r.advance(tx, create)
 }
 
@@ -167,6 +286,7 @@ func (r *Runner) Do(id string, change func(*engine.Transaction) error) (tx *engi
 		if err != nil {
 			return nil, err
 		}
+		engine.Hold(tx, r.heldBy(tx.Owner), r.now())
 		if change != nil {
 			if err := change(tx); err != nil {
 				return tx, err

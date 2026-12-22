@@ -14,6 +14,7 @@ import (
 
 	"github.com/alpkeskin/makegood/internal/catalog"
 	"github.com/alpkeskin/makegood/internal/engine"
+	"github.com/alpkeskin/makegood/internal/store"
 )
 
 var (
@@ -142,7 +143,8 @@ type history struct {
 	r     *Runner
 	queue []func()
 
-	recording bool // a call's result is being saved; only then may saving fail
+	recording bool // a call's result or a stop is being saved; only then may saving fail
+	stopped   bool // the client was told that its work is held
 }
 
 func (h *history) fatal(format string, a ...any) {
@@ -205,6 +207,50 @@ func (h *history) randomName() string {
 	return name
 }
 
+func (h *history) stop() {
+	h.recording = true
+	_, err := h.r.Stop(store.Stop{Client: "a", By: "op", At: time.Now().UTC()})
+	h.recording = false
+	if err == nil {
+		h.stopped = true
+	} else if !errors.Is(err, ErrStopNotSaved) {
+		h.fatal("%v", err)
+	}
+}
+
+func (h *history) start() {
+	if len(h.r.Stops()) == 0 {
+		return
+	}
+	if err := h.r.Start("a", "op"); err != nil {
+		h.fatal("%v", err)
+	}
+	h.stopped = false
+}
+
+// sends counts the forward requests, without the checks.
+func sends(tx *engine.Transaction) (n int) {
+	for i := range tx.Operations {
+		for _, a := range tx.Operations[i].Forward.Attempts {
+			if !a.Check {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// failed names the failed operations. A commit is refused unless it names them,
+// so that nobody commits past a failure they did not see.
+func failed(tx *engine.Transaction) (ids []string) {
+	for i := range tx.Operations {
+		if tx.Operations[i].State == engine.OpFailed {
+			ids = append(ids, tx.Operations[i].ID)
+		}
+	}
+	return ids
+}
+
 // offered takes every decision shown to people on a copy. None may be refused.
 func (h *history) offered() {
 	now := time.Now().UTC()
@@ -219,7 +265,7 @@ func (h *history) offered() {
 		case "retry":
 			err = engine.RetryOperation(tx, id, "op", now)
 		case "commit":
-			err = engine.Commit(tx, nil, "op", now)
+			err = engine.Commit(tx, failed(tx), "op", now)
 		case "compensate":
 			err = engine.Compensate(tx, "op", now)
 		case "pause":
@@ -254,6 +300,10 @@ func (h *history) offered() {
 func (h *history) person() {
 	time.Sleep(3 * time.Minute)
 	h.w.settle()
+	if len(h.r.Stops()) > 0 {
+		h.start()
+		return
+	}
 	now := time.Now().UTC()
 	tx := h.tx()
 	truth := func(key string) string {
@@ -275,7 +325,7 @@ func (h *history) person() {
 		away++
 		h.do(func(tx *engine.Transaction) error {
 			if h.rng.IntN(2) == 0 {
-				return engine.Commit(tx, nil, "op", now)
+				return engine.Commit(tx, failed(tx), "op", now)
 			}
 			return engine.Compensate(tx, "op", now)
 		})
@@ -317,7 +367,7 @@ func (h *history) person() {
 
 func (h *history) run() engine.TxState {
 	interactive := h.rng.IntN(3) == 0
-	opt := engine.Options{OnFailure: []string{"", engine.Keep, engine.PauseOnFailure}[h.rng.IntN(3)], IdleTimeout: 15 * time.Minute}
+	opt := engine.Options{OnFailure: []string{"", engine.Keep, engine.PauseOnFailure}[h.rng.IntN(3)], IdleTimeout: 15 * time.Minute, Owner: "a"}
 	if h.rng.IntN(3) == 0 {
 		opt.OnCompensationFailure = engine.StopOnFailure
 	}
@@ -354,10 +404,17 @@ func (h *history) run() engine.TxState {
 	}
 	gone := interactive && h.rng.IntN(4) == 0 // the agent will never come back
 
+	sent, wasStopped := sends(h.tx()), false
 	for range 2000 {
+		tx := h.tx()
+		n := sends(tx)
+		if wasStopped && h.stopped && n > sent && (tx.Stop == "" || tx.Stop == engine.Keep) {
+			h.fatal("a request was sent while the client was stopped")
+		}
+		sent, wasStopped = n, h.stopped
 		h.w.settle()
 		h.offered()
-		if tx := h.tx(); tx.State.Final() && len(h.queue) == 0 {
+		if tx.State.Final() && len(h.queue) == 0 {
 			return tx.State
 		}
 		now := time.Now().UTC()
@@ -368,22 +425,19 @@ func (h *history) run() engine.TxState {
 			h.do(func(tx *engine.Transaction) error { return engine.Cancel(tx, "op", now) })
 		case n < 8:
 			h.do(func(tx *engine.Transaction) error { return engine.Pause(tx, "op", now) })
-		case interactive && !gone && n < 30 && left > 0:
+		case n < 10:
+			h.stop()
+		case n < 12:
+			h.start()
+		case interactive && !gone && n < 34 && left > 0:
 			op := next()
 			if err := catalog.Prepare(h.tx(), &op); err != nil {
 				h.fatal("%v", err)
 			}
 			op.Prepared = true
 			h.do(func(tx *engine.Transaction) error { _, _, err := engine.AddOperation(tx, op, now); return err })
-		case interactive && !gone && n < 40 && left == 0:
-			var accept []string
-			tx := h.tx()
-			for i := range tx.Operations {
-				if tx.Operations[i].State == engine.OpFailed {
-					accept = append(accept, tx.Operations[i].ID)
-				}
-			}
-			h.do(func(tx *engine.Transaction) error { return engine.Commit(tx, accept, "agent", now) })
+		case interactive && !gone && n < 44 && left == 0:
+			h.do(func(tx *engine.Transaction) error { return engine.Commit(tx, failed(tx), "agent", now) })
 		case len(h.queue) > 0:
 			i := h.rng.IntN(len(h.queue))
 			f := h.queue[i]
