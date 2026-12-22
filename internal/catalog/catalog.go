@@ -70,6 +70,13 @@ type Link struct {
 	Settle    Duration       `yaml:"settle" json:"settle,omitempty"`
 }
 
+// ReplyRule turns a reply that would count as succeeded into Outcome when every
+// field in Present is there.
+type ReplyRule struct {
+	Present []string       `yaml:"present" json:"present"`
+	Outcome engine.Outcome `yaml:"outcome" json:"outcome"`
+}
+
 type Idempotency struct {
 	Header string   `yaml:"header" json:"header"`
 	TTL    Duration `yaml:"ttl" json:"ttl"`
@@ -92,6 +99,7 @@ type Definition struct {
 	Tool          *Tool                  `yaml:"tool" json:"tool,omitempty"`
 	Output        map[string]string      `yaml:"output" json:"output,omitempty"`
 	Status        map[int]engine.Outcome `yaml:"status" json:"status,omitempty"`
+	Reply         []ReplyRule            `yaml:"reply" json:"reply,omitempty"`
 	SafeToRepeat  bool                   `yaml:"safe_to_repeat" json:"safe_to_repeat,omitempty"`
 	Idempotency   *Idempotency           `yaml:"idempotency" json:"idempotency,omitempty"`
 	Check         *Link                  `yaml:"check" json:"check,omitempty"`
@@ -299,6 +307,11 @@ func (d *Definition) validate() error {
 		case engine.Applied, engine.NotApplied, engine.Rejected, engine.Unknown:
 		default:
 			return fmt.Errorf("status %d: %q is not one of applied, not_applied, rejected, unknown", code, o)
+		}
+	}
+	for i, rule := range d.Reply {
+		if err := rule.validate(); err != nil {
+			return fmt.Errorf("reply %d: %w", i+1, err)
 		}
 	}
 	constants := []any{d.Input, d.Request.JSON, d.Request.Form}
@@ -651,4 +664,30 @@ func (d *Definition) completeInput(raw json.RawMessage, secret bool) (json.RawMe
 		}
 	}
 	return json.Marshal(exact)
+}
+
+// validate allows only outcomes that make makegood more careful: a rule that
+// turned a failure into a success could cause a duplicate.
+func (r ReplyRule) validate() error {
+	switch r.Outcome {
+	case engine.Rejected, engine.NotApplied, engine.Unknown:
+	default:
+		return fmt.Errorf("outcome %s is not one of rejected, not_applied, unknown", r.Outcome)
+	}
+	if len(r.Present) == 0 {
+		return errors.New("present needs at least one field, such as ${response.error}")
+	}
+	for _, f := range r.Present {
+		seg, err := segments(f)
+		if err != nil {
+			return err
+		}
+		if len(seg) != 3 || seg[0] != "" || seg[2] != "" {
+			return fmt.Errorf("present: %q must be one field, such as ${response.error}", f)
+		}
+		if seg[1] != "response" && !strings.HasPrefix(seg[1], "response.") {
+			return fmt.Errorf("present can only use response, not %s", seg[1])
+		}
+	}
+	return nil
 }
