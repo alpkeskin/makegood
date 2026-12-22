@@ -3,6 +3,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -47,6 +48,7 @@ type Service struct {
 	now     func() time.Time
 	MaxWait time.Duration // how long Run waits for an operation to finish
 	Sweep   Sweeper       // nil when sweep is off
+	Clients []Client      // the configured ones
 }
 
 func New(s *store.Store, r *runner.Runner, c *catalog.Catalog, now func() time.Time) *Service {
@@ -171,6 +173,10 @@ func (s *Service) Begin(who Identity, r BeginRequest) (*Transaction, bool, error
 		if !who.Runs(or.Operation) {
 			return nil, false, notYours(or.Operation)
 		}
+	}
+	stops := s.stops()
+	if st := cmp.Or(stops[who.Name], stops[store.Everyone]); st != nil {
+		return nil, false, stopped(st.By)
 	}
 	var ops []engine.Operation
 	for i, or := range r.Operations {
@@ -420,6 +426,11 @@ func (s *Service) Run(ctx context.Context, who Identity, id string, r OperationR
 		return nil, s.explain(err, nil)
 	}
 	tx, err := s.change(who, id, func(tx *engine.Transaction) error {
+		// Checked here, under the runner's lock, so no operation is left behind
+		// that would start on its own later.
+		if tx.HeldBy != "" && !tx.State.Final() {
+			return stopped(tx.HeldBy)
+		}
 		if len(tx.Operations) >= maxOperations && tx.Op(r.ID) == nil {
 			return &engine.Error{Code: "too_many_operations", Message: fmt.Sprintf("a transaction can have up to %d operations", maxOperations)}
 		}

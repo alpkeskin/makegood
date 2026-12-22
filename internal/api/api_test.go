@@ -46,7 +46,7 @@ func lost(catalog.Call) engine.Result {
 
 func newServer(t *testing.T) *server { t.Helper(); return newServerWith(t, "testdata/catalog.yaml") }
 
-func newServerWith(t *testing.T, catalogPath string) *server {
+func newServerWith(t *testing.T, catalogPath string, wrap ...func(runner.Store) runner.Store) *server {
 	t.Helper()
 	c, err := catalog.Load(catalogPath)
 	if err != nil {
@@ -60,7 +60,11 @@ func newServerWith(t *testing.T, catalogPath string) *server {
 	s := &server{t: t, st: st}
 	s.answer(yes)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	run, err := runner.New(st, executor.Func(func(_ context.Context, call catalog.Call) engine.Result {
+	var saved runner.Store = st
+	for _, w := range wrap {
+		saved = w(saved)
+	}
+	run, err := runner.New(saved, executor.Func(func(_ context.Context, call catalog.Call) engine.Result {
 		s.calls.Add(1)
 		return (*s.reply.Load())(call)
 	}), time.Now, log)
@@ -71,6 +75,9 @@ func newServerWith(t *testing.T, catalogPath string) *server {
 	done := make(chan struct{})
 	go func() { run.Run(ctx); close(done) }()
 	s.svc = service.New(st, run, c, time.Now)
+	s.svc.Clients = []service.Client{{Name: "agent-a", Role: service.Agent}, {Name: "agent-b", Role: service.Agent},
+		{Name: "ops", Role: service.Operator}, {Name: "eve", Role: service.Viewer},
+		{Name: "ticker", Role: service.Agent, Operations: []string{"ticket.create"}}}
 	auth := service.NewAuth(map[string]service.Identity{
 		"tok-a": {Name: "agent-a", Role: service.Agent}, "tok-b": {Name: "agent-b", Role: service.Agent}, "tok-op": {Name: "ops", Role: service.Operator},
 		"tok-view": {Name: "eve", Role: service.Viewer}, "tok-pay": {Name: "pat", Role: service.Approver, Operations: []string{"tick*"}},

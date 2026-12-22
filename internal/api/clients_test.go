@@ -1,0 +1,182 @@
+package api
+
+import (
+	"errors"
+	"io"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/alpkeskin/makegood/internal/runner"
+	"github.com/alpkeskin/makegood/internal/service"
+	"github.com/alpkeskin/makegood/internal/store"
+)
+
+func TestStopAndStartAClient(t *testing.T) {
+	s := newServer(t)
+	first := s.begin("tok-a", `{"key":"k"}`)
+	second := s.begin("tok-a", `{}`)
+	other := s.begin("tok-b", `{}`)
+
+	r := s.want(s.do("tok-op", "POST", "/v1/clients/agent-a/stop", `{"reason":"odd refunds"}`), 200, "")
+	if r.get("in_progress") != 0.0 {
+		t.Fatal(r.Body)
+	}
+	r = s.want(s.do("tok-a", "POST", "/v1/transactions/"+second+"/operations", ticket), 409, "stopped")
+	if !strings.Contains(r.Body, "ops") {
+		t.Fatal(r.Body)
+	}
+	if r = s.do("tok-a", "GET", "/v1/transactions/"+second, ""); r.get("operations.0") != nil || s.calls.Load() != 0 {
+		t.Fatalf("a refused operation was added: %s", r.Body)
+	}
+	s.want(s.do("tok-a", "POST", "/v1/transactions", `{}`), 409, "stopped")
+	s.want(s.do("tok-a", "POST", "/v1/transactions", `{"operations":[`+ticket+`]}`), 409, "stopped")
+	if r = s.want(s.do("tok-a", "POST", "/v1/transactions", `{"key":"k"}`), 200, ""); r.get("id") != first {
+		t.Fatal(r.Body)
+	}
+	s.want(s.do("tok-a", "POST", "/v1/transactions/"+first+"/cancel", `{}`), 200, "")
+	s.until(first, "CANCELLED")
+	// A finished transaction is refused for what it is, not for the stop.
+	s.want(s.do("tok-a", "POST", "/v1/transactions/"+first+"/operations", ticket), 409, "transaction_finished")
+	s.want(s.do("tok-b", "POST", "/v1/transactions/"+other+"/operations", ticket), 200, "")
+	// What it may not run is refused for that first.
+	s.want(s.do("tok-op", "POST", "/v1/clients/ticker/stop", ""), 200, "")
+	s.want(s.do("tok-tick", "POST", "/v1/transactions", `{"operations":[{"operation":"ticket.close","input":{"id":"T1"}}]}`), 403, "forbidden")
+
+	s.want(s.do("tok-op", "POST", "/v1/clients/agent-a/start", ""), 200, "")
+	r = s.want(s.do("tok-a", "POST", "/v1/transactions/"+second+"/operations", ticket), 200, "")
+	if r.get("operation.state") != "SUCCEEDED" {
+		t.Fatal(r.Body)
+	}
+
+	// Everyone, and a single stop that outlasts it.
+	s.want(s.do("tok-op", "POST", "/v1/clients/agent-a/stop", ""), 200, "")
+	s.want(s.do("tok-op", "POST", "/v1/clients/*/stop", ""), 200, "")
+	s.want(s.do("tok-b", "POST", "/v1/transactions", `{}`), 409, "stopped")
+	s.want(s.do("tok-b", "POST", "/v1/transactions/"+other+"/operations", ticket), 409, "stopped")
+	s.want(s.do("tok-op", "POST", "/v1/clients/%2A/start", ""), 200, "")
+	s.begin("tok-b", `{}`)
+	s.want(s.do("tok-a", "POST", "/v1/transactions", `{}`), 409, "stopped")
+}
+
+func TestWhoMayStop(t *testing.T) {
+	s := newServer(t)
+	for _, token := range []string{"tok-view", "tok-pay", "tok-any", "tok-a"} {
+		s.want(s.do(token, "POST", "/v1/clients/agent-a/stop", `{}`), 403, "forbidden")
+		s.want(s.do(token, "POST", "/v1/clients/agent-a/start", `{}`), 403, "forbidden")
+	}
+	s.want(s.do("tok-op", "POST", "/v1/clients/eve/stop", `{}`), 400, "invalid_request")
+	s.want(s.do("tok-op", "POST", "/v1/clients/nobody/stop", `{}`), 404, "client_not_found")
+	s.want(s.do("tok-op", "POST", "/v1/clients/nobody/start", `{}`), 404, "client_not_found")
+	s.want(s.do("tok-op", "POST", "/v1/clients/sweep/stop", `{}`), 404, "client_not_found")
+	s.want(s.do("tok-op", "POST", "/v1/clients/agent-a/start", `{}`), 409, "not_stopped")
+	s.want(s.do("tok-op", "POST", "/v1/clients/*/start", `{}`), 409, "not_stopped")
+	s.want(s.do("tok-op", "POST", "/v1/clients/agent-a/stop", `{"why":"x"}`), 400, "invalid_request")
+	s.want(s.do("tok-op", "POST", "/v1/clients/agent-a/stop", `{}`), 200, "")
+	s.want(s.do("tok-op", "POST", "/v1/clients/agent-a/start", `{}`), 200, "")
+	s.want(s.do("tok-op", "POST", "/v1/clients/agent-a/start", `{}`), 409, "not_stopped")
+}
+
+func TestListClients(t *testing.T) {
+	s := newServer(t)
+	s.want(s.do("tok-a", "GET", "/v1/clients", ""), 403, "forbidden")
+	s.want(s.do("tok-op", "POST", "/v1/clients/agent-b/stop", `{"reason":"odd refunds"}`), 200, "")
+	r := s.want(s.do("tok-view", "GET", "/v1/clients", ""), 200, "")
+	for _, want := range []string{`{"name":"agent-a","role":"agent"}`, `"operations":["ticket.create"]`,
+		`{"name":"agent-b","role":"agent","stopped":{"client":"agent-b","by":"ops","reason":"odd refunds","at":`} {
+		if !strings.Contains(r.Body, want) {
+			t.Errorf("no %s in %s", want, r.Body)
+		}
+	}
+	if r.get("everyone") != nil {
+		t.Fatal(r.Body)
+	}
+
+	// A stop outlasts its client in the configuration, and can still be lifted.
+	s.svc.Clients = slices.DeleteFunc(s.svc.Clients, func(c service.Client) bool { return c.Name == "agent-b" })
+	s.want(s.do("tok-op", "POST", "/v1/clients/*/stop", `{}`), 200, "")
+	r = s.want(s.do("tok-view", "GET", "/v1/clients", ""), 200, "")
+	if !strings.Contains(r.Body, `{"name":"agent-b","stopped":{`) || r.get("everyone.by") != "ops" || strings.Contains(r.Body, `"name":"*"`) {
+		t.Fatal(r.Body)
+	}
+	s.want(s.do("tok-op", "POST", "/v1/clients/agent-b/start", `{}`), 200, "")
+	s.want(s.do("tok-op", "POST", "/v1/clients/agent-b/start", `{}`), 404, "client_not_found")
+
+	s.svc.Clients = nil
+	s.want(s.do("tok-op", "POST", "/v1/clients/*/start", `{}`), 200, "")
+	if r = s.want(s.do("tok-view", "GET", "/v1/clients", ""), 200, ""); r.Body != `{"clients":[]}`+"\n" {
+		t.Fatal(r.Body)
+	}
+}
+
+// broken is a database that fails when told to.
+type broken struct {
+	runner.Store
+	set, count, lift atomic.Bool
+}
+
+var errBroken = errors.New("disk full")
+
+func (b *broken) SetStop(st store.Stop) error {
+	if b.set.Load() {
+		return errBroken
+	}
+	return b.Store.SetStop(st)
+}
+
+func (b *broken) Active() ([]string, error) {
+	if b.count.Load() {
+		return nil, errBroken
+	}
+	return b.Store.Active()
+}
+
+func (b *broken) LiftStop(client, by string, now time.Time) error {
+	if b.lift.Load() {
+		return errBroken
+	}
+	return b.Store.LiftStop(client, by, now)
+}
+
+func TestStopWithABrokenDatabase(t *testing.T) {
+	b := &broken{}
+	s := newServerWith(t, "testdata/catalog.yaml", func(st runner.Store) runner.Store { b.Store = st; return b })
+
+	// Only the count failed: the stop worked.
+	b.count.Store(true)
+	if r := s.want(s.do("tok-op", "POST", "/v1/clients/agent-a/stop", `{}`), 200, ""); r.Body != "{}\n" {
+		t.Fatal(r.Body)
+	}
+	b.count.Store(false)
+
+	b.lift.Store(true)
+	r := s.want(s.do("tok-op", "POST", "/v1/clients/agent-a/start", `{}`), 500, "internal")
+	if !strings.Contains(r.Body, "still stopped") || !strings.Contains(r.Body, "try again") {
+		t.Fatal(r.Body)
+	}
+	s.want(s.do("tok-a", "POST", "/v1/transactions", `{}`), 409, "stopped")
+	b.lift.Store(false)
+
+	b.set.Store(true)
+	r = s.want(s.do("tok-op", "POST", "/v1/clients/agent-b/stop", `{}`), 500, "stop_not_saved")
+	if !strings.Contains(r.Body, "until makegood restarts") || strings.Contains(r.Body, "not known") || strings.Contains(r.Body, "disk full") {
+		t.Fatal(r.Body)
+	}
+	s.want(s.do("tok-b", "POST", "/v1/transactions", `{}`), 409, "stopped")
+	b.count.Store(true)
+	r = s.want(s.do("tok-op", "POST", "/v1/clients/agent-b/stop", `{}`), 500, "stop_not_saved")
+	if !strings.Contains(r.Body, "not known") {
+		t.Fatal(r.Body)
+	}
+}
+
+func TestNoClientIsCalledEveryone(t *testing.T) {
+	s := newServer(t)
+	auth := service.NewAuth(map[string]service.Identity{"t": {Name: "*", Role: service.Agent}}, s.st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err := auth.CheckNames(); err == nil || !strings.Contains(err.Error(), "*") {
+		t.Fatal(err)
+	}
+}

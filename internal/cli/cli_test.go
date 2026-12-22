@@ -406,3 +406,43 @@ func TestCleanShowsHiddenCharacters(t *testing.T) {
 		}
 	}
 }
+
+func TestStopCommand(t *testing.T) {
+	t.Setenv("MG_TEST_TOKEN", "other-other-other-other")
+	cfg, _, _ := liveWith(t, "operations:\n  a: { request: { method: POST, url: \"http://127.0.0.1:1/a\" } }\n",
+		"  - { name: \"team/bot 1?\", role: agent, token: \"env:MG_TEST_TOKEN\" }\n")
+	id := post(t, cfg, "/v1/transactions", `{}`)["id"].(string)
+
+	ok := func(want string, args ...string) {
+		t.Helper()
+		code, out, errs := run(t, append(args, "--config", cfg)...)
+		if code != 0 || out != want+"\n" || !strings.Contains(errs, "acting as ops") {
+			t.Fatalf("%v: %d %q %s", args, code, out, errs)
+		}
+	}
+	ok("Stopped bot. Calls still in progress: 0.", "stop", "bot", "--reason", "odd refunds")
+	var out string
+	for range 200 {
+		if _, out, _ = run(t, "list", "--config", cfg); strings.Contains(out, "stopped by ops") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !strings.Contains(out, id) || !strings.Contains(out, "stopped by ops") {
+		t.Fatal(out)
+	}
+	ok("Started bot.", "start", "bot")
+	ok("Stopped team/bot 1?. Calls still in progress: 0.", "stop", "team/bot 1?")
+	ok("Started team/bot 1?.", "start", "team/bot 1?")
+	ok("Stopped all clients. Calls still in progress: 0.", "stop", "--all")
+	ok("Lifted the stop of all clients. Clients stopped by name stay stopped.", "start", "--all")
+
+	if code, _, errs := run(t, "start", "bot", "--config", cfg); code != 1 || !strings.Contains(errs, "not stopped") {
+		t.Fatalf("%d %s", code, errs)
+	}
+	for _, args := range [][]string{{"stop"}, {"start"}, {"stop", "bot", "--all"}, {"start", "bot", "--all"}, {"stop", "a", "b"}, {"start", "bot", "--reason", "x"}} {
+		if code, _, errs := run(t, append(args, "--config", cfg)...); code != 2 {
+			t.Errorf("%v: %d %s", args, code, errs)
+		}
+	}
+}

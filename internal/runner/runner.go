@@ -154,6 +154,11 @@ func (r *Runner) Stop(st store.Stop) (inProgress int, err error) {
 	if st.By == "" { // no name means not held
 		return 0, errors.New("a stop needs the name of who asked for it")
 	}
+	defer func() {
+		if err != nil {
+			r.log.Error("the stop did not fully work", "client", st.Client, "error", err)
+		}
+	}()
 	if err = r.setStop(st); err != nil {
 		err = fmt.Errorf("%w: %w", ErrStopNotSaved, err)
 	}
@@ -197,6 +202,9 @@ func (r *Runner) Start(client, by string) error {
 		}
 	}
 	if err != nil {
+		if !errors.Is(err, store.ErrNotStopped) {
+			r.log.Error("cannot lift a stop", "client", client, "error", err)
+		}
 		return err
 	}
 	crashPoint()

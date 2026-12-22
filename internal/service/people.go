@@ -115,6 +115,9 @@ func (a *Auth) CheckNames() error {
 	if a.isClient(store.SweepOwner) {
 		return fmt.Errorf("%s is a name makegood uses itself, for what sweep undoes; rename the client", store.SweepOwner)
 	}
+	if a.isClient(store.Everyone) {
+		return fmt.Errorf("%s stands for all clients in a stop; rename the client", store.Everyone)
+	}
 	for _, u := range list {
 		if a.isClient(u.Name) {
 			return fmt.Errorf("%s is both a client in the configuration and a person; rename the client", u.Name)

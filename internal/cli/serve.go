@@ -192,6 +192,9 @@ func serve(ctx context.Context, path string, errOut io.Writer) error {
 		return err
 	}
 	svc := service.New(st, run, c, time.Now)
+	for _, cl := range cfg.Clients {
+		svc.Clients = append(svc.Clients, service.Client{Name: cl.Name, Role: service.Role(cl.Role), Operations: cl.Operations})
+	}
 	var sw *sweep.Sweeper
 	if cfg.Sweep != nil {
 		sw = sweep.New(st, c, calls, sweep.Config{Every: cfg.Sweep.Every, Limit: cfg.Sweep.Limit}, time.Now, log)
