@@ -327,6 +327,9 @@ func (tx *Transaction) settle(now time.Time) {
 		tx.Reason = tx.HeldReason
 	}
 	switch {
+	case tx.held() && !(tx.Committed && tx.allSettled()):
+		tx.Reason = "the client was stopped by " + tx.HeldBy
+		tx.move(Waiting, now)
 	case tx.Stop == "":
 		tx.settleForward(now)
 	case tx.forwardActive():
@@ -353,9 +356,6 @@ func (tx *Transaction) any(f func(*Operation) bool) bool {
 
 func (tx *Transaction) settleForward(now time.Time) {
 	switch {
-	case tx.held() && !(tx.Committed && tx.allSettled()):
-		tx.Reason = "the client was stopped by " + tx.HeldBy
-		tx.move(Waiting, now)
 	case tx.Paused:
 		tx.move(Waiting, now)
 	case len(tx.Operations) == 0 && tx.State != Waiting:

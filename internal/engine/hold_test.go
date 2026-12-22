@@ -163,3 +163,36 @@ func TestHeldFromOtherStates(t *testing.T) {
 	s.reply("b", rejected).after(time.Hour).wantOpen()
 	s.hold("").wantOpen("a").reply("a", applied).want(PartiallyFailed)
 }
+
+// After a failure with on_failure keep, the rest settles without being undone.
+func TestHeldKeepWaits(t *testing.T) {
+	failed := func(p Policy, first Result) *sim {
+		s := submit(t, Options{OnFailure: Keep}, op("a", p), op("b", plain()), op("c", plain()))
+		return s.reply("c", applied).reply("a", first).hold("ann").reply("b", rejected)
+	}
+	reason := func(s *sim) {
+		t.Helper()
+		if s.tx.Reason != "operation b failed" {
+			t.Fatalf("reason %q", s.tx.Reason)
+		}
+	}
+
+	s := failed(plain(), notApplied).wantHeld("ann").wantOp("a", OpRetryWait)
+	s.after(time.Hour).wantHeld("ann").wantOpen()
+	reason(s.hold("").wantOp("a", OpFailed).want(PartiallyFailed))
+
+	s = failed(keyed(), unknown).wantHeld("ann").wantOp("a", OpUnknown)
+	s.after(time.Hour).wantHeld("ann").wantOpen()
+	reason(s.hold("").want(Running).wantOpen("a"))
+	s.reply("a", applied).want(PartiallyFailed)
+
+	s = failed(checked(), unknown).wantHeld("ann").wantOpen("a").wantKind("a", false, true)
+	reason(s.reply("a", found).wantOp("a", OpSucceeded).want(PartiallyFailed))
+
+	// Nothing took effect.
+	s = submit(t, Options{OnFailure: Keep}, op("a", plain()), op("b", plain())).reply("a", notApplied).hold("ann")
+	s.reply("b", rejected).wantHeld("ann").hold("").want(Failed)
+	s = submit(t, Options{OnFailure: Keep}, op("a", checked()), op("b", plain())).reply("a", unknown).hold("ann")
+	s.reply("b", rejected).wantHeld("ann").reply("a", notFound).wantHeld("ann")
+	s.after(2*time.Minute).reply("a", notFound).wantOp("a", OpFailed).want(Failed)
+}
