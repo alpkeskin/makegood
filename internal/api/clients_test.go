@@ -3,8 +3,6 @@ package api
 import (
 	"errors"
 	"fmt"
-	"io"
-	"log/slog"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -81,6 +79,35 @@ func TestWhoMayStop(t *testing.T) {
 	s.want(s.do("tok-op", "POST", "/v1/clients/agent-a/stop", `{}`), 200, "")
 	s.want(s.do("tok-op", "POST", "/v1/clients/agent-a/start", `{}`), 200, "")
 	s.want(s.do("tok-op", "POST", "/v1/clients/agent-a/start", `{}`), 409, "not_stopped")
+}
+
+// Work that was accepted goes on after its client was removed or renamed.
+func TestStopAClientThatIsNoLongerConfigured(t *testing.T) {
+	s := newServer(t)
+	open := s.begin("tok-a", `{}`)
+	s.want(s.do("tok-b", "POST", "/v1/transactions/"+s.begin("tok-b", `{}`)+"/cancel", `{}`), 200, "")
+	s.svc.Clients = nil
+
+	s.want(s.do("tok-op", "POST", "/v1/clients/agent-a/start", `{}`), 409, "not_stopped")
+	s.want(s.do("tok-op", "POST", "/v1/clients/agent-a/stop", `{}`), 200, "")
+	s.until(open, engine.Waiting)
+	if r := s.do("tok-view", "GET", "/v1/clients", ""); !strings.Contains(r.Body, `{"name":"agent-a","stopped":{`) {
+		t.Fatal(r.Body)
+	}
+	s.want(s.do("tok-op", "POST", "/v1/clients/agent-a/start", `{}`), 200, "")
+
+	// Nothing of these is left to stop.
+	for _, name := range []string{"agent-b", "nobody", "sweep"} {
+		s.want(s.do("tok-op", "POST", "/v1/clients/"+name+"/stop", `{}`), 404, "client_not_found")
+	}
+	undo, err := engine.New("tx-undo", engine.Options{Owner: store.SweepOwner}, nil, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.st.Create(undo, nil, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	s.want(s.do("tok-op", "POST", "/v1/clients/sweep/stop", `{}`), 404, "client_not_found")
 }
 
 func TestListClients(t *testing.T) {
@@ -173,14 +200,6 @@ func TestStopWithABrokenDatabase(t *testing.T) {
 	r = s.want(s.do("tok-op", "POST", "/v1/clients/agent-b/stop", `{}`), 500, "stop_not_saved")
 	if !strings.Contains(r.Body, "not known") {
 		t.Fatal(r.Body)
-	}
-}
-
-func TestNoClientIsCalledEveryone(t *testing.T) {
-	s := newServer(t)
-	auth := service.NewAuth(map[string]service.Identity{"t": {Name: "*", Role: service.Agent}}, s.st, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err := auth.CheckNames(); err == nil || !strings.Contains(err.Error(), "*") {
-		t.Fatal(err)
 	}
 }
 

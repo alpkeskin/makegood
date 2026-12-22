@@ -57,7 +57,7 @@ Each limit has `operations` and at least one of `runs`, how often they may run i
 - A field in `sum` starts with `input.`. Every operation in the limit that agents can see over MCP has to declare it as a number, or as a list with numbers. For a field inside a list, such as `input.items.amount`, all items are added up.
 - An operation is refused when an amount is missing, negative or not a number, when a list has no amounts or more than 1000, or when a number has more than 50 characters.
 - A new limit counts from the restart on. What ran before under no limit does not count. If you only change the number of a limit, what was used that day still counts.
-- Limits and stops belong to the name of a client. A renamed client starts at zero, and a stop stays with the old name. Stop the new name as well if it should not work.
+- Limits and stops belong to the name of a client. A renamed client starts at zero, and a stop stays with the old name. Work that the old name began goes on without limits, and `makegood stop OLDNAME` holds it. Stop the new name as well if it should not work.
 - When limited operations start, makegood adds up once what the client has used that day, and other transactions wait meanwhile. With 10,000 counted operations that takes about 0.02 seconds.
 
 ## Postgres

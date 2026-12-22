@@ -94,13 +94,25 @@ func (s *Service) stoppable(who Identity, name string) error {
 		return nil
 	}
 	i := slices.IndexFunc(s.Clients, func(c Client) bool { return c.Name == name })
+	if i >= 0 && (Identity{Role: s.Clients[i].Role}).starts() {
+		return nil
+	}
+	if name != store.SweepOwner {
+		// What it began before the configuration changed goes on, and can be stopped.
+		states, err := s.store.Count(store.ListFilter{Owner: name})
+		if err != nil {
+			return err
+		}
+		for state := range states {
+			if !state.Final() {
+				return nil
+			}
+		}
+	}
 	if i < 0 {
 		return refuse("client_not_found", "there is no client called %s", name)
 	}
-	if !(Identity{Role: s.Clients[i].Role}).starts() {
-		return refuse("invalid_request", "%s starts no work, so there is nothing to stop", name)
-	}
-	return nil
+	return refuse("invalid_request", "%s starts no work, so there is nothing to stop", name)
 }
 
 // StopClient holds the forward work of a client, or of everyone. It returns how
