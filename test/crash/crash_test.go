@@ -134,6 +134,7 @@ func newWorld(t *testing.T, limits string) *world {
 }
 
 // start runs the program. It kills itself at the given crash point; 0 is never.
+// The test fails if it ends in any other way, such as a panic.
 func (w *world) start(crashAt int) (cmd *exec.Cmd, ended <-chan struct{}) {
 	w.t.Helper()
 	cmd = exec.Command(binary, "serve", "--config", filepath.Join(w.dir, "makegood.yaml"))
@@ -147,6 +148,10 @@ func (w *world) start(crashAt int) (cmd *exec.Cmd, ended <-chan struct{}) {
 	w.ended = done
 	go func() {
 		_ = cmd.Wait()
+		// Windows does not say how a process ended.
+		if how := cmd.ProcessState.String(); how != "signal: killed" && runtime.GOOS != "windows" {
+			w.t.Errorf("the program was not killed but ended by itself: %s", how)
+		}
 		close(done)
 	}()
 	w.t.Cleanup(func() {
@@ -157,6 +162,14 @@ func (w *world) start(crashAt int) (cmd *exec.Cmd, ended <-chan struct{}) {
 		}
 	})
 	return cmd, done
+}
+
+// wasKilled ends the test if a process that is gone was not killed.
+func (w *world) wasKilled() {
+	w.t.Helper()
+	if w.t.Failed() {
+		w.t.FailNow()
+	}
 }
 
 // send returns the reply, which may be a refusal. An error means that there was
@@ -197,6 +210,7 @@ func (w *world) ask(token, method, path, body, want string) map[string]any {
 		}
 		select {
 		case <-w.ended:
+			w.wasKilled()
 			w.start(0)
 		case <-deadline:
 			w.t.Fatalf("no reply to %s %s", method, path)
@@ -247,6 +261,7 @@ func (w *world) drive(body string, ended <-chan struct{}) (state string, crashed
 	for {
 		select {
 		case <-ended:
+			w.wasKilled()
 			return "", true
 		case <-deadline:
 			w.t.Fatalf("still %s", state)
