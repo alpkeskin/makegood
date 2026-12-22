@@ -21,6 +21,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { Values } from "@/components/values"
 import type { OpDecision, Operation, Transaction, TxDecision } from "@/lib/api"
 import { api } from "@/lib/api"
+import { useStopped } from "@/lib/queries"
 import type { Entry } from "@/lib/text"
 import { visible, writeOutputs } from "@/lib/text"
 import type { Choice, Waiting } from "@/lib/words"
@@ -28,6 +29,7 @@ import {
   failedIn,
   needsAnother,
   opChoice,
+  runsWhen,
   txChoice,
   undoable,
 } from "@/lib/words"
@@ -239,15 +241,17 @@ export function OpButton({
   op: Operation
   decision: OpDecision
 }) {
-  const choice = opChoice(op, decision)
+  const stopped = useStopped()(tx.client)
+  const choice = opChoice(op, decision, stopped)
   const paused = tx.decisions?.includes("resume")
   if (
     paused &&
     !needsAnother(op) &&
     (decision === "approve" || decision === "retry")
   )
-    choice.consequence =
-      "The transaction is on hold. makegood runs this once someone resumes it."
+    choice.consequence = stopped
+      ? "The transaction is on hold and its agent is stopped. makegood runs this once the transaction is resumed and the agent is started again."
+      : "The transaction is on hold. makegood runs this once someone resumes it."
   return (
     <Confirm
       choice={choice}
@@ -271,9 +275,10 @@ export function TxButton({
   tx: Transaction
   decision: TxDecision
 }) {
+  const stopped = useStopped()(tx.client)
   return (
     <Confirm
-      choice={txChoice(decision, tx)}
+      choice={txChoice(decision, tx, stopped)}
       act={() =>
         api.decide(
           tx.id,
@@ -307,6 +312,8 @@ export function DecideAll({
   const client = useQueryClient()
   const label = decision === "approve" ? "Approve" : "Reject"
   const halfway = asked.filter(({ op }) => needsAnother(op)).length
+  const isHeld = useStopped()
+  const held = asked.filter(({ tx }) => isHeld(tx.client)).length
   const lasting = asked.filter(({ op }) => !undoable(op)).length
 
   const send = useMutation({
@@ -359,7 +366,7 @@ export function DecideAll({
               ? "The others did. These are still as they were, or someone else answered first."
               : decision === "reject"
                 ? "None of these will run. The agent, or the rule each transaction was started with, decides what happens to the other steps."
-                : `makegood runs these right away, or once a transaction on hold is resumed. ${lasting === 0 ? "All of them can be undone later." : lasting === asked.length ? "None of them has an automatic undo." : `${lasting} of them ${lasting === 1 ? "has" : "have"} no automatic undo.`}${halfway > 0 ? ` ${halfway} of them ${halfway === 1 ? "runs" : "run"} only after another person has approved too.` : ""}`}
+                : `${runsWhen(held, asked.length)} ${lasting === 0 ? "All of them can be undone later." : lasting === asked.length ? "None of them has an automatic undo." : `${lasting} of them ${lasting === 1 ? "has" : "have"} no automatic undo.`}${halfway > 0 ? ` ${halfway} of them ${halfway === 1 ? "runs" : "run"} only after another person has approved too.` : ""}`}
           </DialogDescription>
         </DialogHeader>
         <ul

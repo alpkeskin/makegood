@@ -19,8 +19,10 @@ import {
   eventWords,
   failedIn,
   findingKinds,
+  isStopped,
   limitsUsed,
   opChoice,
+  runsWhen,
   stopText,
   txChoice,
   waitingIn,
@@ -345,4 +347,77 @@ test("an agent's name is escaped in the address", async () => {
     ["/v1/clients/team%2Fmy%20bot/stop", '{"reason":"why"}'],
     ["/v1/clients/*/start", "{}"],
   ])
+})
+
+test("a client is stopped by its own stop or by that of everyone", () => {
+  const stop = { client: "bot", by: "ann", at: "" }
+  const clients = [{ name: "bot", stopped: stop }, { name: "other" }]
+  expect(isStopped({ clients }, "bot")).toBe(true)
+  expect(isStopped({ clients }, "other")).toBe(false)
+  const everyone = { ...stop, client: "*" }
+  expect(isStopped({ clients, everyone }, "other")).toBe(true)
+  // A person asked for the undo of what sweep found, so no stop holds it.
+  expect(isStopped({ clients, everyone }, "sweep")).toBe(false)
+  expect(isStopped(undefined, "bot")).toBe(false)
+})
+
+test("no answer promises work that a stop holds back", () => {
+  const op = {
+    id: "r",
+    operation: "pay",
+    state: "AWAITING_APPROVAL",
+    effect: "compensatable",
+  } as const
+  const failed = { ...op, state: "FAILED" } as const
+  const stuck = { ...op, state: "COMPENSATION_FAILED" } as const
+  const short = { ...op, state: "SUCCEEDED" } as const
+  const tx = {
+    id: "t",
+    client: "bot",
+    state: "WAITING",
+    created_at: "",
+  } as const
+
+  expect(opChoice(op, "approve", true).consequence).toBe(
+    "The agent is stopped, so makegood runs it only once the agent is started again. If the transaction is undone later, this step is undone too."
+  )
+  expect(opChoice(failed, "retry", true).consequence).toBe(
+    "The agent is stopped, so makegood sends it again only once the agent is started again, with a fresh set of attempts."
+  )
+  expect(opChoice(short, "applied", true).consequence).toBe(
+    "makegood stores what you enter, and continues once the agent is started again."
+  )
+  expect(txChoice("resume", tx, true).consequence).toBe(
+    "The agent is stopped, so makegood continues only once the agent is started again."
+  )
+  // Undoing goes on during a stop.
+  expect(opChoice(stuck, "retry", true).consequence).toBe(
+    "makegood tries to undo it again."
+  )
+
+  expect(opChoice(op, "approve").consequence).toBe(
+    "makegood runs it right away. If the transaction is undone later, this step is undone too."
+  )
+  expect(opChoice(failed, "retry").consequence).toBe(
+    "makegood sends it again, with a fresh set of attempts."
+  )
+  expect(opChoice(short, "applied").consequence).toBe(
+    "makegood stores what you enter and continues."
+  )
+  expect(txChoice("resume", tx).consequence).toBe(
+    "makegood continues where it stopped."
+  )
+})
+
+test("approving several says how many a stop holds back", () => {
+  expect(runsWhen(0, 3)).toBe(
+    "makegood runs these right away, or once a transaction on hold is resumed."
+  )
+  expect(runsWhen(1, 3)).toBe(
+    "1 of them runs only once its agent, which is stopped, is started again. makegood runs the others right away, or once a transaction on hold is resumed."
+  )
+  expect(runsWhen(2, 3)).toMatch(/^2 of them run only once their agent, /)
+  expect(runsWhen(3, 3)).toBe(
+    "makegood runs each of these only once its agent, which is stopped, is started again."
+  )
 })

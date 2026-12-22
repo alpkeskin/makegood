@@ -1,6 +1,7 @@
 import type {
   Attempt,
   AuditEntry,
+  ClientPage,
   Finding,
   FindingDecision,
   FindingKind,
@@ -125,8 +126,31 @@ export const undoable = (op: Operation) =>
 export const needsAnother = (op: Operation) =>
   (op.approved_by?.length ?? 0) + 1 < (op.approvals ?? 1)
 
-export function opChoice(op: Operation, decision: OpDecision): Choice {
+/** Whether new work of a client waits for a start. What sweep undoes never does. */
+export const isStopped = (page: ClientPage | undefined, client: string) =>
+  client !== "sweep" &&
+  page !== undefined &&
+  (page.everyone !== undefined ||
+    page.clients.some((c) => c.name === client && c.stopped !== undefined))
+
+/** When several approved steps run, if the agents of some are stopped. */
+export function runsWhen(stopped: number, all: number): string {
+  const later = "right away, or once a transaction on hold is resumed."
+  if (stopped === 0) return `makegood runs these ${later}`
+  if (stopped === all)
+    return "makegood runs each of these only once its agent, which is stopped, is started again."
+  return `${stopped} of them ${stopped === 1 ? "runs only once its" : "run only once their"} agent, which is stopped, is started again. makegood runs the others ${later}`
+}
+
+export function opChoice(
+  op: Operation,
+  decision: OpDecision,
+  stopped = false
+): Choice {
   const undoing = op.state === "COMPENSATING"
+  const runs = stopped
+    ? "The agent is stopped, so makegood runs it only once the agent is started again."
+    : "makegood runs it right away."
   switch (decision) {
     case "approve":
       return {
@@ -135,8 +159,8 @@ export function opChoice(op: Operation, decision: OpDecision): Choice {
         consequence: needsAnother(op)
           ? "It runs only after another person has approved it too."
           : undoable(op)
-            ? "makegood runs it right away. If the transaction is undone later, this step is undone too."
-            : "makegood runs it right away. It has no automatic undo.",
+            ? `${runs} If the transaction is undone later, this step is undone too.`
+            : `${runs} It has no automatic undo.`,
       }
     case "reject":
       return {
@@ -151,14 +175,18 @@ export function opChoice(op: Operation, decision: OpDecision): Choice {
         consequence:
           op.state === "COMPENSATION_FAILED"
             ? "makegood tries to undo it again."
-            : "makegood sends it again, with a fresh set of attempts.",
+            : stopped
+              ? "The agent is stopped, so makegood sends it again only once the agent is started again, with a fresh set of attempts."
+              : "makegood sends it again, with a fresh set of attempts.",
       }
     case "applied":
       if (op.state === "SUCCEEDED")
         return {
           label: "Enter the value",
           main: true,
-          consequence: "makegood stores what you enter and continues.",
+          consequence: stopped
+            ? "makegood stores what you enter, and continues once the agent is started again."
+            : "makegood stores what you enter and continues.",
         }
       return undoing
         ? {
@@ -204,7 +232,11 @@ export const failedIn = (tx: Transaction) =>
 const named = (ops: Operation[]) =>
   ops.map((op) => `${op.operation} (${op.id})`).join(", ")
 
-export function txChoice(decision: TxDecision, tx: Transaction): Choice {
+export function txChoice(
+  decision: TxDecision,
+  tx: Transaction,
+  stopped = false
+): Choice {
   const failed = failedIn(tx)
   switch (decision) {
     case "commit":
@@ -236,7 +268,9 @@ export function txChoice(decision: TxDecision, tx: Transaction): Choice {
       return {
         label: "Resume",
         main: true,
-        consequence: "makegood continues where it stopped.",
+        consequence: stopped
+          ? "The agent is stopped, so makegood continues only once the agent is started again."
+          : "makegood continues where it stopped.",
       }
   }
 }
@@ -471,7 +505,7 @@ export const auditKinds = {
   },
   accounts: { name: "Accounts", types: Object.keys(personEvents) },
   channels: { name: "Notifications", types: Object.keys(channelEvents) },
-  agents: { name: "Agents stopped", types: Object.keys(clientEvents) },
+  agents: { name: "Stops and starts", types: Object.keys(clientEvents) },
   sweep: { name: "Sweep", types: Object.keys(sweepEvents) },
 }
 export type AuditKind = keyof typeof auditKinds

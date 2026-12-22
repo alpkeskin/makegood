@@ -97,21 +97,22 @@ function StopBanner() {
     data?.everyone,
     ...(data?.clients.map((c) => c.stopped) ?? []),
   ].filter((s) => s !== undefined)
-  if (stops.length === 0) return null
+  // The status is there before its text, or screen readers may not read it.
   return (
-    <div
-      role="status"
-      className="flex shrink-0 flex-wrap items-baseline gap-x-3 gap-y-1 border-b bg-repair/20 px-4 py-2 lg:px-6"
-    >
-      <p className="max-h-20 min-w-0 overflow-y-auto wrap-anywhere">
-        {stopText(stops[0])}
-      </p>
-      <Link
-        to="/agents"
-        className="shrink-0 font-medium underline underline-offset-4 pointer-coarse:py-2"
-      >
-        {stops.length > 1 ? `See all ${stops.length} stops` : "See agents"}
-      </Link>
+    <div role="status" className="shrink-0">
+      {stops.length > 0 && (
+        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b bg-repair/20 px-4 py-2 lg:px-6">
+          <p className="max-h-20 min-w-0 overflow-y-auto wrap-anywhere">
+            {stopText(stops[0])}
+          </p>
+          <Link
+            to="/agents"
+            className="shrink-0 font-medium underline underline-offset-4 pointer-coarse:py-2"
+          >
+            {stops.length > 1 ? `See all ${stops.length} stops` : "See agents"}
+          </Link>
+        </div>
+      )}
     </div>
   )
 }

@@ -225,6 +225,8 @@ export type Client = {
   limits?: LimitUse[]
 }
 
+export type ClientPage = { clients: Client[]; everyone?: Stop }
+
 /** A refusal by makegood, or status 0 when it cannot be reached. */
 export class ApiError extends Error {
   status: number
@@ -326,8 +328,7 @@ export const api = {
       `/v1/audit?${query(ask)}`
     ),
 
-  clients: () =>
-    request<{ clients: Client[]; everyone?: Stop }>("GET", "/v1/clients"),
+  clients: () => request<ClientPage>("GET", "/v1/clients"),
   stopClient: (name: string, reason: string) =>
     request<{ in_progress?: number }>(
       "POST",
