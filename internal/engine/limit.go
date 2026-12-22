@@ -133,24 +133,39 @@ func decimal(r *big.Rat) string {
 	return r.FloatString(digits)
 }
 
+// Used says what of the usage counts towards the limit, to show it.
+func (l Limit) Used(u []Usage) (runs int, sums map[string]float64) {
+	runs, exact := l.used(u)
+	sums = map[string]float64{}
+	for field, sum := range exact {
+		sums[field], _ = sum.Float64()
+	}
+	return runs, sums
+}
+
+func (l Limit) used(used []Usage) (runs int, sums map[string]*big.Rat) {
+	sums = map[string]*big.Rat{}
+	for field := range l.Sum {
+		sums[field] = new(big.Rat)
+	}
+	for _, u := range used {
+		if !Matches(l.Operations, u.Operation) {
+			continue
+		}
+		runs++
+		for field, sum := range sums {
+			if n, ok := new(big.Rat).SetString(u.Amounts[field]); ok {
+				sum.Add(sum, n)
+			}
+		}
+	}
+	return runs, sums
+}
+
 // Fits compares the reservation with what already counts on its day.
 func (r *Reservation) Fits(used []Usage) error {
 	for _, l := range r.Limits {
-		runs, sums := 0, map[string]*big.Rat{}
-		for field := range l.Sum {
-			sums[field] = new(big.Rat)
-		}
-		for _, u := range used {
-			if !Matches(l.Operations, u.Operation) {
-				continue
-			}
-			runs++
-			for field, sum := range sums {
-				if n, ok := new(big.Rat).SetString(u.Amounts[field]); ok {
-					sum.Add(sum, n)
-				}
-			}
-		}
+		runs, sums := l.used(used)
 		if l.Runs > 0 && runs >= l.Runs {
 			return r.over(fmt.Sprintf("the daily limit of %d runs is reached", l.Runs))
 		}

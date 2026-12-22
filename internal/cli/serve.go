@@ -193,6 +193,7 @@ func serve(ctx context.Context, path string, errOut io.Writer) error {
 		return err
 	}
 	svc := service.New(st, run, c, time.Now)
+	svc.Limits = run.Limits
 	for _, cl := range cfg.Clients {
 		svc.Clients = append(svc.Clients, service.Client{Name: cl.Name, Role: service.Role(cl.Role), Operations: cl.Operations})
 	}

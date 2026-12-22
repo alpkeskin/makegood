@@ -4,6 +4,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/alpkeskin/makegood/internal/runner"
 	"github.com/alpkeskin/makegood/internal/store"
@@ -16,6 +17,17 @@ type Client struct {
 	Role       Role        `json:"role,omitempty"`
 	Operations []string    `json:"operations,omitempty"`
 	Stopped    *store.Stop `json:"stopped,omitempty"`
+	Limits     []LimitUse  `json:"limits,omitempty"`
+}
+
+// LimitUse is a daily limit and what counts towards it today. What it does not
+// limit is left out, but runs_used is always there.
+type LimitUse struct {
+	Operations []string           `json:"operations"`
+	Runs       int                `json:"runs,omitempty"`
+	RunsUsed   int                `json:"runs_used"`
+	Sum        map[string]float64 `json:"sum,omitempty"`
+	SumUsed    map[string]float64 `json:"sum_used,omitempty"`
 }
 
 type ClientPage struct {
@@ -49,7 +61,19 @@ func (s *Service) ListClients(who Identity) (*ClientPage, error) {
 	stops := s.stops()
 	page := &ClientPage{Clients: []Client{}, Everyone: stops[store.Everyone]}
 	delete(stops, store.Everyone)
+	day := s.now().Format(time.DateOnly)
 	for _, c := range s.Clients {
+		if limits := s.Limits[c.Name]; limits != nil {
+			used, err := s.store.Usage(c.Name, day)
+			if err != nil {
+				return nil, err
+			}
+			for _, l := range limits {
+				u := LimitUse{Operations: l.Operations, Runs: l.Runs, Sum: l.Sum}
+				u.RunsUsed, u.SumUsed = l.Used(used)
+				c.Limits = append(c.Limits, u)
+			}
+		}
 		c.Stopped = stops[c.Name]
 		delete(stops, c.Name)
 		page.Clients = append(page.Clients, c)

@@ -46,9 +46,10 @@ type Service struct {
 	runner  *runner.Runner
 	catalog *catalog.Catalog
 	now     func() time.Time
-	MaxWait time.Duration // how long Run waits for an operation to finish
-	Sweep   Sweeper       // nil when sweep is off
-	Clients []Client      // the configured ones
+	MaxWait time.Duration             // how long Run waits for an operation to finish
+	Sweep   Sweeper                   // nil when sweep is off
+	Clients []Client                  // the configured ones
+	Limits  map[string][]engine.Limit // the runner's daily limits, by client
 }
 
 func New(s *store.Store, r *runner.Runner, c *catalog.Catalog, now func() time.Time) *Service {
@@ -223,11 +224,14 @@ func (s *Service) existing(who Identity, id string, opt engine.Options) (*Transa
 func (s *Service) explain(err error, tx *engine.Transaction) error {
 	var rule *engine.Error
 	var unique *store.UniqueTaken
+	var over *engine.LimitReached
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		return notFound()
 	case errors.As(err, &unique):
 		return &Error{Code: "unique_conflict", Message: unique.Error(), OperationID: unique.OperationID}
+	case errors.As(err, &over):
+		return &Error{Code: "limit_reached", Message: over.Message, OperationID: over.OperationID}
 	case errors.As(err, &rule):
 		e := &Error{Code: rule.Code, Message: rule.Message, OperationID: rule.OperationID}
 		if rule.Code == "duplicate_operation" && tx != nil {

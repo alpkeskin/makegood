@@ -31,7 +31,7 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(r)
 }
 
-func setup(t *testing.T, reply engine.Result) func(token string) (*sdk.ClientSession, error) {
+func setup(t *testing.T, reply engine.Result, limits ...engine.Limit) func(token string) (*sdk.ClientSession, error) {
 	t.Helper()
 	c, err := catalog.Load("../api/testdata/catalog.yaml")
 	if err != nil {
@@ -46,6 +46,7 @@ func setup(t *testing.T, reply engine.Result) func(token string) (*sdk.ClientSes
 	if err != nil {
 		t.Fatal(err)
 	}
+	run.Limits = map[string][]engine.Limit{"agent-a": limits}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { run.Run(ctx); close(done) }()
@@ -139,6 +140,24 @@ func TestFailureIsAnError(t *testing.T) {
 		t.Fatal(text)
 	}
 	if _, text, isErr := call(t, s, "ticket_create", map[string]any{"transaction_id": tx["id"], "inptu": 1}); !isErr || !strings.Contains(text, "inptu") {
+		t.Fatal(text)
+	}
+}
+
+func TestLimitRefusalReadsAsOverHTTP(t *testing.T) {
+	s, err := setup(t, worked, engine.Limit{Operations: []string{"ticket.create"}, Runs: 1})("a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, _, _ := call(t, s, "makegood_begin", nil)
+	ticket := func(title string) (map[string]any, string, bool) {
+		return call(t, s, "ticket_create", map[string]any{"transaction_id": tx["id"], "input": map[string]any{"title": title}})
+	}
+	ticket("one")
+	r, text, isErr := ticket("two")
+	e, _ := r["error"].(map[string]any)
+	if !isErr || e["code"] != "limit_reached" || e["operation_id"] != "op2" ||
+		e["message"] != "the daily limit of 1 runs is reached; it starts again at 00:00 UTC" {
 		t.Fatal(text)
 	}
 }

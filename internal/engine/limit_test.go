@@ -201,3 +201,15 @@ func TestFreesLimit(t *testing.T) {
 		}
 	}
 }
+
+func TestUsedAddsExactlyWhatMatches(t *testing.T) {
+	l := Limit{Operations: []string{"pay.*"}, Sum: map[string]float64{"input.amount": 1}}
+	runs, sums := l.Used([]Usage{
+		{Operation: "pay.out", Amounts: map[string]string{"input.amount": "0.1"}},
+		{Operation: "mail.send", Amounts: map[string]string{"input.amount": "5"}},
+		{Operation: "pay.back", Amounts: map[string]string{"input.amount": "0.2"}},
+	})
+	if runs != 2 || !maps.Equal(sums, map[string]float64{"input.amount": 0.3}) {
+		t.Fatal(runs, sums)
+	}
+}

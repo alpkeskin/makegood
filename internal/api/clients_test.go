@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alpkeskin/makegood/internal/catalog"
 	"github.com/alpkeskin/makegood/internal/engine"
 	"github.com/alpkeskin/makegood/internal/runner"
 	"github.com/alpkeskin/makegood/internal/service"
@@ -227,4 +229,79 @@ func TestAStoppedOperatorStartsNoWorkForOthers(t *testing.T) {
 	s.want(run("tok-op", open, ticket), 409, "stopped")
 	s.want(s.do("tok-op", "POST", "/v1/clients/*/start", `{}`), 200, "")
 	s.want(run("tok-op", open, ticket), 200, "")
+}
+
+func TestDailyLimit(t *testing.T) {
+	s := newLimitedServer(t, "testdata/catalog.yaml", map[string][]engine.Limit{"agent-a": {
+		{Operations: []string{"payment.refund"}, Runs: 2, Sum: map[string]float64{"input.amount": 90}}}})
+	refund := func(payment string, amount int) string {
+		return fmt.Sprintf(`{"operation":"payment.refund","input":{"payment":%q,"amount":%d}}`, payment, amount)
+	}
+	run := func(token, id, body string) reply {
+		t.Helper()
+		return s.do(token, "POST", "/v1/transactions/"+id+"/operations", body)
+	}
+	over := func(r reply, opID, message string) {
+		t.Helper()
+		s.want(r, 409, "limit_reached")
+		if r.get("error.operation_id") != opID || r.get("error.message") != message+"; it starts again at 00:00 UTC" {
+			t.Fatal(r.Body)
+		}
+	}
+	used := func(runs, sum int) {
+		t.Helper()
+		r := s.want(s.do("tok-view", "GET", "/v1/clients", ""), 200, "")
+		want := fmt.Sprintf(`{"name":"agent-a","role":"agent","limits":[{"operations":["payment.refund"],"runs":2,"runs_used":%d,"sum":{"input.amount":90},"sum_used":{"input.amount":%d}}]}`, runs, sum)
+		if !strings.Contains(r.Body, want) || !strings.Contains(r.Body, `{"name":"agent-b","role":"agent"}`) {
+			t.Fatalf("no %s in %s", want, r.Body)
+		}
+	}
+	used(0, 0)
+
+	over(s.do("tok-a", "POST", "/v1/transactions", `{"operations":[`+refund("b1", 50)+`,`+refund("b2", 50)+`]}`), "op2",
+		"the daily limit of 90 for input.amount is reached: 50 used, 50 asked for")
+	if r := s.want(s.do("tok-op", "GET", "/v1/transactions", ""), 200, ""); r.get("transactions.0") != nil || s.calls.Load() != 0 {
+		t.Fatalf("a refused request left something: %s", r.Body)
+	}
+	used(0, 0)
+
+	// A refusal gives the amount back, a lost reply keeps it.
+	refused := s.begin("tok-a", `{}`)
+	s.answer(func(catalog.Call) engine.Result { return engine.Result{Outcome: engine.Rejected, Error: "HTTP 400"} })
+	if r := s.want(run("tok-a", refused, refund("p1", 40)), 200, ""); r.get("operation.state") != "FAILED" {
+		t.Fatal(r.Body)
+	}
+	used(0, 0)
+	s.answer(lost)
+	s.want(run("tok-a", s.begin("tok-a", `{}`), refund("p2", 50)), 200, "")
+	used(1, 50)
+
+	s.answer(yes)
+	id := s.begin("tok-a", `{}`)
+	over(run("tok-a", id, refund("p3", 50)), "op1", "the daily limit of 90 for input.amount is reached: 50 used, 50 asked for")
+	if r := s.do("tok-a", "GET", "/v1/transactions/"+id, ""); r.get("operations.0") != nil {
+		t.Fatalf("a refused operation was added: %s", r.Body)
+	}
+	s.want(run("tok-a", id, refund("p4", 40)), 200, "")
+	over(run("tok-a", id, refund("p5", 0)), "op2", "the daily limit of 2 runs is reached")
+	over(s.do("tok-op", "POST", "/v1/transactions/"+refused+"/operations/op1/retry", `{}`), "op1", "the daily limit of 2 runs is reached")
+	if r := s.do("tok-a", "GET", "/v1/transactions/"+refused, ""); r.get("operations.0.state") != "FAILED" {
+		t.Fatal(r.Body)
+	}
+	used(2, 90)
+
+	s.want(run("tok-b", s.begin("tok-b", `{}`), refund("p6", 50)), 200, "")
+}
+
+func TestListClientsReadsUsageOnlyForLimits(t *testing.T) {
+	s := newLimitedServer(t, "testdata/catalog.yaml", map[string][]engine.Limit{"agent-a": {
+		{Operations: []string{"ticket.*"}, Runs: 1}}})
+	r := s.want(s.do("tok-view", "GET", "/v1/clients", ""), 200, "")
+	if want := `"limits":[{"operations":["ticket.*"],"runs":1,"runs_used":0}]`; !strings.Contains(r.Body, want) {
+		t.Fatalf("no %s in %s", want, r.Body)
+	}
+	s.st.Close()
+	s.want(s.do("tok-view", "GET", "/v1/clients", ""), 500, "internal")
+	s.svc.Limits = nil
+	s.want(s.do("tok-view", "GET", "/v1/clients", ""), 200, "")
 }

@@ -48,6 +48,11 @@ func newServer(t *testing.T) *server { t.Helper(); return newServerWith(t, "test
 
 func newServerWith(t *testing.T, catalogPath string, wrap ...func(runner.Store) runner.Store) *server {
 	t.Helper()
+	return newLimitedServer(t, catalogPath, nil, wrap...)
+}
+
+func newLimitedServer(t *testing.T, catalogPath string, limits map[string][]engine.Limit, wrap ...func(runner.Store) runner.Store) *server {
+	t.Helper()
 	c, err := catalog.Load(catalogPath)
 	if err != nil {
 		t.Fatal(err)
@@ -71,10 +76,12 @@ func newServerWith(t *testing.T, catalogPath string, wrap ...func(runner.Store) 
 	if err != nil {
 		t.Fatal(err)
 	}
+	run.Limits = limits
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { run.Run(ctx); close(done) }()
 	s.svc = service.New(st, run, c, time.Now)
+	s.svc.Limits = limits
 	s.svc.Clients = []service.Client{{Name: "agent-a", Role: service.Agent}, {Name: "agent-b", Role: service.Agent},
 		{Name: "ops", Role: service.Operator}, {Name: "eve", Role: service.Viewer},
 		{Name: "ticker", Role: service.Agent, Operations: []string{"ticket.create"}}}
