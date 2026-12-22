@@ -12,6 +12,7 @@ import (
 	"net/http/httptrace"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -110,6 +111,15 @@ func interpret(c catalog.Call, resp *http.Response) engine.Result {
 // answers a check.
 func read(c catalog.Call, r engine.Result, body any, readable bool) engine.Result {
 	r.Output, r.OutputMissing = c.Def.ReadOutput(body)
+	if n, rule, ok := replyRule(c.Def, body); ok {
+		fields := make([]string, len(rule.Present))
+		for i, f := range rule.Present {
+			fields[i] = strings.TrimSuffix(strings.TrimPrefix(f, "${"), "}")
+		}
+		// The names only: the values may be sensitive.
+		r.Outcome, r.Error = rule.Outcome, fmt.Sprintf("reply rule %d matched: %s", n, strings.Join(fields, ", "))
+		return r
+	}
 	if c.Found != "" {
 		if !readable {
 			r.Outcome, r.Error = engine.Unknown, "the check returned something that is not JSON"
@@ -134,6 +144,20 @@ func read(c catalog.Call, r engine.Result, body any, readable bool) engine.Resul
 	return r
 }
 
+// replyRule is the first rule of the catalog whose fields are all there in the
+// body, numbered from 1.
+func replyRule(d *catalog.Definition, body any) (int, catalog.ReplyRule, bool) {
+	for i, rule := range d.Reply {
+		if !slices.ContainsFunc(rule.Present, func(f string) bool {
+			v, err := catalog.Render(f, map[string]any{"response": body})
+			return err != nil || saysNo(v)
+		}) {
+			return i + 1, rule, true
+		}
+	}
+	return 0, catalog.ReplyRule{}, false
+}
+
 // saysNo recognises the ways a service says that something is not there.
 func saysNo(v any) bool {
 	switch v := v.(type) {
@@ -143,6 +167,9 @@ func saysNo(v any) bool {
 		return !v
 	case float64:
 		return v == 0
+	case json.Number:
+		f, err := v.Float64()
+		return err == nil && f == 0
 	case string:
 		return v == ""
 	case []any:
