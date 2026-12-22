@@ -154,6 +154,8 @@ func hasNull(v any) bool {
 		return slices.ContainsFunc(slices.Collect(maps.Values(v)), hasNull)
 	case []any:
 		return slices.ContainsFunc(v, hasNull)
+	case map[any]any: // a key that is not text, such as ~
+		return true
 	}
 	return v == nil
 }
@@ -301,7 +303,7 @@ func (l dailyLimit) check(cat *catalog.Catalog) error {
 			// A hidden operation, such as a lookup, need not have the field. If
 			// an agent runs it anyway, the missing number refuses it.
 			if !cat.Hidden(name) && engine.Matches(l.Operations, name) && !cat.DeclaresInput(name, field) {
-				return fmt.Errorf("sum: %s does not declare %s", name, field)
+				return fmt.Errorf("sum: %s needs a number at %s, but its input does not declare one", name, field)
 			}
 		}
 	}

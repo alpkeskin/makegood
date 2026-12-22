@@ -461,6 +461,18 @@ operations:
     output: { id: "${response.id}" }
   ticket.create:
     request: { method: POST, url: https://x.test }
+  order.make:
+    input:
+      properties:
+        amount: { type: number }
+        note: { type: string }
+        meta: { type: object, properties: { n: { type: integer } } }
+        lines: { type: array, items: { type: object, properties: { price: { type: number } } } }
+        counts: { type: array, items: { type: array, items: { type: integer } } }
+        extra: { type: object }
+        tip: { type: [number, "null"] }
+        label: { type: [string, "null"] }
+    request: { method: POST, url: https://x.test }
 `
 
 func TestBadLimits(t *testing.T) {
@@ -488,7 +500,13 @@ func TestBadLimits(t *testing.T) {
 		"sum nan":          {item(ops + "sum: { input.amount: .nan }"), "more than 0"},
 		"empty sum":        {item(ops + "runs: 1, sum: {}"), "sum is empty"},
 		"no input prefix":  {item(ops + "sum: { amount: 5 }"), "must start with input."},
-		"undeclared field": {item("operations: [\"*\"], sum: { input.amount: 5 }"), "ticket.create does not declare input.amount"},
+		"undeclared field": {item("operations: [\"*\"], sum: { input.amount: 5 }"), "ticket.create needs a number at input.amount"},
+		"past a number":    {item("operations: [order.make], sum: { input.amount.value: 5 }"), "order.make needs a number at input.amount.value"},
+		"empty part":       {item("operations: [order.make], sum: { input.amount.: 5 }"), "order.make needs a number at input.amount."},
+		"string field":     {item("operations: [order.make], sum: { input.note: 5 }"), "order.make needs a number at input.note"},
+		"object field":     {item("operations: [order.make], sum: { input.meta: 5 }"), "order.make needs a number at input.meta"},
+		"string list type": {item("operations: [order.make], sum: { input.label: 5 }"), "order.make needs a number at input.label"},
+		"null key":         {item(ops + "runs: 1, ~: 2, sum: "), "without a value"},
 		"empty list":       {agent("agent", " []"), "daily_limits is empty"},
 		"null limits":      {agent("agent", ""), "without a value"},
 		"null item":        {agent("agent", "\n      - # nothing\n      - { "+ops+"runs: 1 }"), "without a value"},
@@ -514,6 +532,13 @@ func TestBadLimits(t *testing.T) {
 	if code, _, errs := run(t, "validate", "--config", cfg); code != 0 {
 		t.Fatal(errs)
 	}
+	for _, field := range []string{"input.lines.price", "input.counts", "input.meta.n", "input.extra.any.thing", "input.tip"} {
+		write(t, cfg, item("operations: [order.make], sum: { "+field+": 5 }"))
+		if code, _, errs := run(t, "validate", "--config", cfg); code != 0 {
+			t.Errorf("%s: %s", field, errs)
+		}
+	}
+	write(t, cfg, item("operations: [\"payment.*\"], runs: 3, sum: { input.amount: 500 }"))
 	c, err := loadConfig(cfg)
 	if err != nil {
 		t.Fatal(err)
