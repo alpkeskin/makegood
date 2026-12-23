@@ -310,6 +310,49 @@ func TestAccess(t *testing.T) {
 	s.want(s.do("tok-a", "POST", "/v1/transactions/"+id+"/commit", ""), 200, "")
 }
 
+// An agent that forgot its key and starts again under a new one is led back.
+func TestUniqueConflictShowsTheEarlierWork(t *testing.T) {
+	s := newServer(t)
+	first := s.begin("tok-a", `{"key":"refund","operations":[{"id":"a","operation":"payment.refund","input":{"payment":"p1","amount":5}}]}`)
+	s.until(first, engine.Completed)
+
+	again := `{"id":"b","operation":"payment.refund","input":{"payment":"p1","amount":7}}`
+	id := s.begin("tok-a", `{"key":"refund-v2"}`)
+	for _, r := range []reply{
+		s.do("tok-a", "POST", "/v1/transactions/"+id+"/operations", again),
+		s.do("tok-a", "POST", "/v1/transactions", `{"key":"refund-v3","operations":[`+again+`]}`),
+	} {
+		s.want(r, 409, "unique_conflict")
+		for path, want := range map[string]any{"operation_id": "b", "transaction_id": first, "key": "refund",
+			"operation.id": "a", "operation.state": "SUCCEEDED", "operation.output.id": "T1"} {
+			if got := r.get("error." + path); got != want {
+				t.Errorf("%s is %v, want %v", path, got, want)
+			}
+		}
+	}
+	if s.calls.Load() != 1 {
+		t.Fatalf("%d calls", s.calls.Load())
+	}
+
+	// Two steps of one refused request: there is no saved transaction to point to.
+	r := s.want(s.do("tok-a", "POST", "/v1/transactions", `{"operations":[
+		{"id":"a","operation":"payment.refund","input":{"payment":"p2","amount":5}},
+		{"id":"b","operation":"payment.refund","input":{"payment":"p2","amount":7}}]}`), 409, "unique_conflict")
+	if r.get("error.transaction_id") != nil {
+		t.Fatalf("points to a transaction that was not saved: %s", r.Body)
+	}
+
+	// The details are erased, but the way back stays.
+	later := time.Now().Add(time.Hour)
+	if n, err := s.st.Erase(later, later, 10); n != 1 || err != nil {
+		t.Fatalf("erased %d, %v", n, err)
+	}
+	r = s.want(s.do("tok-a", "POST", "/v1/transactions/"+id+"/operations", again), 409, "unique_conflict")
+	if r.get("error.transaction_id") != first || r.get("error.key") != "refund" || r.get("error.operation") != nil {
+		t.Fatalf("after erasing: %s", r.Body)
+	}
+}
+
 func TestApprovalAfterTheTransactionEnded(t *testing.T) {
 	s := newServer(t)
 	id := s.begin("tok-a", `{"operations":[{"id":"r","operation":"payment.refund","input":{"payment":"p1","amount":500}}]}`)
@@ -347,8 +390,8 @@ func TestDuplicates(t *testing.T) {
 	// Another session tries to refund the same payment.
 	id := s.begin("tok-b", `{}`)
 	r := s.want(s.do("tok-b", "POST", "/v1/transactions/"+id+"/operations", `{"operation":"payment.refund","input":{"payment":"p1","amount":7}}`), 409, "unique_conflict")
-	if strings.Contains(r.Body, ids[0]) {
-		t.Fatal("another client's transaction is revealed")
+	if strings.Contains(r.Body, ids[0]) || r.get("error.key") != nil || r.get("error.operation") != nil {
+		t.Fatalf("another client's transaction is revealed: %s", r.Body)
 	}
 	if r := s.do("tok-b", "GET", "/v1/transactions/"+id, ""); r.get("operations.0") != nil {
 		t.Fatalf("refused operation was kept: %s", r.Body)

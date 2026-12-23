@@ -27,12 +27,14 @@ const (
 )
 
 // Error is a refused request. Operation is the earlier one when a duplicate was
-// refused.
+// refused, and TransactionID and Key say where it is if that is elsewhere.
 type Error struct {
-	Code        string     `json:"code"`
-	Message     string     `json:"message"`
-	OperationID string     `json:"operation_id,omitempty"`
-	Operation   *Operation `json:"operation,omitempty"`
+	Code          string     `json:"code"`
+	Message       string     `json:"message"`
+	OperationID   string     `json:"operation_id,omitempty"`
+	TransactionID string     `json:"transaction_id,omitempty"`
+	Key           string     `json:"key,omitempty"`
+	Operation     *Operation `json:"operation,omitempty"`
 }
 
 func (e *Error) Error() string { return e.Message }
@@ -186,17 +188,17 @@ func (s *Service) Begin(who Identity, r BeginRequest) (*Transaction, bool, error
 		}
 		op, err := s.build(or, !catalog.HasTemplates(or.Input))
 		if err != nil {
-			return nil, false, s.explain(err, nil)
+			return nil, false, s.explain(who, err, nil)
 		}
 		ops = append(ops, op)
 	}
 	if err := catalog.CheckReferences(ops); err != nil {
-		return nil, false, s.explain(err, nil)
+		return nil, false, s.explain(who, err, nil)
 	}
 	now := s.now()
 	tx, err := engine.New(newID(now), opt, ops, now)
 	if err != nil {
-		return nil, false, s.explain(err, nil)
+		return nil, false, s.explain(who, err, nil)
 	}
 	err = s.runner.Create(tx)
 	var taken *store.KeyTaken
@@ -204,7 +206,7 @@ func (s *Service) Begin(who Identity, r BeginRequest) (*Transaction, bool, error
 		return s.existing(who, taken.ID, opt)
 	}
 	if err != nil {
-		return nil, false, s.explain(err, tx)
+		return nil, false, s.explain(who, err, tx)
 	}
 	return viewTx(who, tx), true, nil
 }
@@ -221,7 +223,7 @@ func (s *Service) existing(who Identity, id string, opt engine.Options) (*Transa
 }
 
 // explain turns errors from below into ones that are safe to show.
-func (s *Service) explain(err error, tx *engine.Transaction) error {
+func (s *Service) explain(who Identity, err error, tx *engine.Transaction) error {
 	var rule *engine.Error
 	var unique *store.UniqueTaken
 	var over *engine.LimitReached
@@ -229,7 +231,18 @@ func (s *Service) explain(err error, tx *engine.Transaction) error {
 	case errors.Is(err, store.ErrNotFound):
 		return notFound()
 	case errors.As(err, &unique):
-		return &Error{Code: "unique_conflict", Message: unique.Error(), OperationID: unique.OperationID}
+		e := &Error{Code: "unique_conflict", Message: unique.Error(), OperationID: unique.OperationID}
+		// Not there when both operations are in the request that was refused.
+		holder, err := s.store.Load(unique.HolderTx)
+		if err != nil || allowed(who, holder) != nil {
+			return e
+		}
+		e.Message += ", in transaction " + holder.ID
+		e.TransactionID, e.Key = holder.ID, holder.Key
+		if op := holder.Op(unique.HolderOp); op != nil { // nil when its details were erased
+			e.Operation = viewOp(op)
+		}
+		return e
 	case errors.As(err, &over):
 		return &Error{Code: "limit_reached", Message: over.Message, OperationID: over.OperationID}
 	case errors.As(err, &rule):
@@ -265,7 +278,7 @@ func allowed(who Identity, tx *engine.Transaction) error {
 func (s *Service) Get(who Identity, id string) (*Transaction, error) {
 	tx, err := s.store.Load(id)
 	if err != nil {
-		return nil, s.explain(err, nil)
+		return nil, s.explain(who, err, nil)
 	}
 	if err := allowed(who, tx); err != nil {
 		return nil, err
@@ -401,7 +414,7 @@ func (s *Service) change(who Identity, id string, f func(*engine.Transaction) er
 		return f(tx)
 	})
 	if err != nil {
-		return nil, s.explain(err, tx)
+		return nil, s.explain(who, err, tx)
 	}
 	return tx, nil
 }
@@ -427,7 +440,7 @@ func (s *Service) Run(ctx context.Context, who Identity, id string, r OperationR
 	}
 	op, err := s.build(r, true)
 	if err != nil {
-		return nil, s.explain(err, nil)
+		return nil, s.explain(who, err, nil)
 	}
 	tx, err := s.change(who, id, func(tx *engine.Transaction) error {
 		// Checked here, under the runner's lock, so no operation is left behind

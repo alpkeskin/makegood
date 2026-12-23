@@ -120,6 +120,8 @@ operations:
     output: { id: "${response.id}" }
     # No reply? Look for the server by its name, which must be unique.
     check: { operation: server.find, input: { name: "${input.name}" }, found: output.id, settle: 2m }
+    # The same name again, even from an agent that forgot this task? Refuse, and show the first one.
+    unique: "${input.name}"
     # The transaction failed? Delete the server again.
     compensate: { operation: server.delete, input: { id: "${output.id}" } }
     # A person approves large ones.

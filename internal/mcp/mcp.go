@@ -22,6 +22,7 @@ const instructions = `makegood runs operations on external systems as one transa
 2. Run operations with the other tools, passing the transaction_id.
 3. Finish with makegood_commit, or undo everything with makegood_rollback.
 If an outcome is unknown, do not repeat the operation and do not look for another way to do it. makegood finds out what happened.
+If an operation is refused with unique_conflict, it was already done or is in progress. Do not change the input to get around that. If the error has a transaction_id, look at that transaction with makegood_status and go on from there.
 A transaction that is left alone is rolled back.`
 
 // New returns the MCP endpoint. It must sit behind service.Auth.

@@ -115,7 +115,9 @@ Operators and admins can do this, also on the **Agents** page of the web UI or t
 - The same transaction `key` with the same content returns the existing transaction. With different content it is refused. For an interactive transaction the key alone decides, and the settings of the first request stay in force. An agent that lost its context uses this to find its way back. The key stays taken after the transaction has ended: an agent that comes back after it was compensated gets it with what was done and undone, and has to choose a new key to start again.
 - The same operation ID returns the recorded result.
 - The same operation with the same input under a new ID is refused, with the earlier result attached, unless `allow_repeat` is set.
-- `unique` in the catalog allows one live or successful run per value across all transactions.
+- `unique` in the catalog allows one live or successful run per value across all transactions. A second one is refused with `unique_conflict`. If the earlier one is in a transaction that the client may see, the error has that transaction's ID and key, and the operation with its result. If the value becomes known only while a submitted transaction runs, because it comes from an earlier step, the operation fails instead, without these details.
+
+**A forgotten key is a new task.** An agent that lost its context may choose another `key` for the same work. Without `unique`, makegood runs it again and says nothing, and [sweep](#sweep) does not report it either, because both results are in makegood's records. So take the key from something that outlives the agent, such as a ticket number, and set `unique` on operations that must not happen twice for the same target. After the first run was compensated, its value is free again and a repeat runs without a warning.
 
 ## Transaction states
 

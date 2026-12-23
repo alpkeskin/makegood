@@ -121,6 +121,8 @@ A stop answers `{"in_progress": 2}`: how many calls were still being made, witho
 {"error": {"code": "duplicate_operation", "message": "...", "operation_id": "op1", "operation": {"...": "the earlier result"}}}
 ```
 
+`unique_conflict` also has `operation`, with `transaction_id` and `key` of the transaction it is in, if the client may see that one. There, `operation_id` is the refused operation. All three are missing when the work belongs to another client. Only `operation` is missing when the details were [removed](self-hosting.md#removing-old-details).
+
 | Status | Codes |
 |---|---|
 | 400 | `invalid_request`, `invalid_input`, `invalid_operation`, `invalid_resolution`, `unknown_operation`, `output_needed`, `invalid_password`, `wrong_password` |
