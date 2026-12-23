@@ -82,7 +82,7 @@ func (w *world) save(tx *engine.Transaction, save func(*engine.Transaction, []en
 func (w *world) ask(id, operation string) *engine.Transaction {
 	w.t.Helper()
 	tx, err := engine.New(id, engine.Options{Key: "task-" + id, Owner: "bot"}, []engine.Operation{
-		{ID: "r", Name: operation, Input: json.RawMessage(`{"card":"4242"}`), Policy: engine.Policy{Effect: engine.Irreversible}}}, w.now)
+		{ID: "r", Name: operation, Input: json.RawMessage(`{"card":"4111"}`), Policy: engine.Policy{Effect: engine.Irreversible}}}, w.now)
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -108,7 +108,7 @@ func TestQuestionsArriveOnce(t *testing.T) {
 	if q.Kind != "approval" || q.Operation != "payment.refund" || q.Client != "bot" || q.Link != "https://mg.test/transactions/"+q.TransactionID {
 		t.Errorf("%+v", q)
 	}
-	if strings.Contains(w.raw[0], "4242") {
+	if strings.Contains(w.raw[0], "4111") { // the random message ID never has a 1
 		t.Error("the input left the machine")
 	}
 	at, sum, _ := strings.Cut(strings.TrimPrefix(w.heads[0].Get("Makegood-Signature"), "t="), ",v1=")
