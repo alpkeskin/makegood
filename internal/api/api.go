@@ -37,6 +37,7 @@ func New(svc *service.Service, auth *service.Auth, n *notify.Notifier, log *slog
 	m.HandleFunc("GET /v1/events", a.events)
 	m.HandleFunc("POST /v1/transactions/{id}/operations", a.run)
 	a.people(m)
+	a.clients(m)
 	m.HandleFunc("GET /v1/sweep", a.findings)
 	m.HandleFunc("POST /v1/sweep/run", func(w http.ResponseWriter, r *http.Request) {
 		rep, err := svc.SweepNow(r.Context(), identity(r))
@@ -258,13 +259,13 @@ func statusOf(code string) int {
 		return http.StatusBadRequest
 	case "forbidden":
 		return http.StatusForbidden
-	case "not_found", "sweep_off", "finding_not_found", "transaction_not_found", "operation_not_found", "user_not_found", "channel_not_found":
+	case "not_found", "sweep_off", "finding_not_found", "transaction_not_found", "operation_not_found", "user_not_found", "channel_not_found", "client_not_found":
 		return http.StatusNotFound
 	case "too_large":
 		return http.StatusRequestEntityTooLarge
 	case "delivery_failed":
 		return http.StatusBadGateway
-	case "internal":
+	case "internal", "stop_not_saved":
 		return http.StatusInternalServerError
 	}
 	return http.StatusConflict

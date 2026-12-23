@@ -14,14 +14,18 @@ import (
 
 	"github.com/alpkeskin/makegood/internal/catalog"
 	"github.com/alpkeskin/makegood/internal/engine"
+	"github.com/alpkeskin/makegood/internal/store"
 )
 
 var (
 	seeds    = flag.Int("seeds", 500, "how many random histories to run")
+	first    = flag.Int("first", 0, "the seed of the first history, so that several processes can share many")
 	oneSeed  = flag.Int("seed", -1, "run only this history")
 	simKinds = []string{"plain", "safe", "key", "check", "keycheck"}
 
 	approvals, away int // how often a person was asked, and found approved work left behind
+	over, late      int // how often a limit refused a change, and failed an operation accepted earlier
+	unsure          int // how often a write that happened looked failed
 )
 
 // world is the outside: it knows what really happened.
@@ -122,14 +126,25 @@ func (w *world) Do(_ context.Context, c catalog.Call) engine.Result {
 // life is the store as one process sees it. After a crash it saves nothing.
 type life struct {
 	*memStore
+	h    *history
 	dead bool
+}
+
+func (l *life) Create(tx *engine.Transaction, e []engine.Event, due time.Time) error {
+	before := l.usage
+	err := l.memStore.Create(tx, e, due)
+	l.h.checkUsage(tx, before)
+	return err
 }
 
 func (l *life) Save(tx *engine.Transaction, e []engine.Event, due time.Time) error {
 	if l.dead {
 		return errors.New("the process is gone")
 	}
-	return l.memStore.Save(tx, e, due)
+	before := l.usage
+	err := l.memStore.Save(tx, e, due)
+	l.h.checkUsage(tx, before)
+	return err
 }
 
 type history struct {
@@ -142,7 +157,28 @@ type history struct {
 	r     *Runner
 	queue []func()
 
+	limits map[string][]engine.Limit
+
 	recording bool // a call's result is being saved; only then may saving fail
+	stopping  bool // the same for a stop, or the end of one
+	lost      bool // a write happened, but the process was told that it failed
+	stopped   bool // the client's work is held
+	saved     bool // the stop is certain to outlive the process
+}
+
+// fail makes some writes fail, before or after they happened.
+func (h *history) fail() (before, after error) {
+	switch {
+	case h.recording && h.rng.IntN(50) == 0, h.stopping && h.rng.IntN(5) == 0:
+	default:
+		return nil, nil
+	}
+	if h.rng.IntN(2) == 0 {
+		return errors.New("disk full"), nil
+	}
+	h.lost = h.recording
+	unsure++
+	return nil, errors.New("connection lost")
 }
 
 func (h *history) fatal(format string, a ...any) {
@@ -160,11 +196,12 @@ func (h *history) tx() *engine.Transaction {
 }
 
 func (h *history) boot() {
-	h.store = &life{memStore: h.mem}
+	h.store = &life{memStore: h.mem, h: h}
 	r, err := New(h.store, h.w, time.Now, quiet)
 	if err != nil {
 		h.t.Fatal(err)
 	}
+	r.Limits = h.limits
 	r.spawn = func(f func()) { h.queue = append(h.queue, f) }
 	h.r = r
 }
@@ -179,6 +216,7 @@ func (h *history) crash() {
 		}
 	}
 	h.queue = nil
+	h.stopped = h.stopped && h.saved
 	time.Sleep(time.Duration(h.rng.Int64N(int64(5 * time.Minute))))
 	h.boot()
 }
@@ -186,9 +224,25 @@ func (h *history) crash() {
 func (h *history) do(change func(*engine.Transaction) error) {
 	_, err := h.r.Do("t", change)
 	var refused *engine.Error
-	if err != nil && !errors.As(err, &refused) {
+	if err != nil && !errors.As(err, &refused) && !h.overLimit(err) {
 		h.fatal("%v", err)
 	}
+}
+
+// overLimit reports whether a limit refused a change. Only one that asks for an
+// operation that is new, or had failed, may be refused.
+func (h *history) overLimit(err error) bool {
+	var e *engine.LimitReached
+	if h.limits == nil || !errors.As(err, &e) {
+		return false
+	}
+	over++
+	tx, err := h.mem.Load("t")
+	if errors.Is(err, store.ErrNotFound) {
+		return true
+	}
+	op := tx.Op(e.OperationID)
+	return op == nil || op.State == engine.OpFailed
 }
 
 func (h *history) randomName() string {
@@ -205,6 +259,51 @@ func (h *history) randomName() string {
 	return name
 }
 
+func (h *history) stop() {
+	h.stopping = true
+	_, err := h.r.Stop(store.Stop{Client: "a", By: "op", At: time.Now().UTC()})
+	h.stopping = false
+	if err != nil && !errors.Is(err, ErrStopNotSaved) {
+		h.fatal("%v", err)
+	}
+	h.stopped, h.saved = true, h.saved || err == nil
+}
+
+func (h *history) start() {
+	if len(h.r.Stops()) == 0 {
+		return
+	}
+	h.stopping = true
+	err := h.r.Start("a", "op")
+	h.stopping = false
+	h.saved = false // after an error nobody knows
+	h.stopped = h.stopped && err != nil
+}
+
+// sends counts the forward requests of each operation, without the checks.
+func sends(tx *engine.Transaction) map[string]int {
+	n := map[string]int{}
+	for i := range tx.Operations {
+		for _, a := range tx.Operations[i].Forward.Attempts {
+			if !a.Check {
+				n[tx.Operations[i].ID]++
+			}
+		}
+	}
+	return n
+}
+
+// failed names the failed operations. A commit is refused unless it names them,
+// so that nobody commits past a failure they did not see.
+func failed(tx *engine.Transaction) (ids []string) {
+	for i := range tx.Operations {
+		if tx.Operations[i].State == engine.OpFailed {
+			ids = append(ids, tx.Operations[i].ID)
+		}
+	}
+	return ids
+}
+
 // offered takes every decision shown to people on a copy. None may be refused.
 func (h *history) offered() {
 	now := time.Now().UTC()
@@ -219,7 +318,7 @@ func (h *history) offered() {
 		case "retry":
 			err = engine.RetryOperation(tx, id, "op", now)
 		case "commit":
-			err = engine.Commit(tx, nil, "op", now)
+			err = engine.Commit(tx, failed(tx), "op", now)
 		case "compensate":
 			err = engine.Compensate(tx, "op", now)
 		case "pause":
@@ -254,6 +353,10 @@ func (h *history) offered() {
 func (h *history) person() {
 	time.Sleep(3 * time.Minute)
 	h.w.settle()
+	if len(h.r.Stops()) > 0 {
+		h.start()
+		return
+	}
 	now := time.Now().UTC()
 	tx := h.tx()
 	truth := func(key string) string {
@@ -275,7 +378,7 @@ func (h *history) person() {
 		away++
 		h.do(func(tx *engine.Transaction) error {
 			if h.rng.IntN(2) == 0 {
-				return engine.Commit(tx, nil, "op", now)
+				return engine.Commit(tx, failed(tx), "op", now)
 			}
 			return engine.Compensate(tx, "op", now)
 		})
@@ -317,7 +420,7 @@ func (h *history) person() {
 
 func (h *history) run() engine.TxState {
 	interactive := h.rng.IntN(3) == 0
-	opt := engine.Options{OnFailure: []string{"", engine.Keep, engine.PauseOnFailure}[h.rng.IntN(3)], IdleTimeout: 15 * time.Minute}
+	opt := engine.Options{OnFailure: []string{"", engine.Keep, engine.PauseOnFailure}[h.rng.IntN(3)], IdleTimeout: 15 * time.Minute, Owner: "a"}
 	if h.rng.IntN(3) == 0 {
 		opt.OnCompensationFailure = engine.StopOnFailure
 	}
@@ -350,14 +453,29 @@ func (h *history) run() engine.TxState {
 	}
 	h.boot()
 	if err := h.r.Create(tx); err != nil {
-		h.t.Fatal(err)
+		if !h.overLimit(err) || len(h.mem.rows)+len(h.mem.usage)+len(h.queue) > 0 {
+			h.t.Fatalf("seed %d: %v, saved %v, usage %v", h.seed, err, h.mem.rows, h.mem.usage)
+		}
+		return "" // refused as a whole
 	}
 	gone := interactive && h.rng.IntN(4) == 0 // the agent will never come back
 
+	sent, wasStopped := sends(h.tx()), false
 	for range 2000 {
+		tx := h.tx()
+		n := sends(tx)
+		for i := range tx.Operations {
+			op := &tx.Operations[i]
+			// One that is being undone may first have to settle what it sent.
+			settles := op.Forward.Uncertain && tx.Stop != "" && tx.Stop != engine.Keep
+			if wasStopped && h.stopped && n[op.ID] > sent[op.ID] && !settles {
+				h.fatal("%s was sent while the client was stopped", op.ID)
+			}
+		}
+		sent, wasStopped = n, h.stopped
 		h.w.settle()
 		h.offered()
-		if tx := h.tx(); tx.State.Final() && len(h.queue) == 0 {
+		if tx.State.Final() && len(h.queue) == 0 {
 			return tx.State
 		}
 		now := time.Now().UTC()
@@ -368,22 +486,19 @@ func (h *history) run() engine.TxState {
 			h.do(func(tx *engine.Transaction) error { return engine.Cancel(tx, "op", now) })
 		case n < 8:
 			h.do(func(tx *engine.Transaction) error { return engine.Pause(tx, "op", now) })
-		case interactive && !gone && n < 30 && left > 0:
+		case n < 10:
+			h.stop()
+		case n < 12:
+			h.start()
+		case interactive && !gone && n < 34 && left > 0:
 			op := next()
 			if err := catalog.Prepare(h.tx(), &op); err != nil {
 				h.fatal("%v", err)
 			}
 			op.Prepared = true
 			h.do(func(tx *engine.Transaction) error { _, _, err := engine.AddOperation(tx, op, now); return err })
-		case interactive && !gone && n < 40 && left == 0:
-			var accept []string
-			tx := h.tx()
-			for i := range tx.Operations {
-				if tx.Operations[i].State == engine.OpFailed {
-					accept = append(accept, tx.Operations[i].ID)
-				}
-			}
-			h.do(func(tx *engine.Transaction) error { return engine.Commit(tx, accept, "agent", now) })
+		case interactive && !gone && n < 44 && left == 0:
+			h.do(func(tx *engine.Transaction) error { return engine.Commit(tx, failed(tx), "agent", now) })
 		case len(h.queue) > 0:
 			i := h.rng.IntN(len(h.queue))
 			f := h.queue[i]
@@ -391,6 +506,10 @@ func (h *history) run() engine.TxState {
 			h.recording = true
 			f()
 			h.recording = false
+			if h.lost { // only a restart settles what was saved but never sent
+				h.lost = false
+				h.crash()
+			}
 		default:
 			wait := h.r.runDue()
 			if len(h.queue) > 0 {
@@ -407,6 +526,25 @@ func (h *history) run() engine.TxState {
 	return ""
 }
 
+// checkUsage looks at what counts after every write. Only a failed operation
+// gives its row back, so a row can never move to another day in one write.
+func (h *history) checkUsage(tx *engine.Transaction, before map[string]engine.Reservation) {
+	days := map[string]int{}
+	for _, r := range h.mem.usage {
+		if days[r.Day]++; days[r.Day] > h.limits["a"][0].Runs {
+			h.fatal("more runs on %s than the limit of %d", r.Day, h.limits["a"][0].Runs)
+		}
+	}
+	for i := range tx.Operations {
+		op := &tx.Operations[i]
+		old, had := before["t."+op.ID]
+		now, has := h.mem.usage["t."+op.ID]
+		if had && (has && now.Day != old.Day || !has && op.State != engine.OpFailed) {
+			h.fatal("%s is %s and counted on %s, now on %q", op.ID, op.State, old.Day, now.Day)
+		}
+	}
+}
+
 func (h *history) check(final engine.TxState) {
 	time.Sleep(3 * time.Minute)
 	h.w.settle() // nothing may arrive after the end and spoil the result
@@ -416,6 +554,9 @@ func (h *history) check(final engine.TxState) {
 		op := &tx.Operations[i]
 		if op.Name == "read" {
 			continue
+		}
+		if strings.Contains(op.Error, "daily limit") {
+			late++
 		}
 		key := "t." + op.ID
 		done, undone := h.w.effects[key], h.w.effects[key+".compensate"]
@@ -432,6 +573,9 @@ func (h *history) check(final engine.TxState) {
 		}
 		if got := [2]bool{done > 0, undone > 0}; got != want[op.State] {
 			h.fatal("%s is %s, but done=%d undone=%d", op.ID, op.State, done, undone)
+		}
+		if _, counted := h.mem.usage[key]; h.limits != nil && counted != (done > 0) {
+			h.fatal("%s happened %d times, but counted=%v", op.ID, done, counted)
 		}
 		if done > 0 && undone == 0 {
 			effects++
@@ -450,29 +594,33 @@ func (h *history) check(final engine.TxState) {
 
 func TestRandomHistories(t *testing.T) {
 	finals := map[engine.TxState]int{}
-	for seed := range *seeds {
-		if *oneSeed >= 0 && seed != *oneSeed {
-			continue
-		}
+	from, to := *first, *first+*seeds
+	if *oneSeed >= 0 {
+		from, to = *oneSeed, *oneSeed+1
+	}
+	for seed := from; seed < to; seed++ {
 		synctest.Test(t, func(t *testing.T) {
 			rng := rand.New(rand.NewPCG(uint64(seed), 7))
 			h := &history{t: t, seed: seed, rng: rng, mem: newMem(),
 				w: &world{rng: rng, effects: map[string]int{}, keys: map[string]time.Time{}}}
-			h.mem.fail = func() (error, error) {
-				if h.recording && rng.IntN(50) == 0 {
-					return errors.New("disk full"), nil
-				}
-				return nil, nil
+			h.mem.fail = h.fail
+			if rng.IntN(3) == 0 {
+				h.limits = map[string][]engine.Limit{"a": {{Operations: []string{"do.*"}, Runs: 1 + rng.IntN(3)}}}
+				time.Sleep(24*time.Hour - time.Duration(rng.Int64N(int64(time.Hour)))) // midnight comes on the way
 			}
-			final := h.run()
-			h.check(final)
-			finals[final]++
+			if final := h.run(); final != "" {
+				h.check(final)
+				finals[final]++
+			}
 		})
 	}
-	t.Logf("%v approvals=%d away=%d", finals, approvals, away)
+	t.Logf("seeds %d to %d: %v approvals=%d away=%d over=%d late=%d unsure=%d", from, to-1, finals, approvals, away, over, late, unsure)
 	if *oneSeed < 0 {
 		if approvals == 0 {
 			t.Error("no history needed an approval; the test is not covering enough")
+		}
+		if over == 0 || late == 0 || unsure == 0 {
+			t.Error("no history reached a limit, or lost the answer to a write; the test is not covering enough")
 		}
 		for _, s := range []engine.TxState{engine.Completed, engine.Compensated, engine.Failed, engine.PartiallyFailed, engine.Cancelled} {
 			if finals[s] == 0 {

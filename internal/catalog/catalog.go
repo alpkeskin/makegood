@@ -142,6 +142,47 @@ func (c *Catalog) Hidden(name string) bool {
 	return false
 }
 
+// DeclaresInput reports whether an operation's input can have numbers to add
+// up at a field, such as input.amount. It is stricter than declares: a limit on
+// anything else would refuse every run.
+func (c *Catalog) DeclaresInput(operation, field string) bool {
+	d, ok := c.ops[operation]
+	path := strings.Split(field, ".")[1:]
+	return ok && !slices.Contains(path, "") && declares(d.Input, path) && numberAt(d.Input, path)
+}
+
+// numberAt follows a path that declares accepted. What the schema leaves open
+// gets the benefit of the doubt.
+func numberAt(schema map[string]any, path []string) bool {
+	for schema["items"] != nil {
+		items, ok := schema["items"].(map[string]any)
+		if !ok {
+			return true
+		}
+		schema = items
+	}
+	if len(path) == 0 {
+		return mayBe(schema, "number", "integer", "array")
+	}
+	if !mayBe(schema, "object", "array") {
+		return false
+	}
+	props, _ := schema["properties"].(map[string]any)
+	field, ok := props[path[0]].(map[string]any)
+	return !ok || numberAt(field, path[1:])
+}
+
+// mayBe reports whether a schema allows one of the types, or names none.
+func mayBe(schema map[string]any, types ...string) bool {
+	switch t := schema["type"].(type) {
+	case string:
+		return slices.Contains(types, t)
+	case []any:
+		return slices.ContainsFunc(t, func(x any) bool { s, _ := x.(string); return slices.Contains(types, s) })
+	}
+	return true
+}
+
 // EnvVars lists the environment variables that hold credentials.
 func (c *Catalog) EnvVars() []string { return envVars(maps.Values(c.ops)) }
 

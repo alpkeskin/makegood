@@ -40,8 +40,8 @@ Changes take effect after a restart. Work in progress keeps the definition it wa
 | `check` | How to find out whether it happened. `operation` must have `effect: none`. `found` names the output that proves it; null, `false`, `0` and anything empty mean "not there". If the service answers 404 for something that is not there, give the check operation `status: { 404: applied }`; otherwise a 404 counts as a failed check, and after `max_attempts` of them a person has to decide. The check must declare every output of the operation it checks. `settle` is the longest time until a lost request has taken effect and shows up in the check's lookup. **If it is too short, a duplicate is possible.** See [Choosing settle](#choosing-settle). |
 | `inventory` | Optional, for [sweep](concepts.md#sweep). An operation that lists what exists at the service. See [Inventory](#inventory). |
 | `compensate` | The operation that counteracts this one. Its input can use `input` and `output`. The check must not find what compensate removed: a check that still finds an undone effect says it is still there. |
-| `unique` | At most one live or successful run per value. The value is free again when the operation failed or was compensated. |
-| `approval_above` | Input fields and limits, such as `{ input.amount: 500 }`. A person approves above the limit, and also when the field is missing or not a number. For a field inside a list, such as `input.items.amount`, every item is compared, not their sum. |
+| `unique` | At most one live or successful run per value. The value is free again when the operation failed or was compensated, but not when somebody removes the result directly at the service. See [Duplicates](concepts.md#duplicates). |
+| `approval_above` | Input fields and limits, such as `{ input.amount: 500 }`. A person approves above the limit, and also when the field is missing or not a number. For a field inside a list, such as `input.items.amount`, every item is compared, not their sum. It looks at one operation at a time. For a total per day, see [daily limits](self-hosting.md#daily-limits). |
 | `second_approval_above` | Like `approval_above`, but two different people have to approve, such as `{ input.amount: 10000 }`. |
 | `retry` | `max_attempts` (default 3), `initial` (1s) and `max` (1m). The wait doubles each time. |
 | `timeout` | For one attempt. Default 30s. |
@@ -97,8 +97,8 @@ A service that answers with a state:
 - "There" means what it means for `found`: not missing, null, `false`, `0` or empty.
 - Rules are read only for a reply that would otherwise count as succeeded, including a code that `status` made `applied`. On a check with `status: { 404: applied }`, a rule that matches the body of that 404 turns every "not there" into no answer. `outcome` is `rejected`, `not_applied` or `unknown`, never `applied`: a rule cannot make a failure look like a success.
 - `rejected` and `not_applied` say that nothing happened. If that is wrong, `rejected` leaves an effect that nobody undoes, and `not_applied` sends the request again. If you are not sure, say `unknown`: makegood then settles it as any unknown outcome, with the key, the check or a person.
-- A body that is not JSON matches no rule. A rule with `absent` also needs a JSON object or list: a body that is `null`, a number or text says nothing about missing fields.
-- The same works for tools of MCP servers.
+- A body that is not JSON matches no rule. If the operation has an effect and declares an `output`, makegood counts such a reply as unknown, because it may be a proxy's maintenance page. `status: { 200: applied }` makes it count as succeeded. Without an `output`, any 2xx counts as succeeded, a maintenance page too, so declare one if the service returns something. A rule with `absent` also needs a JSON object or list: a body that is `null`, a number or text says nothing about missing fields.
+- Rules work the same for tools of MCP servers. There, a reply that is not JSON still counts as succeeded.
 
 ### A check must recognise this one action
 

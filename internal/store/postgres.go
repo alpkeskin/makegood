@@ -14,9 +14,12 @@ import (
 )
 
 //go:embed schema_postgres.sql
-var postgresSchema string
+var postgresSchema string // version 3; a new database is upgraded from there
 
-const postgresVersion = 3
+//go:embed v4_postgres.sql
+var postgresV4 string
+
+const postgresVersion = 4
 
 // lockClass is the first half of the advisory lock's key; the second is the
 // schema, so that one makegood runs per schema.
@@ -92,10 +95,26 @@ func (s *Store) initPostgres(allowAsync bool) error {
 	if err := s.db.QueryRowContext(ctx, `UPDATE makegood_meta SET epoch = epoch + 1 RETURNING version, epoch`).Scan(&v, &s.epoch); err != nil {
 		return err
 	}
+	if v == 3 {
+		return s.upgradePostgres()
+	}
 	if v != postgresVersion {
 		return fmt.Errorf("the database has version %d, this makegood knows version %d", v, postgresVersion)
 	}
 	return nil
+}
+
+// upgradePostgres brings version 3 to 4.
+func (s *Store) upgradePostgres() error {
+	q, err := s.begin()
+	if err != nil {
+		return err
+	}
+	defer q.Rollback()
+	if _, err := q.Exec(postgresV4 + "UPDATE makegood_meta SET version = 4;"); err != nil {
+		return err
+	}
+	return q.Commit()
 }
 
 // watchLock notices when the connection that holds the lock dies.

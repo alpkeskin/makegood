@@ -11,12 +11,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/alpkeskin/makegood/internal/engine"
 	"github.com/alpkeskin/makegood/internal/service"
 
 	"github.com/alpkeskin/makegood/internal/testpg"
@@ -108,19 +110,48 @@ func TestBadConfig(t *testing.T) {
 	write(t, filepath.Join(dir, "short.token"), "x\n")
 	const head = "listen: 127.0.0.1:0\ndatabase: x.db\ncatalog: catalog.yaml\nclients:\n"
 	for name, tc := range map[string]struct{ yaml, want string }{
-		"unknown field": {"listne: x\n", "listne"},
-		"no clients":    {"catalog: catalog.yaml\n", "clients"},
-		"bad role":      {head + "  - { name: a, role: boss, token: \"file:a.token\" }\n", "role"},
-		"raw token":     {head + "  - { name: a, role: agent, token: supersecretvalue1234 }\n", "file: or env:"},
-		"short token":   {head + "  - { name: a, role: agent, token: \"file:short.token\" }\n", "16"},
-		"same token":    {head + "  - { name: a, role: agent, token: \"file:a.token\" }\n  - { name: b, role: operator, token: \"file:a.token\" }\n", "same token"},
-		"same name":     {head + "  - { name: a, role: agent, token: \"file:a.token\" }\n  - { name: a, role: operator, token: \"file:a.token\" }\n", "twice"},
-		"credential":    {head + "  - { name: a, role: agent, token: \"file:a.token\" }\n", "MG_TEST_MISSING"},
+		"unknown field":   {"listne: x\n", "listne"},
+		"no clients":      {"catalog: catalog.yaml\n", "clients"},
+		"bad role":        {head + "  - { name: a, role: boss, token: \"file:a.token\" }\n", "role"},
+		"raw token":       {head + "  - { name: a, role: agent, token: supersecretvalue1234 }\n", "file: or env:"},
+		"short token":     {head + "  - { name: a, role: agent, token: \"file:short.token\" }\n", "16"},
+		"same token":      {head + "  - { name: a, role: agent, token: \"file:a.token\" }\n  - { name: b, role: operator, token: \"file:a.token\" }\n", "same token"},
+		"same name":       {head + "  - { name: a, role: agent, token: \"file:a.token\" }\n  - { name: a, role: operator, token: \"file:a.token\" }\n", "twice"},
+		"no operations":   {head + "  - { name: a, role: agent, token: \"file:a.token\", operations: [] }\n", "operations is empty"},
+		"null operations": {head + "  - name: a\n    role: agent\n    token: file:a.token\n    operations:\n      # - a\n", "operations is empty"},
+		"viewer runs":     {head + "  - { name: a, role: viewer, token: \"file:a.token\", operations: [a] }\n", "only for role agent"},
+		"no match":        {head + "  - { name: a, role: agent, token: \"file:a.token\", operations: [\"nope.*\"] }\n", "no operation in the catalog matches"},
+		"credential":      {head + "  - { name: a, role: agent, token: \"file:a.token\" }\n", "MG_TEST_MISSING"},
 	} {
 		write(t, cfg, tc.yaml)
-		code, _, errs := run(t, "serve", "--config", cfg)
-		if code != 1 || !strings.Contains(errs, tc.want) || strings.Contains(errs, "supersecretvalue1234") {
-			t.Errorf("%s: %d %s", name, code, errs)
+		for _, command := range []string{"serve", "validate"} {
+			code, _, errs := run(t, command, "--config", cfg)
+			if code != 1 || !strings.Contains(errs, tc.want) || strings.Contains(errs, "supersecretvalue1234") {
+				t.Errorf("%s, %s: %d %s", name, command, code, errs)
+			}
+		}
+	}
+}
+
+func TestReservedClientNames(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "makegood.yaml")
+	write(t, filepath.Join(dir, "catalog.yaml"), "operations:\n  a:\n    request: { method: POST, url: https://x.test }\n")
+	write(t, filepath.Join(dir, "a.token"), "aaaaaaaaaaaaaaaaaaaa\n")
+	for name, want := range map[string]string{
+		"*":     "* stands for all clients in a stop; rename the client",
+		"sweep": "sweep is a name makegood uses itself, for what sweep undoes; rename the client",
+		"Sweep": "sweep is a name makegood uses itself, for what sweep undoes; rename the client",
+	} {
+		write(t, cfg, "listen: 127.0.0.1:0\ndatabase: x.db\nclients:\n  - { name: \""+name+"\", role: agent, token: \"file:a.token\" }\n")
+		for _, command := range []string{"validate", "serve"} {
+			if code, _, errs := run(t, command, "--config", cfg); code != 1 || !strings.Contains(errs, want) {
+				t.Errorf("%s, %s: %d %s", name, command, code, errs)
+			}
+		}
+		// Opening the database would upgrade it.
+		if _, err := os.Stat(filepath.Join(dir, "x.db")); !os.IsNotExist(err) {
+			t.Errorf("%s: serve opened the database: %v", name, err)
 		}
 	}
 }
@@ -398,5 +429,145 @@ func TestCleanShowsHiddenCharacters(t *testing.T) {
 		if got := service.Clean(in); got != want {
 			t.Errorf("%q became %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestStopCommand(t *testing.T) {
+	t.Setenv("MG_TEST_TOKEN", "other-other-other-other")
+	cfg, _, _ := liveWith(t, "operations:\n  a: { request: { method: POST, url: \"http://127.0.0.1:1/a\" } }\n",
+		"  - { name: \"team/bot 1?\", role: agent, token: \"env:MG_TEST_TOKEN\" }\n")
+	id := post(t, cfg, "/v1/transactions", `{}`)["id"].(string)
+
+	ok := func(want string, args ...string) {
+		t.Helper()
+		code, out, errs := run(t, append(args, "--config", cfg)...)
+		if code != 0 || out != want+"\n" || !strings.Contains(errs, "acting as ops") {
+			t.Fatalf("%v: %d %q %s", args, code, out, errs)
+		}
+	}
+	ok("Stopped bot. Calls still in progress: 0.", "stop", "bot", "--reason", "odd refunds")
+	var out string
+	for range 200 {
+		if _, out, _ = run(t, "list", "--config", cfg); strings.Contains(out, "stopped by ops") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !strings.Contains(out, id) || !strings.Contains(out, "stopped by ops") {
+		t.Fatal(out)
+	}
+	ok("Started bot.", "start", "bot")
+	ok("Stopped team/bot 1?. Calls still in progress: 0.", "stop", "team/bot 1?")
+	ok("Started team/bot 1?.", "start", "team/bot 1?")
+	ok("Stopped all clients. Calls still in progress: 0.", "stop", "--all")
+	ok("Lifted the stop of all clients. Clients stopped by name stay stopped.", "start", "--all")
+
+	if code, _, errs := run(t, "start", "bot", "--config", cfg); code != 1 || !strings.Contains(errs, "not stopped") {
+		t.Fatalf("%d %s", code, errs)
+	}
+	for _, args := range [][]string{{"stop"}, {"start"}, {"stop", "bot", "--all"}, {"start", "bot", "--all"}, {"stop", "a", "b"}, {"start", "bot", "--reason", "x"}} {
+		if code, _, errs := run(t, append(args, "--config", cfg)...); code != 2 {
+			t.Errorf("%v: %d %s", args, code, errs)
+		}
+	}
+}
+
+const limitsCatalog = `
+operations:
+  payment.refund:
+    input: { properties: { amount: { type: number } } }
+    request: { method: POST, url: https://x.test }
+    check: { operation: payment.find, found: output.id, settle: 5s }
+  payment.find:
+    effect: none
+    request: { method: GET, url: https://x.test }
+    output: { id: "${response.id}" }
+  ticket.create:
+    request: { method: POST, url: https://x.test }
+  order.make:
+    input:
+      properties:
+        amount: { type: number }
+        note: { type: string }
+        meta: { type: object, properties: { n: { type: integer } } }
+        lines: { type: array, items: { type: object, properties: { price: { type: number } } } }
+        counts: { type: array, items: { type: array, items: { type: integer } } }
+        extra: { type: object }
+        tip: { type: [number, "null"] }
+        label: { type: [string, "null"] }
+    request: { method: POST, url: https://x.test }
+`
+
+func TestBadLimits(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "makegood.yaml")
+	write(t, filepath.Join(dir, "catalog.yaml"), limitsCatalog)
+	write(t, filepath.Join(dir, "a.token"), "aaaaaaaaaaaaaaaaaaaa\n")
+	agent := func(role, limits string) string {
+		return "clients:\n  - name: spender\n    role: " + role + "\n    token: file:a.token\n    daily_limits:" + limits + "\n"
+	}
+	item := func(s string) string { return agent("agent", " [{ "+s+" }]") }
+	const ops = "operations: [payment.refund], "
+	for name, tc := range map[string]struct{ yaml, want string }{
+		"operator":         {agent("operator", " [{ "+ops+"runs: 1 }]"), "only for role agent"},
+		"no operations":    {item("runs: 1"), "operations"},
+		"empty operations": {item("operations: [], runs: 1"), "operations"},
+		"no match":         {item("operations: [\"nope.*\"], runs: 1"), "no operation in the catalog matches"},
+		"empty pattern":    {item("operations: [\"\"], runs: 1"), "no operation in the catalog matches"},
+		"neither":          {item("operations: [payment.refund]"), "runs or sum"},
+		"runs 0":           {item(ops + "runs: 0"), "at least 1"},
+		"runs -1":          {item(ops + "runs: -1"), "at least 1"},
+		"sum 0":            {item(ops + "sum: { input.amount: 0 }"), "more than 0"},
+		"sum -5":           {item(ops + "sum: { input.amount: -5 }"), "more than 0"},
+		"sum inf":          {item(ops + "sum: { input.amount: .inf }"), "more than 0"},
+		"sum nan":          {item(ops + "sum: { input.amount: .nan }"), "more than 0"},
+		"empty sum":        {item(ops + "runs: 1, sum: {}"), "sum is empty"},
+		"no input prefix":  {item(ops + "sum: { amount: 5 }"), "must start with input."},
+		"undeclared field": {item("operations: [\"*\"], sum: { input.amount: 5 }"), "ticket.create needs a number at input.amount"},
+		"past a number":    {item("operations: [order.make], sum: { input.amount.value: 5 }"), "order.make needs a number at input.amount.value"},
+		"empty part":       {item("operations: [order.make], sum: { input.amount.: 5 }"), "order.make needs a number at input.amount."},
+		"string field":     {item("operations: [order.make], sum: { input.note: 5 }"), "order.make needs a number at input.note"},
+		"object field":     {item("operations: [order.make], sum: { input.meta: 5 }"), "order.make needs a number at input.meta"},
+		"string list type": {item("operations: [order.make], sum: { input.label: 5 }"), "order.make needs a number at input.label"},
+		"null key":         {item(ops + "runs: 1, ~: 2, sum: "), "without a value"},
+		"empty list":       {agent("agent", " []"), "daily_limits is empty"},
+		"null limits":      {agent("agent", ""), "without a value"},
+		"null item":        {agent("agent", "\n      - # nothing\n      - { "+ops+"runs: 1 }"), "without a value"},
+		"null operations":  {item("operations: , runs: 1"), "without a value"},
+		"null pattern":     {item("operations: [payment.refund, ~], runs: 1"), "without a value"},
+		"null runs":        {item(ops + "runs: , sum: { input.amount: 5 }"), "without a value"},
+		"null sum":         {item(ops + "runs: 1, sum: "), "without a value"},
+		"null sum value":   {item(ops + "runs: 1, sum: { input.amount: }"), "without a value"},
+		"unknown key":      {item(ops + "runs: 1, rnus: 2"), "rnus"},
+	} {
+		write(t, cfg, tc.yaml)
+		code, _, errs := run(t, "validate", "--config", cfg)
+		named := strings.Contains(errs, "spender") || name == "unknown key"
+		if code != 1 || !named || !strings.Contains(errs, tc.want) {
+			t.Errorf("%s: %d %s", name, code, errs)
+		}
+	}
+
+	// The hidden payment.find has no amount and does not stand in the way.
+	write(t, cfg, item("operations: [\"payment.*\"], runs: 3, sum: { input.amount: 500 }")+
+		"  - { name: free, role: operator, token: \"file:o.token\" }\n")
+	write(t, filepath.Join(dir, "o.token"), "operator-operator-operator\n")
+	if code, _, errs := run(t, "validate", "--config", cfg); code != 0 {
+		t.Fatal(errs)
+	}
+	for _, field := range []string{"input.lines.price", "input.counts", "input.meta.n", "input.extra.any.thing", "input.tip"} {
+		write(t, cfg, item("operations: [order.make], sum: { "+field+": 5 }"))
+		if code, _, errs := run(t, "validate", "--config", cfg); code != 0 {
+			t.Errorf("%s: %s", field, errs)
+		}
+	}
+	write(t, cfg, item("operations: [\"payment.*\"], runs: 3, sum: { input.amount: 500 }"))
+	c, err := loadConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]engine.Limit{"spender": {{Operations: []string{"payment.*"}, Runs: 3, Sum: map[string]float64{"input.amount": 500}}}}
+	if got := c.limits(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("%+v", got)
 	}
 }

@@ -8,6 +8,7 @@ import {
 } from "@tanstack/react-router"
 import {
   Bell,
+  Bot,
   ChevronsUpDown,
   Inbox,
   Rows3,
@@ -34,10 +35,10 @@ import {
 } from "@/components/ui/dropdown-menu"
 import type { Session } from "@/lib/api"
 import { ApiError, api } from "@/lib/api"
-import { sessionQuery, useWaiting } from "@/lib/queries"
+import { clientsQuery, sessionQuery, useWaiting } from "@/lib/queries"
 import { visible } from "@/lib/text"
 import { cn } from "@/lib/utils"
-import { roles } from "@/lib/words"
+import { roles, stopText } from "@/lib/words"
 
 export const Route = createFileRoute("/_app")({ component: App })
 
@@ -82,8 +83,36 @@ function App() {
         tabIndex={-1}
         className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background outline-none md:my-2 md:mr-2 md:rounded-xl md:border"
       >
+        <StopBanner />
         <Outlet />
       </main>
+    </div>
+  )
+}
+
+/** On every page, so nobody wonders why an agent does nothing. */
+function StopBanner() {
+  const { data } = useQuery(clientsQuery)
+  const stops = [
+    data?.everyone,
+    ...(data?.clients.map((c) => c.stopped) ?? []),
+  ].filter((s) => s !== undefined)
+  // The status is there before its text, or screen readers may not read it.
+  return (
+    <div role="status" className="shrink-0">
+      {stops.length > 0 && (
+        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b bg-repair/20 px-4 py-2 lg:px-6">
+          <p className="max-h-20 min-w-0 overflow-y-auto wrap-anywhere">
+            {stopText(stops[0])}
+          </p>
+          <Link
+            to="/agents"
+            className="shrink-0 font-medium underline underline-offset-4 pointer-coarse:py-2"
+          >
+            {stops.length > 1 ? `See all ${stops.length} stops` : "See agents"}
+          </Link>
+        </div>
+      )}
     </div>
   )
 }
@@ -128,6 +157,10 @@ function Sidebar({ session: { name, role } }: { session: Session }) {
         <Link to="/sweep" className={place}>
           <ScanSearch aria-hidden="true" />
           Sweep
+        </Link>
+        <Link to="/agents" className={place}>
+          <Bot aria-hidden="true" />
+          Agents
         </Link>
         <Link to="/audit" className={place}>
           <ScrollText aria-hidden="true" />

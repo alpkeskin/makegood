@@ -88,6 +88,9 @@ func validate(path string, out io.Writer) error {
 	if _, err := cfg.identities(); err != nil {
 		return err
 	}
+	if err := cfg.checkClients(c); err != nil {
+		return err
+	}
 	if _, err := cfg.channels(c.Names()); err != nil {
 		return err
 	}
@@ -148,6 +151,9 @@ func serve(ctx context.Context, path string, errOut io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if err := cfg.checkClients(c); err != nil {
+		return err
+	}
 	channels, err := cfg.channels(c.Names())
 	if err != nil {
 		return err
@@ -181,11 +187,16 @@ func serve(ctx context.Context, path string, errOut io.Writer) error {
 	if err != nil {
 		return err
 	}
+	run.Limits = cfg.limits()
 	people, err := notify.New(st, channels, time.Now, log)
 	if err != nil {
 		return err
 	}
 	svc := service.New(st, run, c, time.Now)
+	svc.Limits = run.Limits
+	for _, cl := range cfg.Clients {
+		svc.Clients = append(svc.Clients, service.Client{Name: cl.Name, Role: service.Role(cl.Role), Operations: cl.Operations})
+	}
 	var sw *sweep.Sweeper
 	if cfg.Sweep != nil {
 		sw = sweep.New(st, c, calls, sweep.Config{Every: cfg.Sweep.Every, Limit: cfg.Sweep.Limit}, time.Now, log)

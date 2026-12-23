@@ -32,7 +32,10 @@ var v2 string
 //go:embed v3.sql
 var v3 string
 
-const schemaVersion = 3
+//go:embed v4.sql
+var v4 string
+
+const schemaVersion = 4
 
 var (
 	ErrNotFound = errors.New("transaction not found")
@@ -114,13 +117,16 @@ func (s *Store) init() error {
 	case schemaVersion:
 		return nil
 	case 0:
-		_, err := s.db.Exec("BEGIN;" + schema + v2 + v3 + "COMMIT;")
+		_, err := s.db.Exec("BEGIN;" + schema + v2 + v3 + v4 + "COMMIT;")
 		return err
 	case 1:
-		_, err := s.db.Exec("BEGIN;" + v2 + v3 + "COMMIT;")
+		_, err := s.db.Exec("BEGIN;" + v2 + v3 + v4 + "COMMIT;")
 		return err
 	case 2:
-		_, err := s.db.Exec("BEGIN;" + v3 + "COMMIT;")
+		_, err := s.db.Exec("BEGIN;" + v3 + v4 + "COMMIT;")
+		return err
+	case 3:
+		_, err := s.db.Exec("BEGIN;" + v4 + "COMMIT;")
 		return err
 	}
 	return fmt.Errorf("the database has version %d, this makegood knows version %d", v, schemaVersion)
@@ -222,6 +228,9 @@ func (s *Store) write(tx *engine.Transaction, events []engine.Event, due time.Ti
 	if err := writeUnique(q, tx); err != nil {
 		return err
 	}
+	if err := writeUsage(q, tx); err != nil {
+		return err
+	}
 	if err := writeEvents(q, tx, events); err != nil {
 		return err
 	}
@@ -229,6 +238,7 @@ func (s *Store) write(tx *engine.Transaction, events []engine.Event, due time.Ti
 		return err
 	}
 	tx.Version++
+	tx.Reservations = nil
 	return nil
 }
 

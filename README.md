@@ -120,6 +120,8 @@ operations:
     output: { id: "${response.id}" }
     # No reply? Look for the server by its name, which must be unique.
     check: { operation: server.find, input: { name: "${input.name}" }, found: output.id, settle: 2m }
+    # The same name again, even from an agent that forgot this task? Refuse, and show the first one.
+    unique: "${input.name}"
     # The transaction failed? Delete the server again.
     compensate: { operation: server.delete, input: { id: "${output.id}" } }
     # A person approves large ones.
@@ -156,15 +158,17 @@ An agent begins a transaction, runs operations and commits. If it fails, gives u
   <img alt="Everything worked: COMPLETED. A step failed: COMPENSATED, undone in reverse order. Nobody can tell what happened: REQUIRES_ATTENTION, a person decides." src=".github/assets/endings-light.svg" width="100%">
 </picture>
 
-An agent that never comes back counts as a failure after 15 quiet minutes. Three more cases:
+An agent that never comes back counts as a failure after 15 quiet minutes. More cases:
 
 | When this happens | makegood does this |
 |---|---|
 | makegood itself is killed | Treats calls in progress as unknown and settles them at the next start |
-| The amount is above your limit | Waits for a person, who approves it in the browser or with one command |
+| The amount needs an approval | Waits for a person, who approves it in the browser or with one command |
+| An agent has used up its [daily limit](docs/self-hosting.md#daily-limits) | Refuses the operation |
+| You [stop an agent](docs/concepts.md#stopping-an-agent) | Starts nothing new for it, but goes on undoing what has to be undone |
 | Undoing a step fails | Says so. It never reports a half-undone transaction as undone |
 
-Agents never see your API credentials and cannot call anything outside the catalog.
+Agents never see your API credentials and cannot call anything outside the catalog. You can also [allow each agent only some operations](docs/self-hosting.md#what-an-agent-may-run).
 
 ## What it cannot do
 
@@ -179,10 +183,10 @@ Read [guarantees and limits](docs/guarantees.md) before you trust it with action
 | Page | What is in it |
 |---|---|
 | [Quickstart](docs/quickstart.md) | Run a transaction, reject one, see it undone |
-| [Concepts](docs/concepts.md) | States, unknown outcomes, compensation |
+| [Concepts](docs/concepts.md) | States, unknown outcomes, compensation, limits, stopping an agent |
 | [Catalog reference](docs/catalog.md) | Every field, with a Stripe example |
 | [HTTP API and MCP](docs/api.md) | Endpoints, tools and error codes |
-| [Self-hosting](docs/self-hosting.md) | Configuration, security, backup |
+| [Self-hosting](docs/self-hosting.md) | Configuration, what agents may run, security, backup |
 | [Architecture](docs/architecture.md) | How the pieces fit, for contributors |
 
 ## Status

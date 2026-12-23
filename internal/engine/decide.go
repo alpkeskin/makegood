@@ -12,10 +12,12 @@ type Start struct {
 	AttemptID    string
 	Compensation bool
 	Check        bool
+	First        bool // the operation was PENDING when this send was decided
 }
 
 type Plan struct {
 	Start  []Start
+	Asked  []string  // operations that now begin to wait for approval
 	WakeAt time.Time // when to call Decide again if nothing else happens; zero for never
 }
 
@@ -46,6 +48,8 @@ func Decide(tx *Transaction, now time.Time, prepare Prepare) Plan {
 		tx.compensateNext(now, &p)
 	}
 	tx.settle(now)
+	// One that was skipped in this same decision does not wait after all.
+	p.Asked = slices.DeleteFunc(p.Asked, func(id string) bool { return tx.Op(id).State != OpAwaitingApproval })
 	if tx.State.Final() {
 		p.WakeAt = time.Time{}
 	}
@@ -55,13 +59,11 @@ func Decide(tx *Transaction, now time.Time, prepare Prepare) Plan {
 func (tx *Transaction) undoing() bool { return tx.Stop != "" && tx.Stop != stopKeep }
 
 func (tx *Transaction) checkIdle(now time.Time, p *Plan) {
-	if tx.Committed || tx.Stop != "" || tx.Paused || tx.IdleTimeout <= 0 || tx.needsPerson() {
+	if tx.Committed || tx.Stop != "" || tx.Paused || tx.held() || tx.IdleTimeout <= 0 || tx.needsPerson() {
 		return
 	}
-	for i := range tx.Operations {
-		if !settled(tx.Operations[i].State) {
-			return
-		}
+	if !tx.allSettled() {
+		return
 	}
 	if !tx.idle(now) {
 		p.wake(tx.LastActivity.Add(tx.IdleTimeout))
@@ -93,6 +95,10 @@ func (tx *Transaction) idle(now time.Time) bool {
 }
 
 func settled(s OpState) bool { return s == OpSucceeded || s == OpFailed || s == OpSkipped }
+
+func (tx *Transaction) allSettled() bool {
+	return !tx.any(func(o *Operation) bool { return !settled(o.State) })
+}
 
 func (tx *Transaction) stop(why, reason string) {
 	tx.Stop, tx.HeldReason = why, reason
@@ -149,7 +155,7 @@ func (tx *Transaction) forward(op *Operation, now time.Time, prepare Prepare, p 
 			tx.emit(now, op.ID, "operation.skipped", nil)
 			return true
 		}
-		if op.State == OpAwaitingApproval || tx.Paused || tx.needsPerson() || !tx.dependenciesDone(op) {
+		if op.State == OpAwaitingApproval || tx.Paused || tx.held() || tx.needsPerson() || !tx.dependenciesDone(op) {
 			return false
 		}
 		if !op.Prepared {
@@ -161,19 +167,21 @@ func (tx *Transaction) forward(op *Operation, now time.Time, prepare Prepare, p 
 		}
 		if op.NeedsApproval && !op.Approved {
 			tx.moveOp(op, OpAwaitingApproval, now)
+			p.Asked = append(p.Asked, op.ID)
 			tx.emit(now, op.ID, "operation.approval_required", map[string]any{"name": op.Name})
 			return true
 		}
 	case OpRetryWait, OpUnknown:
-		if op.Forward.Stuck || op.Forward.open() != nil {
+		if op.Forward.Stuck || op.Forward.open() != nil || tx.held() && !op.Forward.Uncertain {
 			return false
 		}
 	default:
 		return false
 	}
 
-	kind, at := op.Forward.next(op.Policy, tx.Stop != "", now)
-	if tx.Paused && (kind == stepSend || kind == stepCheck) {
+	// While held a repeat has to wait, so a check is preferred as well.
+	kind, at := op.Forward.next(op.Policy, tx.Stop != "" || tx.held(), now)
+	if tx.held() && kind == stepSend || tx.Paused && (kind == stepSend || kind == stepCheck) {
 		return false
 	}
 	switch kind {
@@ -183,11 +191,12 @@ func (tx *Transaction) forward(op *Operation, now time.Time, prepare Prepare, p 
 		if op.Forward.Allowed == 0 {
 			op.Forward.Allowed = op.Policy.Retry.MaxAttempts
 		}
+		first := op.State == OpPending
 		if kind == stepSend {
 			tx.moveOp(op, OpRunning, now)
 		}
 		a := op.Forward.start(kind == stepCheck, op.ID+"/f", now)
-		p.Start = append(p.Start, Start{OperationID: op.ID, AttemptID: a.ID, Check: a.Check})
+		p.Start = append(p.Start, Start{OperationID: op.ID, AttemptID: a.ID, Check: a.Check, First: first})
 		tx.emit(now, op.ID, pick(a.Check, "operation.check_started", "operation.started"), map[string]any{"attempt": a.ID, "name": op.Name})
 	case stepFail:
 		tx.fail(op, op.Error, now)
@@ -324,6 +333,9 @@ func (tx *Transaction) settle(now time.Time) {
 		tx.Reason = tx.HeldReason
 	}
 	switch {
+	case tx.held() && !(tx.Committed && tx.allSettled()):
+		tx.Reason = "the client was stopped by " + tx.HeldBy
+		tx.move(Waiting, now)
 	case tx.Stop == "":
 		tx.settleForward(now)
 	case tx.forwardActive():

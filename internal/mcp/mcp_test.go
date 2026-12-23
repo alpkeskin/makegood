@@ -31,7 +31,7 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(r)
 }
 
-func setup(t *testing.T, reply engine.Result) func(token string) (*sdk.ClientSession, error) {
+func setup(t *testing.T, reply engine.Result, limits ...engine.Limit) func(token string) (*sdk.ClientSession, error) {
 	t.Helper()
 	c, err := catalog.Load("../api/testdata/catalog.yaml")
 	if err != nil {
@@ -46,10 +46,13 @@ func setup(t *testing.T, reply engine.Result) func(token string) (*sdk.ClientSes
 	if err != nil {
 		t.Fatal(err)
 	}
+	run.Limits = map[string][]engine.Limit{"agent-a": limits}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { run.Run(ctx); close(done) }()
-	auth := service.NewAuth(map[string]service.Identity{"a": {Name: "agent-a", Role: service.Agent}, "b": {Name: "agent-b", Role: service.Agent}, "op": {Name: "ops", Role: service.Operator}}, nil, log)
+	auth := service.NewAuth(map[string]service.Identity{"a": {Name: "agent-a", Role: service.Agent}, "b": {Name: "agent-b", Role: service.Agent}, "op": {Name: "ops", Role: service.Operator},
+		"v": {Name: "eve", Role: service.Viewer},
+		"t": {Name: "ticker", Role: service.Agent, Operations: []string{"ticket.*"}}}, nil, log)
 	h := httptest.NewServer(auth.Require(New(service.New(st, run, c, time.Now), "test", log)))
 	t.Cleanup(func() { h.Close(); cancel(); <-done; st.Close() })
 	return func(token string) (*sdk.ClientSession, error) {
@@ -141,8 +144,35 @@ func TestFailureIsAnError(t *testing.T) {
 	}
 }
 
+func TestLimitRefusalReadsAsOverHTTP(t *testing.T) {
+	s, err := setup(t, worked, engine.Limit{Operations: []string{"ticket.create"}, Runs: 1})("a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, _, _ := call(t, s, "makegood_begin", nil)
+	ticket := func(title string) (map[string]any, string, bool) {
+		return call(t, s, "ticket_create", map[string]any{"transaction_id": tx["id"], "input": map[string]any{"title": title}})
+	}
+	ticket("one")
+	r, text, isErr := ticket("two")
+	e, _ := r["error"].(map[string]any)
+	if !isErr || e["code"] != "limit_reached" || e["operation_id"] != "op2" ||
+		e["message"] != "the daily limit of 1 runs is reached; it starts again at 00:00 UTC" {
+		t.Fatal(text)
+	}
+}
+
 func TestToolList(t *testing.T) {
-	s, err := setup(t, worked)("op")
+	connect := setup(t, worked)
+	// Only a list on an agent shortens the tools.
+	for _, token := range []string{"op", "v", "a"} {
+		checkFullToolList(t, connect, token)
+	}
+}
+
+func checkFullToolList(t *testing.T, connect func(string) (*sdk.ClientSession, error), token string) {
+	t.Helper()
+	s, err := connect(token)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,6 +193,26 @@ func TestToolList(t *testing.T) {
 	slices.Sort(names)
 	// Even an operator token gets no tool for decisions that belong to people.
 	want := []string{"makegood_begin", "makegood_commit", "makegood_rollback", "makegood_status", "payment_refund", "ticket_create"}
+	if !slices.Equal(names, want) {
+		t.Fatalf("%s: %v", token, names)
+	}
+}
+
+func TestToolListIsLimited(t *testing.T) {
+	s, err := setup(t, worked)("t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := s.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, tool := range list.Tools {
+		names = append(names, tool.Name)
+	}
+	slices.Sort(names)
+	want := []string{"makegood_begin", "makegood_commit", "makegood_rollback", "makegood_status", "ticket_create"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("%v", names)
 	}

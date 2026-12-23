@@ -21,9 +21,6 @@ type Sweeper interface {
 	Last() sweep.Report
 }
 
-// sweepOwner owns the transactions that undo what sweep found.
-const sweepOwner = "sweep"
-
 // Finding is a finding with what a person may decide about it.
 type Finding struct {
 	store.Finding
@@ -177,7 +174,7 @@ func (s *Service) undo(who Identity, f *store.Finding) error {
 		key += fmt.Sprintf("-%d", f.OpenSeq)
 	}
 	now := s.now()
-	opt := engine.Options{Key: key, Owner: sweepOwner, IdleTimeout: defaultIdle,
+	opt := engine.Options{Key: key, Owner: store.SweepOwner, IdleTimeout: defaultIdle,
 		Metadata: map[string]string{"finding": fmt.Sprint(f.Seq), "decided_by": who.Name, "resource": f.ResourceID}}
 	tx, err := engine.New(newID(now), opt, []engine.Operation{op}, now)
 	if err != nil {

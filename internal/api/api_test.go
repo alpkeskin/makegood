@@ -46,7 +46,12 @@ func lost(catalog.Call) engine.Result {
 
 func newServer(t *testing.T) *server { t.Helper(); return newServerWith(t, "testdata/catalog.yaml") }
 
-func newServerWith(t *testing.T, catalogPath string) *server {
+func newServerWith(t *testing.T, catalogPath string, wrap ...func(runner.Store) runner.Store) *server {
+	t.Helper()
+	return newLimitedServer(t, catalogPath, nil, wrap...)
+}
+
+func newLimitedServer(t *testing.T, catalogPath string, limits map[string][]engine.Limit, wrap ...func(runner.Store) runner.Store) *server {
 	t.Helper()
 	c, err := catalog.Load(catalogPath)
 	if err != nil {
@@ -60,21 +65,31 @@ func newServerWith(t *testing.T, catalogPath string) *server {
 	s := &server{t: t, st: st}
 	s.answer(yes)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	run, err := runner.New(st, executor.Func(func(_ context.Context, call catalog.Call) engine.Result {
+	var saved runner.Store = st
+	for _, w := range wrap {
+		saved = w(saved)
+	}
+	run, err := runner.New(saved, executor.Func(func(_ context.Context, call catalog.Call) engine.Result {
 		s.calls.Add(1)
 		return (*s.reply.Load())(call)
 	}), time.Now, log)
 	if err != nil {
 		t.Fatal(err)
 	}
+	run.Limits = limits
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { run.Run(ctx); close(done) }()
 	s.svc = service.New(st, run, c, time.Now)
+	s.svc.Limits = limits
+	s.svc.Clients = []service.Client{{Name: "agent-a", Role: service.Agent}, {Name: "agent-b", Role: service.Agent},
+		{Name: "ops", Role: service.Operator}, {Name: "eve", Role: service.Viewer},
+		{Name: "ticker", Role: service.Agent, Operations: []string{"ticket.create"}}}
 	auth := service.NewAuth(map[string]service.Identity{
 		"tok-a": {Name: "agent-a", Role: service.Agent}, "tok-b": {Name: "agent-b", Role: service.Agent}, "tok-op": {Name: "ops", Role: service.Operator},
 		"tok-view": {Name: "eve", Role: service.Viewer}, "tok-pay": {Name: "pat", Role: service.Approver, Operations: []string{"tick*"}},
-		"tok-any": {Name: "ann", Role: service.Approver},
+		"tok-any":  {Name: "ann", Role: service.Approver},
+		"tok-tick": {Name: "ticker", Role: service.Agent, Operations: []string{"ticket.create"}},
 	}, st, log)
 	n, err := notify.New(st, nil, time.Now, log)
 	if err != nil {
@@ -197,6 +212,55 @@ func TestCancelCompensates(t *testing.T) {
 	s.until(id, engine.Compensated)
 }
 
+func TestAgentOperations(t *testing.T) {
+	s := newServer(t)
+	const refund = `{"operation":"payment.refund","input":{"payment":"p1","amount":1}}`
+	refused := func(r reply) {
+		t.Helper()
+		if s.want(r, 403, "forbidden"); !strings.Contains(r.Body, "payment.refund") {
+			t.Fatal(r.Body)
+		}
+	}
+
+	// A submission with one operation too many creates nothing.
+	refused(s.do("tok-tick", "POST", "/v1/transactions", `{"operations":[`+ticket+`,`+refund+`]}`))
+	if r := s.want(s.do("tok-tick", "GET", "/v1/transactions", ""), 200, ""); r.get("transactions.0") != nil {
+		t.Fatal(r.Body)
+	}
+
+	id := s.begin("tok-tick", `{}`)
+	refused(s.do("tok-tick", "POST", "/v1/transactions/"+id+"/operations", refund))
+	if r := s.want(s.do("tok-tick", "GET", "/v1/transactions/"+id, ""), 200, ""); r.get("operations.0") != nil {
+		t.Fatal(r.Body)
+	}
+
+	// What it did is undone, also by an operation that is not in its list.
+	s.want(s.do("tok-tick", "POST", "/v1/transactions/"+id+"/operations", ticket), 200, "")
+	s.want(s.do("tok-tick", "POST", "/v1/transactions/"+id+"/cancel", ""), 200, "")
+	s.until(id, engine.Compensated)
+
+	// Without a list an agent runs everything.
+	id = s.begin("tok-a", `{}`)
+	s.want(s.do("tok-a", "POST", "/v1/transactions/"+id+"/operations", ticket), 200, "")
+	s.want(s.do("tok-a", "POST", "/v1/transactions/"+id+"/operations", refund), 200, "")
+}
+
+// An agent finds earlier work by its key, also when it may no longer run it.
+func TestNarrowedAgentFindsItsWork(t *testing.T) {
+	s := newServer(t)
+	r := service.BeginRequest{Key: "k", Operations: []service.OperationRequest{{Operation: "ticket.create", Input: json.RawMessage(`{"title":"t"}`)}}}
+	before := service.Identity{Name: "ticker", Role: service.Agent}
+	tx, _, err := s.svc.Begin(before, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.until(tx.ID, engine.Completed)
+	after := service.Identity{Name: "ticker", Role: service.Agent, Operations: []string{"payment.*"}}
+	if back, created, err := s.svc.Begin(after, r); err != nil || created || back.ID != tx.ID {
+		t.Fatal(back, created, err)
+	}
+}
+
 func TestAccess(t *testing.T) {
 	s := newServer(t)
 	s.want(s.do("", "GET", "/v1/transactions", ""), 401, "unauthorized")
@@ -246,6 +310,49 @@ func TestAccess(t *testing.T) {
 	s.want(s.do("tok-a", "POST", "/v1/transactions/"+id+"/commit", ""), 200, "")
 }
 
+// An agent that forgot its key and starts again under a new one is led back.
+func TestUniqueConflictShowsTheEarlierWork(t *testing.T) {
+	s := newServer(t)
+	first := s.begin("tok-a", `{"key":"refund","operations":[{"id":"a","operation":"payment.refund","input":{"payment":"p1","amount":5}}]}`)
+	s.until(first, engine.Completed)
+
+	again := `{"id":"b","operation":"payment.refund","input":{"payment":"p1","amount":7}}`
+	id := s.begin("tok-a", `{"key":"refund-v2"}`)
+	for _, r := range []reply{
+		s.do("tok-a", "POST", "/v1/transactions/"+id+"/operations", again),
+		s.do("tok-a", "POST", "/v1/transactions", `{"key":"refund-v3","operations":[`+again+`]}`),
+	} {
+		s.want(r, 409, "unique_conflict")
+		for path, want := range map[string]any{"operation_id": "b", "transaction_id": first, "key": "refund",
+			"operation.id": "a", "operation.state": "SUCCEEDED", "operation.output.id": "T1"} {
+			if got := r.get("error." + path); got != want {
+				t.Errorf("%s is %v, want %v", path, got, want)
+			}
+		}
+	}
+	if s.calls.Load() != 1 {
+		t.Fatalf("%d calls", s.calls.Load())
+	}
+
+	// Two steps of one refused request: there is no saved transaction to point to.
+	r := s.want(s.do("tok-a", "POST", "/v1/transactions", `{"operations":[
+		{"id":"a","operation":"payment.refund","input":{"payment":"p2","amount":5}},
+		{"id":"b","operation":"payment.refund","input":{"payment":"p2","amount":7}}]}`), 409, "unique_conflict")
+	if r.get("error.transaction_id") != nil {
+		t.Fatalf("points to a transaction that was not saved: %s", r.Body)
+	}
+
+	// The details are erased, but the way back stays.
+	later := time.Now().Add(time.Hour)
+	if n, err := s.st.Erase(later, later, 10); n != 1 || err != nil {
+		t.Fatalf("erased %d, %v", n, err)
+	}
+	r = s.want(s.do("tok-a", "POST", "/v1/transactions/"+id+"/operations", again), 409, "unique_conflict")
+	if r.get("error.transaction_id") != first || r.get("error.key") != "refund" || r.get("error.operation") != nil {
+		t.Fatalf("after erasing: %s", r.Body)
+	}
+}
+
 func TestApprovalAfterTheTransactionEnded(t *testing.T) {
 	s := newServer(t)
 	id := s.begin("tok-a", `{"operations":[{"id":"r","operation":"payment.refund","input":{"payment":"p1","amount":500}}]}`)
@@ -283,8 +390,8 @@ func TestDuplicates(t *testing.T) {
 	// Another session tries to refund the same payment.
 	id := s.begin("tok-b", `{}`)
 	r := s.want(s.do("tok-b", "POST", "/v1/transactions/"+id+"/operations", `{"operation":"payment.refund","input":{"payment":"p1","amount":7}}`), 409, "unique_conflict")
-	if strings.Contains(r.Body, ids[0]) {
-		t.Fatal("another client's transaction is revealed")
+	if strings.Contains(r.Body, ids[0]) || r.get("error.key") != nil || r.get("error.operation") != nil {
+		t.Fatalf("another client's transaction is revealed: %s", r.Body)
 	}
 	if r := s.do("tok-b", "GET", "/v1/transactions/"+id, ""); r.get("operations.0") != nil {
 		t.Fatalf("refused operation was kept: %s", r.Body)

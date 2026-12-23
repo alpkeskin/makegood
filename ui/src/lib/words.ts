@@ -1,18 +1,22 @@
 import type {
   Attempt,
   AuditEntry,
+  ClientPage,
   Finding,
   FindingDecision,
   FindingKind,
+  LimitUse,
   OpDecision,
   OpState,
   Operation,
   Role,
+  Stop,
   Transaction,
   TxDecision,
   TxState,
 } from "./api"
-import { show } from "./text"
+import { everyone } from "./api"
+import { show, visible } from "./text"
 
 export const txWords: Record<TxState, string> = {
   CREATED: "Open, nothing run yet",
@@ -122,8 +126,31 @@ export const undoable = (op: Operation) =>
 export const needsAnother = (op: Operation) =>
   (op.approved_by?.length ?? 0) + 1 < (op.approvals ?? 1)
 
-export function opChoice(op: Operation, decision: OpDecision): Choice {
+/** Whether new work of a client waits for a start. What sweep undoes never does. */
+export const isStopped = (page: ClientPage | undefined, client: string) =>
+  client !== "sweep" &&
+  page !== undefined &&
+  (page.everyone !== undefined ||
+    page.clients.some((c) => c.name === client && c.stopped !== undefined))
+
+/** When several approved steps run, if the agents of some are stopped. */
+export function runsWhen(stopped: number, all: number): string {
+  const later = "right away, or once a transaction on hold is resumed."
+  if (stopped === 0) return `makegood runs these ${later}`
+  if (stopped === all)
+    return "makegood runs each of these only once its agent, which is stopped, is started again."
+  return `${stopped} of them ${stopped === 1 ? "runs only once its" : "run only once their"} agent, which is stopped, is started again. makegood runs the others ${later}`
+}
+
+export function opChoice(
+  op: Operation,
+  decision: OpDecision,
+  stopped = false
+): Choice {
   const undoing = op.state === "COMPENSATING"
+  const runs = stopped
+    ? "The agent is stopped, so makegood runs it only once the agent is started again."
+    : "makegood runs it right away."
   switch (decision) {
     case "approve":
       return {
@@ -132,8 +159,8 @@ export function opChoice(op: Operation, decision: OpDecision): Choice {
         consequence: needsAnother(op)
           ? "It runs only after another person has approved it too."
           : undoable(op)
-            ? "makegood runs it right away. If the transaction is undone later, this step is undone too."
-            : "makegood runs it right away. It has no automatic undo.",
+            ? `${runs} If the transaction is undone later, this step is undone too.`
+            : `${runs} It has no automatic undo.`,
       }
     case "reject":
       return {
@@ -148,14 +175,18 @@ export function opChoice(op: Operation, decision: OpDecision): Choice {
         consequence:
           op.state === "COMPENSATION_FAILED"
             ? "makegood tries to undo it again."
-            : "makegood sends it again, with a fresh set of attempts.",
+            : stopped
+              ? "The agent is stopped, so makegood sends it again only once the agent is started again, with a fresh set of attempts."
+              : "makegood sends it again, with a fresh set of attempts.",
       }
     case "applied":
       if (op.state === "SUCCEEDED")
         return {
           label: "Enter the value",
           main: true,
-          consequence: "makegood stores what you enter and continues.",
+          consequence: stopped
+            ? "makegood stores what you enter, and continues once the agent is started again."
+            : "makegood stores what you enter and continues.",
         }
       return undoing
         ? {
@@ -194,9 +225,47 @@ export function opChoice(op: Operation, decision: OpDecision): Choice {
   }
 }
 
-export function txChoice(decision: TxDecision): Choice {
+/** An approval that counted, of a step that then could not start. */
+export class NotRun extends Error {}
+
+/**
+ * The server records an approval even when a limit refuses the step at its
+ * start. That is no refusal, but whoever approved has to learn it.
+ */
+export function checkRan(
+  tx: Transaction,
+  opID: string,
+  decision: OpDecision
+): Transaction {
+  const op = tx.operations?.find(({ id }) => id === opID)
+  if (decision === "approve" && op?.state === "FAILED")
+    throw new NotRun(
+      `It was approved, but it did not run${op.error ? `: ${visible(op.error)}` : "."}`
+    )
+  return tx
+}
+
+/** The server commits past a failed step only when it is named. */
+export const failedIn = (tx: Transaction) =>
+  (tx.operations ?? []).filter((op) => op.state === "FAILED")
+
+const named = (ops: Operation[]) =>
+  ops.map((op) => `${op.operation} (${op.id})`).join(", ")
+
+export function txChoice(
+  decision: TxDecision,
+  tx: Transaction,
+  stopped = false
+): Choice {
+  const failed = failedIn(tx)
   switch (decision) {
     case "commit":
+      if (failed.length > 0)
+        return {
+          label: "Keep the rest",
+          main: true,
+          consequence: `The transaction is completed without the ${failed.length === 1 ? "step" : "steps"} that failed: ${named(failed)}. The other steps stay as they are.`,
+        }
       return {
         label: "Keep everything",
         main: true,
@@ -219,7 +288,9 @@ export function txChoice(decision: TxDecision): Choice {
       return {
         label: "Resume",
         main: true,
-        consequence: "makegood continues where it stopped.",
+        consequence: stopped
+          ? "The agent is stopped, so makegood continues only once the agent is started again."
+          : "makegood continues where it stopped.",
       }
   }
 }
@@ -264,6 +335,7 @@ export function waitingIn(tx: Transaction): Waiting[] {
       decisions:
         op.state === "FAILED" && has("compensate") ? ["compensate"] : [],
     }))
+  const failed = failedIn(tx)
   if (has("commit"))
     items.push({
       id: `${tx.id}/`,
@@ -271,7 +343,11 @@ export function waitingIn(tx: Transaction): Waiting[] {
       tx,
       question: {
         title: "Keep what was done?",
-        body: "A person approved a step and it succeeded, but the agent did not continue.",
+        body:
+          "A person approved a step and it succeeded, but the agent did not continue." +
+          (failed.length > 0
+            ? ` ${failed.length === 1 ? "This step" : "These steps"} failed: ${named(failed)}.`
+            : ""),
       },
       decisions: ["commit", "compensate"],
     })
@@ -355,12 +431,48 @@ const channelEvents: Record<string, string> = {
   "channel.changed": "Slack channel changed",
   "channel.removed": "Slack channel removed",
 }
+const clientEvents: Record<string, string> = {
+  "client.stopped": "Agent stopped",
+  "client.started": "Agent started",
+}
 const sweepEvents: Record<string, string> = {
   "sweep.undo": "Undo of a sweep finding requested",
   "sweep.ignore": "Sweep finding ignored",
   "sweep.acknowledge": "Sweep finding acknowledged",
 }
-Object.assign(eventNames, personEvents, channelEvents, sweepEvents)
+Object.assign(
+  eventNames,
+  personEvents,
+  channelEvents,
+  clientEvents,
+  sweepEvents
+)
+
+export const stopText = ({ client, by, reason }: Stop) =>
+  `${client === everyone ? "All agents are" : `${show(client)} is`} stopped by ${show(by)}` +
+  (reason ? `: ${show(reason)}` : "")
+
+/** What a stop could not hold back. Undefined means that it is not known. */
+export function callsLeft(n?: number): string {
+  if (n === undefined)
+    return "The number of calls still in progress is not known."
+  if (n === 0) return "No call is in progress."
+  return `${n} ${n === 1 ? "call is" : "calls are"} still in progress and cannot be taken back.`
+}
+
+/** What is used of a limit. The server adds up exactly, so nothing is rounded. */
+export function limitsUsed(l: LimitUse): { text: string; full: boolean }[] {
+  const line = (used: number, most: number, of: string) => ({
+    text: `${used} of ${most} ${of}`,
+    full: used >= most,
+  })
+  return [
+    ...(l.runs ? [line(l.runs_used, l.runs, "runs")] : []),
+    ...Object.entries(l.sum ?? {}).map(([field, most]) =>
+      line(l.sum_used?.[field] ?? 0, most, `for ${field}`)
+    ),
+  ]
+}
 
 /** What sweep can find when it compares makegood's records with a service. */
 export const findingKinds: Record<
@@ -413,6 +525,7 @@ export const auditKinds = {
   },
   accounts: { name: "Accounts", types: Object.keys(personEvents) },
   channels: { name: "Notifications", types: Object.keys(channelEvents) },
+  agents: { name: "Stops and starts", types: Object.keys(clientEvents) },
   sweep: { name: "Sweep", types: Object.keys(sweepEvents) },
 }
 export type AuditKind = keyof typeof auditKinds
@@ -448,6 +561,13 @@ export function auditDetail({ by, type, data = {} }: AuditEntry): string {
       data.kind as FindingKind
     ]
     return (kind ? `${kind.name}: ` : "") + show(data.resource)
+  }
+  if (typeof data.client === "string") {
+    const of = data.client === everyone ? "All agents" : show(data.client)
+    if (!data.reason) return of
+    // The reason is that of the stop, also when it is lifted.
+    const link = type === "client.started" ? ", stopped for: " : ": "
+    return of + link + show(data.reason)
   }
   const name = data.user ?? data.channel
   if (name === undefined) return data.reason ? show(data.reason) : ""

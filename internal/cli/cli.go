@@ -12,6 +12,8 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+
+	"github.com/alpkeskin/makegood/internal/store"
 )
 
 const usage = `makegood finishes what AI agents start, or undoes it.
@@ -46,6 +48,11 @@ Decide
   makegood compensate TRANSACTION
   makegood pause TRANSACTION
   makegood resume TRANSACTION
+  makegood stop NAME [--reason TEXT]
+  makegood stop --all              stop a client, or all of them, from starting
+                                   work; what is being undone goes on
+  makegood start NAME
+  makegood start --all             lift a stop
 
 People who sign in to the web page
   makegood user list
@@ -108,6 +115,7 @@ func command(ctx context.Context, name string, args []string, out, errOut io.Wri
 	as := fs.String("client", "", "")
 	state, limit, reason, output, accept, apiOnly := new(string), new(int), new(string), new(string), new(string), new(bool)
 	role, operations := new(string), new(string)
+	all := new(bool)
 
 	address, bearer, env := new(string), new(string), new(string)
 	var program []string // what follows --, only for import
@@ -144,6 +152,12 @@ func command(ctx context.Context, name string, args []string, out, errOut io.Wri
 	case "user":
 		want = []string{"ACTION", "NAME"}
 		role, operations = fs.String("role", "", ""), fs.String("operations", "", "")
+	case "stop", "start":
+		want = []string{"[NAME]"}
+		all = fs.Bool("all", false, "")
+		if name == "stop" {
+			reason = fs.String("reason", "", "")
+		}
 	case "reject":
 		want = []string{"TRANSACTION", "OPERATION"}
 		reason = fs.String("reason", "", "")
@@ -174,6 +188,10 @@ func command(ctx context.Context, name string, args []string, out, errOut io.Wri
 	}
 	if len(given) > len(want) || len(given) < len(want) && !optional {
 		return wrongUse{fmt.Errorf("usage: makegood %s", strings.Join(append([]string{name}, want...), " "))}
+	}
+
+	if (name == "stop" || name == "start") && (len(given) == 1) == *all {
+		return wrongUse{fmt.Errorf("usage: makegood %s NAME, or makegood %s --all", name, name)}
 	}
 
 	switch name {
@@ -209,6 +227,16 @@ func command(ctx context.Context, name string, args []string, out, errOut io.Wri
 		return r.events(out, given[0], *asJSON)
 	case "user":
 		return r.user(out, given, *role, *operations, *asJSON)
+	case "stop", "start":
+		client := store.Everyone
+		if !*all {
+			client = given[0]
+		}
+		fmt.Fprintf(errOut, "acting as %s\n", who)
+		if name == "stop" {
+			return r.stop(out, client, *reason)
+		}
+		return r.start(out, client)
 	}
 	body := map[string]any{}
 	if len(want) == 1 {

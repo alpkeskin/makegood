@@ -9,7 +9,6 @@ import (
 	"maps"
 	"net"
 	"net/http"
-	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,7 +33,7 @@ const (
 type Identity struct {
 	Name       string
 	Role       Role
-	Operations []string // patterns of what an approver decides about; empty means all
+	Operations []string // patterns of what an approver decides about or an agent runs; empty means all
 	MustChange bool     // has to choose a new password before anything else
 }
 
@@ -59,6 +58,17 @@ func (who Identity) may(operation string) bool {
 	return false
 }
 
+// Runs reports whether it may run an operation with this name.
+func (who Identity) Runs(operation string) bool {
+	switch who.Role {
+	case Operator:
+		return true
+	case Agent:
+		return len(who.Operations) == 0 || Matches(who.Operations, operation)
+	}
+	return false
+}
+
 // mayAll is for decisions about a whole transaction.
 func (who Identity) mayAll(tx *engine.Transaction) bool {
 	if who.Role == Approver && len(who.Operations) > 0 && len(tx.Operations) == 0 {
@@ -70,7 +80,7 @@ func (who Identity) mayAll(tx *engine.Transaction) bool {
 
 // Matches reports whether a name fits one of the patterns, such as payment.*.
 func Matches(patterns []string, name string) bool {
-	return slices.ContainsFunc(patterns, func(p string) bool { ok, _ := path.Match(p, name); return ok })
+	return engine.Matches(patterns, name)
 }
 
 type identityKey struct{}

@@ -212,6 +212,7 @@ type Transaction struct {
 	AcceptFailed   []string    `json:"accept_failed,omitempty"`
 	Reason         string      `json:"reason,omitempty"`
 	HeldReason     string      `json:"held_reason,omitempty"` // why it was stopped or paused
+	HeldBy         string      `json:"held_by,omitempty"`     // who stopped the client
 	CreatedAt      time.Time   `json:"created_at"`
 	CompletedAt    time.Time   `json:"completed_at,omitzero"`
 	LastActivity   time.Time   `json:"last_activity"`
@@ -219,8 +220,9 @@ type Transaction struct {
 	ErasedAt       time.Time   `json:"erased_at,omitzero"`     // when its details were removed
 	Operations     []Operation `json:"operations,omitempty"`
 
-	Version int64 `json:"-"` // owned by the store
-	events  []Event
+	Reservations []Reservation `json:"-"` // what the next save has to reserve
+	Version      int64         `json:"-"` // owned by the store
+	events       []Event
 }
 
 func (tx *Transaction) Op(id string) *Operation {

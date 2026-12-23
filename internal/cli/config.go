@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"math"
 	"net"
 	"net/url"
 	"os"
@@ -15,14 +17,27 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/alpkeskin/makegood/internal/catalog"
+	"github.com/alpkeskin/makegood/internal/engine"
 	"github.com/alpkeskin/makegood/internal/notify"
 	"github.com/alpkeskin/makegood/internal/service"
+	"github.com/alpkeskin/makegood/internal/store"
 )
 
 type client struct {
 	Name  string `yaml:"name"`
 	Role  string `yaml:"role"`
 	Token string `yaml:"token"`
+	// Operations limits what an agent runs; nil means all.
+	Operations  []string     `yaml:"operations"`
+	DailyLimits []dailyLimit `yaml:"daily_limits"`
+}
+
+// dailyLimit is what an agent may do in one day with some operations.
+type dailyLimit struct {
+	Operations []string           `yaml:"operations"`
+	Runs       *int               `yaml:"runs"` // nil means no limit on runs, 0 is refused
+	Sum        map[string]float64 `yaml:"sum"`
 }
 
 // webhook is a program that gets notifications. Slack is set in the web UI.
@@ -80,6 +95,9 @@ func loadConfig(path string) (*config, error) {
 	if err := d.Decode(c); err != nil && err != io.EOF {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
+	if err := c.keepEmpty(raw); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
 	if _, _, err := net.SplitHostPort(c.Listen); err != nil {
 		return nil, fmt.Errorf("%s: listen must be an address and a port, such as 127.0.0.1:7979", path)
 	}
@@ -105,6 +123,42 @@ func loadConfig(path string) (*config, error) {
 		c.Catalog[i] = c.path(p)
 	}
 	return c, nil
+}
+
+// keepEmpty makes "operations:" without a value an empty list. YAML reads it
+// like a missing field, which would allow every operation. In daily_limits it
+// refuses every setting without a value, which YAML would drop without a word.
+func (c *config) keepEmpty(raw []byte) error {
+	var written struct {
+		Clients []struct {
+			Fields map[string]any `yaml:",inline"`
+		} `yaml:"clients"`
+	}
+	if err := yaml.Unmarshal(raw, &written); err != nil {
+		return err
+	}
+	for i, cl := range written.Clients {
+		if v, there := cl.Fields["operations"]; there && v == nil {
+			c.Clients[i].Operations = []string{}
+		}
+		if v, there := cl.Fields["daily_limits"]; there && hasNull(v) {
+			return fmt.Errorf("client %s: daily_limits has a setting without a value; fill it in or remove it", c.Clients[i].Name)
+		}
+	}
+	return nil
+}
+
+// hasNull reports whether something in a YAML value was left without a value.
+func hasNull(v any) bool {
+	switch v := v.(type) {
+	case map[string]any:
+		return slices.ContainsFunc(slices.Collect(maps.Values(v)), hasNull)
+	case []any:
+		return slices.ContainsFunc(v, hasNull)
+	case map[any]any: // a key that is not text, such as ~
+		return true
+	}
+	return v == nil
 }
 
 // database is a SQLite file next to the configuration, or a Postgres URL. A
@@ -175,6 +229,12 @@ func (c *config) identities() (map[string]service.Identity, error) {
 			return nil, fmt.Errorf("client name %q is empty or used twice", cl.Name)
 		}
 		names[cl.Name] = true
+		if strings.EqualFold(cl.Name, store.SweepOwner) {
+			return nil, fmt.Errorf("%s is a name makegood uses itself, for what sweep undoes; rename the client", store.SweepOwner)
+		}
+		if cl.Name == store.Everyone {
+			return nil, fmt.Errorf("%s stands for all clients in a stop; rename the client", store.Everyone)
+		}
 		if !slices.Contains([]string{"agent", "operator", "viewer"}, cl.Role) {
 			return nil, fmt.Errorf("client %s: role must be agent, operator or viewer", cl.Name)
 		}
@@ -185,9 +245,91 @@ func (c *config) identities() (map[string]service.Identity, error) {
 		if other, taken := out[token]; taken {
 			return nil, fmt.Errorf("clients %s and %s have the same token", other.Name, cl.Name)
 		}
-		out[token] = service.Identity{Name: cl.Name, Role: service.Role(cl.Role)}
+		out[token] = service.Identity{Name: cl.Name, Role: service.Role(cl.Role), Operations: cl.Operations}
 	}
 	return out, nil
+}
+
+// checkClients checks the settings of clients that depend on the catalog.
+func (c *config) checkClients(cat *catalog.Catalog) error {
+	for _, cl := range c.Clients {
+		if cl.Operations != nil {
+			if cl.Role != "agent" {
+				return fmt.Errorf("client %s: operations is only for role agent", cl.Name)
+			}
+			if len(cl.Operations) == 0 {
+				return fmt.Errorf("client %s: operations is empty; leave it out to allow all", cl.Name)
+			}
+			if err := service.CheckOperations(cl.Operations, cat.Names()); err != nil {
+				return fmt.Errorf("client %s: %w", cl.Name, err)
+			}
+		}
+		if cl.DailyLimits == nil {
+			continue
+		}
+		if cl.Role != "agent" {
+			return fmt.Errorf("client %s: daily_limits is only for role agent", cl.Name)
+		}
+		if len(cl.DailyLimits) == 0 {
+			return fmt.Errorf("client %s: daily_limits is empty; leave it out to set no limit", cl.Name)
+		}
+		for _, l := range cl.DailyLimits {
+			if err := l.check(cat); err != nil {
+				return fmt.Errorf("client %s: daily_limits: %w", cl.Name, err)
+			}
+		}
+	}
+	return nil
+}
+
+func (l dailyLimit) check(cat *catalog.Catalog) error {
+	if len(l.Operations) == 0 {
+		return errors.New("each limit needs operations, the ones it counts")
+	}
+	if err := service.CheckOperations(l.Operations, cat.Names()); err != nil {
+		return err
+	}
+	if l.Sum != nil && len(l.Sum) == 0 {
+		return errors.New("sum is empty; name an input field or leave it out")
+	}
+	if l.Runs == nil && l.Sum == nil {
+		return errors.New("each limit needs runs or sum, or both")
+	}
+	if l.Runs != nil && *l.Runs < 1 {
+		return errors.New("runs must be at least 1")
+	}
+	for _, field := range slices.Sorted(maps.Keys(l.Sum)) {
+		// Written this way round so that .nan is refused too.
+		if most := l.Sum[field]; !(most > 0) || math.IsInf(most, 1) {
+			return fmt.Errorf("sum: %s must be a number that is more than 0", field)
+		}
+		if !strings.HasPrefix(field, "input.") {
+			return fmt.Errorf("sum: %s must start with input.", field)
+		}
+		for _, name := range cat.Names() {
+			// A hidden operation, such as a lookup, need not have the field. If
+			// an agent runs it anyway, the missing number refuses it.
+			if !cat.Hidden(name) && engine.Matches(l.Operations, name) && !cat.DeclaresInput(name, field) {
+				return fmt.Errorf("sum: %s needs a number at %s, but its input does not declare one", name, field)
+			}
+		}
+	}
+	return nil
+}
+
+// limits returns the daily limits of each client that has any.
+func (c *config) limits() map[string][]engine.Limit {
+	out := map[string][]engine.Limit{}
+	for _, cl := range c.Clients {
+		for _, l := range cl.DailyLimits {
+			limit := engine.Limit{Operations: l.Operations, Sum: l.Sum}
+			if l.Runs != nil {
+				limit.Runs = *l.Runs
+			}
+			out[cl.Name] = append(out[cl.Name], limit)
+		}
+	}
+	return out
 }
 
 // operator returns where the server is, and the operator to act as with their

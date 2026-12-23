@@ -1,6 +1,6 @@
 import { queryOptions, useQuery } from "@tanstack/react-query"
 import { api } from "./api"
-import { waitingIn } from "./words"
+import { isStopped, waitingIn } from "./words"
 
 const every5s = 5000
 
@@ -10,6 +10,18 @@ export const sessionQuery = queryOptions({
   staleTime: 60_000,
   refetchInterval: 60_000,
 })
+
+export const clientsQuery = queryOptions({
+  queryKey: ["clients"],
+  queryFn: api.clients,
+  refetchInterval: every5s,
+})
+
+/** Whether a client is stopped. Until the list is there, none is. */
+export function useStopped() {
+  const { data } = useQuery(clientsQuery)
+  return (client: string) => isStopped(data, client)
+}
 
 const waitingQuery = queryOptions({
   queryKey: ["tx", "list", "waiting"],

@@ -2,6 +2,20 @@
 
 Until version 1.0, the catalog, the API and the database can still change. Changes that need your attention are marked **Breaking**.
 
+## 0.4.0 - 2026-12-23
+
+- `operations` in `makegood.yaml` lists what an agent may run. Without it, an agent may run everything, as before. See [self-hosting](docs/self-hosting.md#what-an-agent-may-run).
+- An emergency stop for one agent or all of them: `makegood stop`, the web UI or the API. New requests are refused with `stopped`, accepted work waits, and undoing goes on. See [concepts](docs/concepts.md#stopping-an-agent).
+- Daily limits per agent, on how often it runs operations and on the sum of an amount. See [self-hosting](docs/self-hosting.md#daily-limits).
+- A new page in the web UI, Agents: what each one may run, what it used today, and who stopped it.
+- New in the API: `GET /v1/clients`, `POST /v1/clients/{name}/stop` and `/start`, and the codes `limit_reached`, `stopped`, `not_stopped`, `client_not_found` and `stop_not_saved`. See the [API](docs/api.md#clients).
+- A `unique_conflict` now shows the earlier operation with its result, and the ID and key of its transaction, if the client may see it. An agent that forgot its key finds its way back. See [concepts](docs/concepts.md#duplicates).
+- Fixed: "Keep what was done?" in the web UI failed when another step of the transaction had failed. It now names the steps that failed and keeps the rest.
+- **Breaking**: a 2xx whose body is not JSON, such as a proxy's maintenance page, is recorded as unknown when the operation declares an output. It was recorded as succeeded. This counts for compensations too, but not for `effect: none` or tools of MCP servers. The key, the check or a person now settles it, and a person can say that nothing happened. If a service really answers in plain text, `status: { 200: applied }` in the catalog keeps the old meaning. See [Reading the body](docs/catalog.md#reading-the-body).
+- Fixed: a check that got text starting with a number, such as `503 Service Unavailable`, took it for "not found". It is now a failed check.
+- **Breaking**: the first start changes the database, on SQLite and Postgres. Version 0.3 cannot open it after that, so make a backup first. See [Upgrading](docs/self-hosting.md#upgrading).
+- **Breaking**: no client can be called `*`. makegood does not start while a client has that name.
+
 ## 0.3.0 - 2026-12-22
 
 - Postgres as a second database, for one makegood process per schema. See [self-hosting](docs/self-hosting.md#postgres).

@@ -3,6 +3,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -26,12 +27,14 @@ const (
 )
 
 // Error is a refused request. Operation is the earlier one when a duplicate was
-// refused.
+// refused, and TransactionID and Key say where it is if that is elsewhere.
 type Error struct {
-	Code        string     `json:"code"`
-	Message     string     `json:"message"`
-	OperationID string     `json:"operation_id,omitempty"`
-	Operation   *Operation `json:"operation,omitempty"`
+	Code          string     `json:"code"`
+	Message       string     `json:"message"`
+	OperationID   string     `json:"operation_id,omitempty"`
+	TransactionID string     `json:"transaction_id,omitempty"`
+	Key           string     `json:"key,omitempty"`
+	Operation     *Operation `json:"operation,omitempty"`
 }
 
 func (e *Error) Error() string { return e.Message }
@@ -45,8 +48,10 @@ type Service struct {
 	runner  *runner.Runner
 	catalog *catalog.Catalog
 	now     func() time.Time
-	MaxWait time.Duration // how long Run waits for an operation to finish
-	Sweep   Sweeper       // nil when sweep is off
+	MaxWait time.Duration             // how long Run waits for an operation to finish
+	Sweep   Sweeper                   // nil when sweep is off
+	Clients []Client                  // the configured ones
+	Limits  map[string][]engine.Limit // the runner's daily limits, by client
 }
 
 func New(s *store.Store, r *runner.Runner, c *catalog.Catalog, now func() time.Time) *Service {
@@ -167,6 +172,15 @@ func (s *Service) Begin(who Identity, r BeginRequest) (*Transaction, bool, error
 			return nil, false, err
 		}
 	}
+	for _, or := range r.Operations {
+		if !who.Runs(or.Operation) {
+			return nil, false, notYours(or.Operation)
+		}
+	}
+	stops := s.stops()
+	if st := cmp.Or(stops[who.Name], stops[store.Everyone]); st != nil {
+		return nil, false, stopped(who.Name, st.By)
+	}
 	var ops []engine.Operation
 	for i, or := range r.Operations {
 		if or.ID == "" {
@@ -174,17 +188,17 @@ func (s *Service) Begin(who Identity, r BeginRequest) (*Transaction, bool, error
 		}
 		op, err := s.build(or, !catalog.HasTemplates(or.Input))
 		if err != nil {
-			return nil, false, s.explain(err, nil)
+			return nil, false, s.explain(who, err, nil)
 		}
 		ops = append(ops, op)
 	}
 	if err := catalog.CheckReferences(ops); err != nil {
-		return nil, false, s.explain(err, nil)
+		return nil, false, s.explain(who, err, nil)
 	}
 	now := s.now()
 	tx, err := engine.New(newID(now), opt, ops, now)
 	if err != nil {
-		return nil, false, s.explain(err, nil)
+		return nil, false, s.explain(who, err, nil)
 	}
 	err = s.runner.Create(tx)
 	var taken *store.KeyTaken
@@ -192,7 +206,7 @@ func (s *Service) Begin(who Identity, r BeginRequest) (*Transaction, bool, error
 		return s.existing(who, taken.ID, opt)
 	}
 	if err != nil {
-		return nil, false, s.explain(err, tx)
+		return nil, false, s.explain(who, err, tx)
 	}
 	return viewTx(who, tx), true, nil
 }
@@ -209,14 +223,28 @@ func (s *Service) existing(who Identity, id string, opt engine.Options) (*Transa
 }
 
 // explain turns errors from below into ones that are safe to show.
-func (s *Service) explain(err error, tx *engine.Transaction) error {
+func (s *Service) explain(who Identity, err error, tx *engine.Transaction) error {
 	var rule *engine.Error
 	var unique *store.UniqueTaken
+	var over *engine.LimitReached
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		return notFound()
 	case errors.As(err, &unique):
-		return &Error{Code: "unique_conflict", Message: unique.Error(), OperationID: unique.OperationID}
+		e := &Error{Code: "unique_conflict", Message: unique.Error(), OperationID: unique.OperationID}
+		// Not there when both operations are in the request that was refused.
+		holder, err := s.store.Load(unique.HolderTx)
+		if err != nil || allowed(who, holder) != nil {
+			return e
+		}
+		e.Message += ", in transaction " + holder.ID
+		e.TransactionID, e.Key = holder.ID, holder.Key
+		if op := holder.Op(unique.HolderOp); op != nil { // nil when its details were erased
+			e.Operation = viewOp(op)
+		}
+		return e
+	case errors.As(err, &over):
+		return &Error{Code: "limit_reached", Message: over.Message, OperationID: over.OperationID}
 	case errors.As(err, &rule):
 		e := &Error{Code: rule.Code, Message: rule.Message, OperationID: rule.OperationID}
 		if rule.Code == "duplicate_operation" && tx != nil {
@@ -235,6 +263,10 @@ func noWork() *Error {
 	return refuse("forbidden", "only a client with an agent or operator token starts work")
 }
 
+func notYours(operation string) *Error {
+	return refuse("forbidden", "this client may not run %s", operation)
+}
+
 // allowed hides other clients' transactions completely.
 func allowed(who Identity, tx *engine.Transaction) error {
 	if !who.seesAll() && tx.Owner != who.Name {
@@ -246,7 +278,7 @@ func allowed(who Identity, tx *engine.Transaction) error {
 func (s *Service) Get(who Identity, id string) (*Transaction, error) {
 	tx, err := s.store.Load(id)
 	if err != nil {
-		return nil, s.explain(err, nil)
+		return nil, s.explain(who, err, nil)
 	}
 	if err := allowed(who, tx); err != nil {
 		return nil, err
@@ -382,7 +414,7 @@ func (s *Service) change(who Identity, id string, f func(*engine.Transaction) er
 		return f(tx)
 	})
 	if err != nil {
-		return nil, s.explain(err, tx)
+		return nil, s.explain(who, err, tx)
 	}
 	return tx, nil
 }
@@ -403,11 +435,25 @@ func (s *Service) Run(ctx context.Context, who Identity, id string, r OperationR
 	if _, err := s.Get(who, id); err != nil {
 		return nil, err
 	}
+	if !who.Runs(r.Operation) {
+		return nil, notYours(r.Operation)
+	}
 	op, err := s.build(r, true)
 	if err != nil {
-		return nil, s.explain(err, nil)
+		return nil, s.explain(who, err, nil)
 	}
 	tx, err := s.change(who, id, func(tx *engine.Transaction) error {
+		// Checked here, under the runner's lock, so no operation is left behind
+		// that would start on its own later.
+		if !tx.State.Final() {
+			if tx.HeldBy != "" {
+				return stopped(tx.Owner, tx.HeldBy)
+			}
+			// An operator runs operations in the transactions of others too.
+			if by := s.runner.StoppedBy(who.Name); by != "" {
+				return stopped(who.Name, by)
+			}
+		}
 		if len(tx.Operations) >= maxOperations && tx.Op(r.ID) == nil {
 			return &engine.Error{Code: "too_many_operations", Message: fmt.Sprintf("a transaction can have up to %d operations", maxOperations)}
 		}
