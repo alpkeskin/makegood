@@ -2,7 +2,7 @@
 
 Until version 1.0, the catalog, the API and the database can still change. Changes that need your attention are marked **Breaking**.
 
-## 0.4.0
+## 0.4.0 - 2026-12-23
 
 - `operations` in `makegood.yaml` lists what an agent may run. Without it, an agent may run everything, as before. See [self-hosting](docs/self-hosting.md#what-an-agent-may-run).
 - An emergency stop for one agent or all of them: `makegood stop`, the web UI or the API. New requests are refused with `stopped`, accepted work waits, and undoing goes on. See [concepts](docs/concepts.md#stopping-an-agent).
