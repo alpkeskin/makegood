@@ -168,6 +168,7 @@ func TestPageInPlaceOfAReply(t *testing.T) {
 		missing bool
 	}{
 		"page":            {page, func(*catalog.Definition) {}, engine.Unknown, false},
+		"number first":    {`503 Service Unavailable`, func(*catalog.Definition) {}, engine.Unknown, false},
 		"empty":           {``, func(*catalog.Definition) {}, engine.Applied, true},
 		"read only":       {page, func(d *catalog.Definition) { d.Effect = engine.None }, engine.Applied, true},
 		"declared status": {page, func(d *catalog.Definition) { d.Status = map[int]engine.Outcome{200: engine.Applied} }, engine.Applied, true},
@@ -253,9 +254,11 @@ func TestCheckFound(t *testing.T) {
 		}
 	}
 	// A page that is not the expected API proves nothing.
-	url := serve(t, func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, `<html>login`) })
-	if r := NewHTTP().Do(context.Background(), catalog.Call{Def: def(url), Input: json.RawMessage(`{}`), Found: "output.id"}); r.Outcome != engine.Unknown {
-		t.Errorf("unreadable check: %+v", r)
+	for _, page := range []string{`<html>login`, `503 Service Unavailable`} {
+		url := serve(t, func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, page) })
+		if r := NewHTTP().Do(context.Background(), catalog.Call{Def: def(url), Input: json.RawMessage(`{}`), Found: "output.id"}); r.Outcome != engine.Unknown {
+			t.Errorf("unreadable check: %s: %+v", page, r)
+		}
 	}
 }
 

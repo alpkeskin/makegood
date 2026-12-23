@@ -102,7 +102,10 @@ func interpret(c catalog.Call, resp *http.Response) engine.Result {
 	if readable {
 		d := json.NewDecoder(bytes.NewReader(raw))
 		d.UseNumber()
-		readable = d.Decode(&body) == nil
+		if readable = d.Decode(&body) == nil; readable {
+			_, err = d.Token() // "503 Service Unavailable" starts with a JSON number
+			readable = err == io.EOF
+		}
 		page = !readable && len(bytes.TrimSpace(raw)) > 0
 	}
 	_, expected := c.Def.Status[resp.StatusCode]
