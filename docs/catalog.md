@@ -97,8 +97,8 @@ A service that answers with a state:
 - "There" means what it means for `found`: not missing, null, `false`, `0` or empty.
 - Rules are read only for a reply that would otherwise count as succeeded, including a code that `status` made `applied`. On a check with `status: { 404: applied }`, a rule that matches the body of that 404 turns every "not there" into no answer. `outcome` is `rejected`, `not_applied` or `unknown`, never `applied`: a rule cannot make a failure look like a success.
 - `rejected` and `not_applied` say that nothing happened. If that is wrong, `rejected` leaves an effect that nobody undoes, and `not_applied` sends the request again. If you are not sure, say `unknown`: makegood then settles it as any unknown outcome, with the key, the check or a person.
-- A body that is not JSON matches no rule. A rule with `absent` also needs a JSON object or list: a body that is `null`, a number or text says nothing about missing fields.
-- The same works for tools of MCP servers.
+- A body that is not JSON matches no rule. If the operation has an effect and declares an `output`, makegood counts such a reply as unknown, because it may be a proxy's maintenance page. `status: { 200: applied }` makes it count as succeeded. Without an `output`, any 2xx counts as succeeded, a maintenance page too, so declare one if the service returns something. A rule with `absent` also needs a JSON object or list: a body that is `null`, a number or text says nothing about missing fields.
+- Rules work the same for tools of MCP servers. There, a reply that is not JSON still counts as succeeded.
 
 ### A check must recognise this one action
 

@@ -10,6 +10,7 @@ Until version 1.0, the catalog, the API and the database can still change. Chang
 - A new page in the web UI, Agents: what each one may run, what it used today, and who stopped it.
 - New in the API: `GET /v1/clients`, `POST /v1/clients/{name}/stop` and `/start`, and the codes `limit_reached`, `stopped`, `not_stopped`, `client_not_found` and `stop_not_saved`. See the [API](docs/api.md#clients).
 - Fixed: "Keep what was done?" in the web UI failed when another step of the transaction had failed. It now names the steps that failed and keeps the rest.
+- **Breaking**: a 2xx whose body is not JSON, such as a proxy's maintenance page, is recorded as unknown when the operation declares an output. It was recorded as succeeded. The key, the check or a person now settles it, and a person can say that nothing happened. If a service really answers in plain text, `status: { 200: applied }` in the catalog keeps the old meaning. See [Reading the body](docs/catalog.md#reading-the-body).
 - **Breaking**: the first start changes the database, on SQLite and Postgres. Version 0.3 cannot open it after that, so make a backup first. See [Upgrading](docs/self-hosting.md#upgrading).
 - **Breaking**: no client can be called `*`. makegood does not start while a client has that name.
 

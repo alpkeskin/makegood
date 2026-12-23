@@ -94,17 +94,23 @@ func interpret(c catalog.Call, resp *http.Response) engine.Result {
 		r.Error = strings.TrimSpace(fmt.Sprintf("HTTP %d %s", resp.StatusCode, http.StatusText(resp.StatusCode)))
 		return r
 	}
-	// The status already proves the effect. Trouble with the body only costs outputs.
+	// The status proves the effect, unless the body looks like another program's
+	// page. Other trouble with the body only costs outputs.
 	var body any
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
-	readable := err == nil && len(raw) <= maxResponse
+	readable, page := err == nil && len(raw) <= maxResponse, false
 	if readable {
 		d := json.NewDecoder(bytes.NewReader(raw))
 		d.UseNumber()
 		readable = d.Decode(&body) == nil
+		page = !readable && len(bytes.TrimSpace(raw)) > 0
 	}
 	_, expected := c.Def.Status[resp.StatusCode]
-	return read(c, r, body, readable || expected)
+	r = read(c, r, body, readable || expected)
+	if page && !expected && r.Outcome == engine.Applied && r.OutputMissing && c.Def.Effect != engine.None {
+		return engine.Result{Status: r.Status, Outcome: engine.Unknown, Error: fmt.Sprintf("HTTP %d, but the reply is not JSON", r.Status)}
+	}
+	return r
 }
 
 // read takes the outputs from the body of a reply that proves the effect, or

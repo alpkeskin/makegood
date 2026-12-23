@@ -142,7 +142,7 @@ func TestReplies(t *testing.T) {
 		body    string
 		missing bool
 	}{
-		"ok": {`{"id":"1"}`, false}, "not json": {`<html>`, true}, "empty": {``, true},
+		"ok": {`{"id":"1"}`, false}, "empty": {``, true},
 		"null": {`{"id":null}`, true}, "absent": {`{}`, true}, "too big": {big, true},
 	} {
 		url := serve(t, func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, tc.body) })
@@ -155,6 +155,43 @@ func TestReplies(t *testing.T) {
 	})
 	if r := do(def(url), `{}`); string(r.Output) != `{"id":9007199254740993}` {
 		t.Errorf("output %s", r.Output)
+	}
+}
+
+// A proxy's maintenance page can come with a 200. It says nothing about the request.
+func TestPageInPlaceOfAReply(t *testing.T) {
+	const page = `<html>secret`
+	for name, tc := range map[string]struct {
+		body    string
+		change  func(*catalog.Definition)
+		want    engine.Outcome
+		missing bool
+	}{
+		"page":            {page, func(*catalog.Definition) {}, engine.Unknown, false},
+		"empty":           {``, func(*catalog.Definition) {}, engine.Applied, true},
+		"read only":       {page, func(d *catalog.Definition) { d.Effect = engine.None }, engine.Applied, true},
+		"declared status": {page, func(d *catalog.Definition) { d.Status = map[int]engine.Outcome{200: engine.Applied} }, engine.Applied, true},
+		"no outputs":      {`OK`, func(d *catalog.Definition) { d.Output = nil }, engine.Applied, false},
+	} {
+		url := serve(t, func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, tc.body) })
+		d := def(url)
+		tc.change(d)
+		r := do(d, `{}`)
+		if r.Outcome != tc.want || r.OutputMissing != tc.missing || r.Status != 200 {
+			t.Errorf("%s: %+v", name, r)
+		}
+		if tc.want == engine.Unknown && r.Error != "HTTP 200, but the reply is not JSON" {
+			t.Errorf("%s: error %q", name, r.Error)
+		}
+	}
+
+	// Cut off, but it was the service that answered.
+	url := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		io.WriteString(w, `{"id":`)
+	})
+	if r := do(def(url), `{}`); r.Outcome != engine.Applied || !r.OutputMissing {
+		t.Errorf("cut off: %+v", r)
 	}
 }
 
@@ -286,7 +323,7 @@ func TestReplyRules(t *testing.T) {
 		{200, `{"order_no":"A1","error":"partial"}`, `{"id":"A1"}`, engine.Unknown, "reply rule 1 matched: response.order_no, response.error"},
 		{200, `{"order_no":"A1","error":""}`, `{"id":"A1"}`, engine.Applied, ""},
 		{200, `{"order_no":"A1","error":0}`, `{"id":"A1"}`, engine.Applied, ""},
-		{200, `<html>error`, `{"id":null}`, engine.Applied, ""},
+		{200, `<html>error`, ``, engine.Unknown, "not JSON"},
 		{500, `{"error":"x"}`, ``, engine.Unknown, "HTTP 500"},
 	} {
 		url := serve(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(tc.code); io.WriteString(w, tc.body) })
@@ -322,7 +359,7 @@ func TestReplyRuleAbsent(t *testing.T) {
 		`{"ok":false}`:            engine.Unknown,
 		`{}`:                      engine.Unknown,
 		`{"ok":true,"error":"x"}`: engine.Applied,
-		`<html>ok`:                engine.Applied,
+		`<html>ok`:                engine.Unknown,
 		`null`:                    engine.Applied,
 		`"text"`:                  engine.Applied,
 	} {
