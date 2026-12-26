@@ -129,3 +129,19 @@ func findingOf(t *testing.T, s *Store, id string) Finding {
 	t.Fatalf("no finding for %s", id)
 	return Finding{}
 }
+
+func TestFindingKeepsHowItWasMatched(t *testing.T) {
+	s, _ := open(t)
+	f := Finding{Kind: "duplicate", Operation: "o", ResourceID: "a", OtherID: "b", MatchedBy: "inventory"}
+	_, err := s.Sighted(f, t0, 0)
+	must(t, err)
+	if got := findingOf(t, s, "a"); got.MatchedBy != "inventory" {
+		t.Errorf("%+v", got)
+	}
+	f.MatchedBy = "check"
+	_, err = s.Sighted(f, t0, 0)
+	must(t, err)
+	if got := findingOf(t, s, "a"); got.MatchedBy != "check" {
+		t.Errorf("%+v", got)
+	}
+}

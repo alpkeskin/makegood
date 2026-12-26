@@ -245,7 +245,7 @@ func (r remote) sweep(out io.Writer, asJSON bool) error {
 	for _, f := range page.Findings {
 		resource := service.Clean(f.ResourceID)
 		if f.OtherID != "" {
-			resource += " (recorded " + service.Clean(f.OtherID) + ")"
+			resource += " (recorded " + service.Clean(f.OtherID) + map[string]string{"check": ", found by the check", "inventory": ", same values in the list"}[f.MatchedBy] + ")"
 		}
 		fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\n", f.Seq, f.Kind, f.Operation, resource, f.TransactionID, stamp(f.FirstSeen))
 	}

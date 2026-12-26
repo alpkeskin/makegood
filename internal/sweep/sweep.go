@@ -228,6 +228,9 @@ func (s *Sweeper) recheck(ctx context.Context, r *Report, d *catalog.Definition,
 			err = s.st.Gone([]string{"missing", "still_there"}, d.Name, res.ID, now)
 		default:
 			f := store.Finding{Kind: kind, Operation: d.Name, ResourceID: id, OtherID: other, TransactionID: tx.ID, OperationID: op.ID}
+			if kind == "duplicate" {
+				f.MatchedBy = "check"
+			}
 			err = s.report(r, current, f, made, now, 0, settle)
 		}
 		if kind == "duplicate" {
@@ -415,6 +418,10 @@ func (s *Sweeper) inventory(ctx context.Context, r *Report, d *catalog.Definitio
 			}
 			if m, ok := matching(item, match, inputs); ok {
 				f.Kind, f.OtherID, f.TransactionID, f.OperationID = "duplicate", m.id, m.tx, m.op
+				f.MatchedBy = "inventory"
+				if dups[id] {
+					f.MatchedBy = "check" // it said so in this pass
+				}
 			}
 		}
 		// A check found it, maybe the check of another operation that reads this list.

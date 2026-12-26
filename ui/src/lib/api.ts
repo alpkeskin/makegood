@@ -186,6 +186,8 @@ export type Finding = {
   resource_id: string
   /** For a duplicate: the one makegood recorded. */
   other_id?: string
+  /** For a duplicate: how sweep knew. Not there for old findings. */
+  matched_by?: "check" | "inventory"
   transaction_id?: string
   operation_id?: string
   state: "pending" | "open" | "resolved" | "gone"

@@ -21,7 +21,8 @@ type Finding struct {
 	Kind            string    `json:"kind"` // still_there, missing, unknown or duplicate
 	Operation       string    `json:"operation"`
 	ResourceID      string    `json:"resource_id"`
-	OtherID         string    `json:"other_id,omitempty"` // duplicate: the recorded ID
+	OtherID         string    `json:"other_id,omitempty"`   // duplicate: the recorded ID
+	MatchedBy       string    `json:"matched_by,omitempty"` // duplicate: check or inventory; empty before version 5
 	TransactionID   string    `json:"transaction_id,omitempty"`
 	OperationID     string    `json:"operation_id,omitempty"`
 	State           string    `json:"state"`              // pending, open, resolved or gone
@@ -35,13 +36,13 @@ type Finding struct {
 }
 
 const findingColumns = `seq, kind, operation, resource_id, other_id, transaction_id, operation_id, state, open_seq,
-	first_seen, last_seen, decision, decided_by, decided_at, undo_transaction`
+	first_seen, last_seen, decision, decided_by, decided_at, undo_transaction, matched_by`
 
 func scanFinding(row interface{ Scan(...any) error }) (Finding, error) {
 	var f Finding
 	var first, last, decided int64
 	err := row.Scan(&f.Seq, &f.Kind, &f.Operation, &f.ResourceID, &f.OtherID, &f.TransactionID, &f.OperationID, &f.State, &f.OpenSeq,
-		&first, &last, &f.Decision, &f.DecidedBy, &decided, &f.UndoTransaction)
+		&first, &last, &f.Decision, &f.DecidedBy, &decided, &f.UndoTransaction, &f.MatchedBy)
 	f.FirstSeen, f.LastSeen = time.Unix(0, first).UTC(), time.Unix(0, last).UTC()
 	if decided != 0 {
 		f.DecidedAt = time.Unix(0, decided).UTC()
@@ -97,9 +98,9 @@ func (s *Store) Sighted(f Finding, now time.Time, settle time.Duration) (opened 
 			return false, err
 		}
 	}
-	if _, err = q.Exec(`UPDATE findings SET state = ?, open_seq = `+openSeq+`, other_id = ?, transaction_id = ?, operation_id = ?,
+	if _, err = q.Exec(`UPDATE findings SET state = ?, open_seq = `+openSeq+`, other_id = ?, transaction_id = ?, operation_id = ?, matched_by = ?,
 		first_seen = ?, last_seen = ? WHERE seq = ?`,
-		state, f.OtherID, f.TransactionID, f.OperationID, first.UnixNano(), now.UnixNano(), old.Seq); err != nil {
+		state, f.OtherID, f.TransactionID, f.OperationID, f.MatchedBy, first.UnixNano(), now.UnixNano(), old.Seq); err != nil {
 		return false, err
 	}
 	return opened, q.Commit()
