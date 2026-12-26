@@ -217,7 +217,7 @@ func (s *Sweeper) recheck(ctx context.Context, r *Report, d *catalog.Definition,
 				// which says nothing about whether this one is still there.
 				kind, theirs = "", kind == "duplicate"
 			}
-			input := texts(decode(call.Input))
+			input := texts(decode(call.Same))
 			made = func(first time.Time) []string {
 				return maybeMade(open, first, func(o liveInput) bool { return maps.Equal(texts(o.input), input) })
 			}
@@ -305,7 +305,7 @@ func (s *Sweeper) inputs(ids, names []string) ([]liveInput, error) {
 			}
 			in := liveInput{tx: tx.ID, op: op.ID, since: op.Forward.Attempts[0].StartedAt}
 			if call, err := catalog.CallFor(tx.ID, op, engine.Start{Check: true}); err == nil {
-				in.input = decode(call.Input)
+				in.input = decode(call.Same)
 			} // else it is older than its check, and only its time counts
 			out = append(out, in)
 		}
@@ -540,7 +540,7 @@ func (s *Sweeper) liveInputs(name string) ([]liveInput, error) {
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, liveInput{id: res.ID, tx: tx.ID, op: res.OperationID, input: decode(call.Input)})
+		out = append(out, liveInput{id: res.ID, tx: tx.ID, op: res.OperationID, input: decode(call.Same)})
 	}
 	return out, nil
 }

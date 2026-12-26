@@ -41,6 +41,9 @@ func toolServer(effects *atomic.Int32) *sdk.Server {
 	add("json", func(context.Context, *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
 		return text(`{"id":12345678901234567890}`), nil
 	})
+	add("notes", func(context.Context, *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
+		return text(`{"items":[{"id":"n1","ref":"r1"}],"more":false}`), nil
+	})
 	add("words", func(context.Context, *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
 		return text("No results"), nil
 	})
@@ -208,7 +211,7 @@ func TestToolOfAProgram(t *testing.T) {
 		t.Error("the program sees credentials of other services")
 	}
 	tools, err := NewHTTP().Tools(context.Background(), d.Tool.Server)
-	if err != nil || len(tools) != 6 {
+	if err != nil || len(tools) != 7 {
 		t.Errorf("%d tools, %v", len(tools), err)
 	}
 }

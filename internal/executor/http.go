@@ -130,6 +130,14 @@ func read(c catalog.Call, r engine.Result, body any, readable bool) engine.Resul
 			r.Outcome, r.Error = engine.Unknown, "the check returned something that is not JSON"
 			return r
 		}
+		if c.List != nil {
+			item, ok, why := c.Pick(r.Output, saysNo)
+			if !ok {
+				r.Outcome, r.Error, r.Output = engine.Unknown, why, nil
+				return r
+			}
+			r.Output, _ = json.Marshal(item)
+		}
 		var out map[string]any
 		_ = json.Unmarshal(r.Output, &out)
 		r.Found = !saysNo(out[strings.TrimPrefix(c.Found, "output.")])
