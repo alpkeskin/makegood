@@ -83,6 +83,7 @@ The agent gets the tool `stripe_refund_create`. There are [examples](../../examp
 |---|---|
 | The reply is lost | Sends the same request with the same idempotency key. Stripe answers with the first refund |
 | Stripe answers 500 | Stripe [stores that answer](https://docs.stripe.com/api/idempotent_requests) for the key, so asking again does not help. makegood looks for the `ref` in the refunds of the payment. If it is not there after an hour, the refund counts as not made |
+| The refund is there, but `failed` or `canceled` | A person decides. The customer did not get the money |
 | Neither gives an answer | A person decides. `makegood list --state requires_attention` shows it |
 | The agent starts over and asks again | It is refused with `unique_conflict`, with the first refund attached |
 | A later step of the same transaction fails | The refund stays: it cannot be undone. Put it last |

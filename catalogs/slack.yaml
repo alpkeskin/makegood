@@ -34,7 +34,7 @@ operations:
       additionalProperties: false
       required: [channel, ref, text]
       properties:
-        channel: { type: string, pattern: "^[CGD][A-Z0-9]+$", description: "The channel's ID, such as C0123456789, not its name" }
+        channel: { type: string, pattern: "^[CG][A-Z0-9]+$", description: "The channel's ID, such as C0123456789, not its name" }
         ref: { type: string, pattern: "^[A-Za-z0-9._:-]{1,100}$", description: "Names this one message and no other, such as order-812-shipped. Use the same one if you have to ask again" }
         text: { type: string, minLength: 1, maxLength: 4000 }
     request:

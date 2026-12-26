@@ -140,7 +140,9 @@ func (s *Service) Preview(asking Identity, r PreviewRequest) (*Preview, error) {
 		}
 		ops = append(ops, op)
 		v := PreviewOperation{ID: op.ID, Operation: op.Name, Effect: op.Policy.Effect, InputKnown: !catalog.HasTemplates(or.Input), LostReply: op.Policy.LostReply()}
-		v.Input, _ = catalog.Masked(&op)
+		if op.Prepared || !v.InputKnown {
+			v.Input, _ = catalog.Masked(&op) // what does not fit the schema could hold a secret in the wrong place
+		}
 		if d, _ := s.catalog.Get(op.Name); d.Compensate != nil {
 			v.Undo = d.Compensate.Operation
 		}

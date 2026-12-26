@@ -98,9 +98,12 @@ func (w *world) list(c catalog.Call) engine.Result {
 		reply["items"], reply["more"] = items[:w.rng.IntN(len(items)+1)], true
 	case n < 20:
 		delete(reply, "items")
+	case n < 25: // cut off without saying so
+		reply["items"] = items[:w.rng.IntN(len(items)+1)]
+		delete(reply, "more")
 	}
 	raw, _ := json.Marshal(reply)
-	found, ok, why := c.Pick(raw, func(v any) bool { return v == nil || v == false })
+	found, ok, why := c.Pick(raw, reply, func(v any) bool { return v == nil || v == false })
 	if !ok {
 		cutOff++
 		return engine.Result{Outcome: engine.Unknown, Error: why}

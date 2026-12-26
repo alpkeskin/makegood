@@ -14,7 +14,8 @@ import (
 
 func listCall(d *catalog.Definition) catalog.Call {
 	return catalog.Call{Def: d, Input: json.RawMessage(`{}`), Found: "output.id", Outputs: []string{"id", "url"},
-		List:  &catalog.List{Items: "output.items", More: "output.more", Output: map[string]string{"id": "id", "url": "links.0"}},
+		List: &catalog.List{Items: "output.items", More: "output.more", Output: map[string]string{"id": "id", "url": "links.0"},
+			Doubt: map[string][]any{"state": {"canceled", "failed"}}},
 		Match: map[string]any{"meta.ref": json.Number("12.0"), "by": "bot"}}
 }
 
@@ -25,22 +26,26 @@ func TestListCheck(t *testing.T) {
 		`{"items":[` + other + `,` + mine + `],"has_more":false}`: yes,
 		`{"items":[` + mine + `],"has_more":true}`:                yes,
 		`{"items":[{"id":2,"by":"bot","meta":{"ref":"12.0"}}]}`:   yes,
-		`{"items":[` + other + `],"has_more":false}`:              no,
-		`{"items":[]}`:               no,
+		`{"items":[],"has_more":null}`:                            no,
+		`{"items":[]}`:                                            unsure, // it does not say whether that is all
+		`{"items":[` + other + `]}`:                               unsure,
+		`{"items":[{"id":3,"by":"bot","meta":{"ref":12},"state":"failed"}],"has_more":false}`:             unsure, // it is there, but it did not work
+		`{"items":[{"id":3,"by":"bot","meta":{"ref":12},"state":"failed"},` + mine + `],"has_more":true}`: yes,
+		`{"items":[` + other + `],"has_more":false}`:                                                      no,
 		`{"items":[],"has_more":""}`: no,
-		`{"items":[{"id":1,"by":"bot"},{"id":1,"by":"bot","meta":null},7]}`: no, // others may lack the field
-		`{"items":[{"id":1,"by":"eve","meta":{"ref":12}}]}`:                 no, // every field has to fit
-		`{"items":[` + other + `],"has_more":true}`:                         unsure,
-		`{"items":[],"has_more":"next-page"}`:                               unsure,
-		`{"items":null,"has_more":false}`:                                   unsure,
-		`{"items":{"a":1}}`:                                                 unsure,
-		`{"has_more":false}`:                                                unsure,
-		`{}`:                                                                unsure,
-		`[]`:                                                                unsure,
-		`{"ok":false,"items":[]}`:                                           unsure,
-		`{"items":[{"by":"bot","meta":{"ref":12}}]}`:                        unsure, // it is there, but which one is it?
-		`<html>maintenance`:                                                 unsure,
-		``:                                                                  unsure,
+		`{"items":[{"id":1,"by":"bot"},{"id":1,"by":"bot","meta":null},7],"has_more":false}`: no, // others may lack the field
+		`{"items":[{"id":1,"by":"eve","meta":{"ref":12}}],"has_more":false}`:                 no, // every field has to fit
+		`{"items":[` + other + `],"has_more":true}`:                                          unsure,
+		`{"items":[],"has_more":"next-page"}`:                                                unsure,
+		`{"items":null,"has_more":false}`:                                                    unsure,
+		`{"items":{"a":1}}`:                                                                  unsure,
+		`{"has_more":false}`:                                                                 unsure,
+		`{}`:                                                                                 unsure,
+		`[]`:                                                                                 unsure,
+		`{"ok":false,"items":[]}`:                                                            unsure,
+		`{"items":[{"by":"bot","meta":{"ref":12}}]}`:                                         unsure, // it is there, but which one is it?
+		`<html>maintenance`:                                                                  unsure,
+		``:                                                                                   unsure,
 		`{"items":[],"pad":"` + strings.Repeat("x", maxResponse) + `"}`: unsure,
 	} {
 		url := serve(t, func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, body) })

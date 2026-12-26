@@ -241,7 +241,7 @@ func TestStripeCatalog(t *testing.T) {
 				return
 			}
 			status := "succeeded"
-			if s.mode == "fails" {
+			if s.mode == "fails" || s.mode == "500, and it failed" {
 				status = "failed"
 			}
 			made := refund{fmt.Sprint("re_", len(refunds)), form.Get("payment_intent"), form.Get("metadata[ref]"), status}
@@ -294,6 +294,7 @@ func TestStripeCatalog(t *testing.T) {
 		{"500, but done", "COMPLETED", 1, []string{send, send, send, look}},
 		{"500, nothing done", "FAILED", 0, nil},
 		{"fails", "FAILED", 1, []string{send}},
+		{"500, and it failed", "REQUIRES_ATTENTION", 1, nil},
 	} {
 		ref := "x" + strings.NewReplacer(" ", "-", ",", "").Replace(c.mode)
 		calls, _ := s.settle(c.mode, op(ref), c.want)
@@ -301,6 +302,8 @@ func TestStripeCatalog(t *testing.T) {
 			t.Errorf("%q: %d refunds, calls %q", c.mode, n, calls)
 		}
 	}
+	// An earlier refund with this reference failed. It says nothing about the new one.
+	s.settle("500, nothing done", op("xfails"), "REQUIRES_ATTENTION")
 	if r := post(t, s.cfg, "/v1/transactions", `{"operations":`+op("x")+`}`); !strings.Contains(fmt.Sprint(r["error"]), "unique_conflict") {
 		t.Errorf("the same reference again: %v", r)
 	}
@@ -312,6 +315,7 @@ func TestHetznerCatalog(t *testing.T) {
 		name, ref string
 	}
 	servers := []server{{1, "taken", ""}} // made by somebody else
+	locked := 0                           // how often a server is still being made when it is deleted
 	s := serveCatalog(t, "hetzner.yaml", "https://api.hetzner.cloud", "HCLOUD_TOKEN", func(s *standIn, w http.ResponseWriter, r *http.Request, body string) {
 		switch {
 		case r.Method == "POST":
@@ -355,6 +359,12 @@ func TestHetznerCatalog(t *testing.T) {
 				io.WriteString(w, page)
 				return
 			}
+			if locked > 0 {
+				locked--
+				w.WriteHeader(423)
+				io.WriteString(w, `{"error":{"code":"locked"}}`)
+				return
+			}
 			i := slices.IndexFunc(servers, func(x server) bool { return r.URL.Path == fmt.Sprint("/v1/servers/", x.id) })
 			if i < 0 {
 				w.WriteHeader(404)
@@ -368,7 +378,7 @@ func TestHetznerCatalog(t *testing.T) {
 			}
 			io.WriteString(w, `{"action":{"id":6}}`)
 		}
-	}, "settle: 2m", "settle: 50ms", quick[0], quick[1], "    safe_to_repeat: true\n", "    safe_to_repeat: true\n    retry: { initial: 10ms }\n")
+	}, "settle: 2m", "settle: 50ms", quick[0], quick[1], "initial: 2s, max: 30s", "initial: 10ms, max: 20ms")
 	const send, look = "POST /v1/servers", "GET /v1/servers"
 	op := func(name string) string {
 		return `{"id":"` + name + `","operation":"hetzner.server.create","input":{"name":"` + name + `","server_type":"cpx22","image":"ubuntu-24.04","ssh_keys":["k"],"ref":"ref-` + name + `"}}`
@@ -391,6 +401,10 @@ func TestHetznerCatalog(t *testing.T) {
 	if n := len(calls); n != 4 || calls[2] != calls[3] {
 		t.Errorf("%q", calls)
 	}
+	s.mu.Lock()
+	locked = 5
+	s.mu.Unlock()
+	s.settle("", `[`+op("f")+`,`+taken("f")+`]`, "COMPENSATED")
 	// A page in place of a reply deletes nothing, and nobody is told that it did.
 	s.settle("maintenance", `[`+op("e")+`,`+taken("e")+`]`, "REQUIRES_ATTENTION")
 

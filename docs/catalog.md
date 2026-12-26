@@ -125,8 +125,10 @@ Some services, such as Slack, have no way to look up one thing. The check then r
 ```
 
 - **"Not in the list" counts only when the list is complete.** If `more` says that there is more, or the list is missing, the check has failed. After `max_attempts` of those, a person decides.
-- **`more` that is missing or null means "nothing was cut off".** Services often leave the field out on the last page. So check its name twice: with a typing error in it, a list that was cut off looks complete, and a duplicate is possible. For a service that returns a bare list, ask for 100 items and use `more: "${response.99.id}"` as an output of the listing: item 100 exists only when the page is full.
-- `match` needs at least one field, and every field has to be equal. Numbers are compared by value. If a value of `match` is empty, the operation is refused before it is sent.
+- **The reply has to say it.** `false`, null or empty in the field behind `more` means that nothing was cut off. If the field is missing, nobody knows, and the check has failed. For a service that leaves the field out on the last page, a lost request therefore ends with a person.
+- For a service that returns a bare list, ask for 100 items and declare `more: "${response.99.id}"` in the listing: item 100 exists only when the page is full.
+- `match` needs at least one field, and every field has to be equal. Numbers are compared by value. If a value of `match` is empty, the operation is refused before it is sent. Match on a plain reference that the service stores unchanged: one that it shortens or escapes is not found, and the work is repeated.
+- `doubt` is optional: values of a field with which a match proves nothing, such as `{ status: [failed, canceled] }`. If only such items match, the check has failed.
 - `list.output` has to name every `output` of the operation, and the one in `found`.
 - `${sent.after}` and `${sent.before}` are the time in which the effect can have appeared, in Unix seconds: from 5 minutes before the first request to `settle` plus 5 minutes after the last one. Use them if the service can filter by time, so that a busy list is not cut off. **The 5 minutes are for clocks that differ.** If the clocks of makegood and the service are further apart, an effect can be missed and repeated.
 - One page is read, up to 1 MiB. Ask for as many items as fit.

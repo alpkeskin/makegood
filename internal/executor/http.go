@@ -131,7 +131,7 @@ func read(c catalog.Call, r engine.Result, body any, readable bool) engine.Resul
 			return r
 		}
 		if c.List != nil {
-			item, ok, why := c.Pick(r.Output, saysNo)
+			item, ok, why := c.Pick(r.Output, body, saysNo)
 			if !ok {
 				r.Outcome, r.Error, r.Output = engine.Unknown, why, nil
 				return r

@@ -87,6 +87,8 @@ operations:
     description: Delete a server in Hetzner Cloud, with everything on its disk.
     effect: irreversible
     safe_to_repeat: true
+    # A server that is still being made is locked for a while (423).
+    retry: { max_attempts: 10, initial: 2s, max: 30s }
     input:
       type: object
       additionalProperties: false
@@ -97,5 +99,5 @@ operations:
       url: https://api.hetzner.cloud/v1/servers/${input.id}
       bearer: env:HCLOUD_TOKEN
     # It is already gone.
-    status: { 404: applied }
+    status: { 404: applied, 423: not_applied }
     output: { action: "${response.action.id}" }

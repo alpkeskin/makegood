@@ -47,7 +47,7 @@ func (c *cloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				items = append(items, map[string]string{"id": s.ID, "name": s.Name})
 			}
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"items": items})
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": items, "more": false})
 	case r.Method == "GET":
 		if c.broken != "" {
 			io.WriteString(w, c.broken)
@@ -57,7 +57,7 @@ func (c *cloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		for _, s := range c.servers {
 			items = append(items, map[string]string{"id": s.ID, "name": s.Name})
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"items": items})
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": items, "more": false})
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	}

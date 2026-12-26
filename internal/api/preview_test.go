@@ -47,7 +47,7 @@ func TestPreviewSaysWhatWouldHappen(t *testing.T) {
 		`{"id":"f","operation":"payment.find","input":{"p":"x"}}`,
 	)), 200, "")
 	want := `{"ok":true,"problems":[],"operations":[` +
-		`{"id":"a","operation":"payment.refund","effect":"irreversible","input":{"amount":2000,"card":"***","note":"none","payment":"p1"},"input_known":true,"approvals":2,` +
+		`{"id":"a","operation":"payment.refund","effect":"irreversible","input":{"amount":2000,"card":{"number":"***"},"note":"none","payment":"p1"},"input_known":true,"approvals":2,` +
 		`"request":{"method":"POST","url":"https://api.test/refunds?card=***","headers":{"Accept":"application/json","Authorization":"Bearer env:PAY_TOKEN","Content-Type":"application/x-www-form-urlencoded","Idempotency-Key":"TRANSACTION.a","User-Agent":"makegood","X-Extra":"env:EXTRA_TOKEN"},"body":"a=2000\u0026c=***\u0026p=p1"},` +
 		`"lost_reply":["key","check","person"],"undo":""},` +
 		`{"id":"t","operation":"ticket.create","effect":"compensatable","input":{"title":"x"},"input_known":true,"approvals":0,` +
@@ -122,6 +122,15 @@ func TestPreviewAccess(t *testing.T) {
 	}
 	if strings.Contains(r.Body, "s3cret") {
 		t.Error("a credential is shown")
+	}
+}
+
+// What does not fit the schema may hold a secret in a place where it is not masked.
+func TestPreviewDoesNotRepeatWrongInput(t *testing.T) {
+	s := previewServer(t)
+	r := s.do("tok-op", "POST", "/v1/preview", ops(`{"id":"a","operation":"payment.refund","input":{"payment":"p1","amount":1,"card":["4111"]}}`))
+	if strings.Contains(r.Body, "4111") || !slices.Equal(r.problems(), []string{"invalid_input a"}) {
+		t.Error(r.Body)
 	}
 }
 

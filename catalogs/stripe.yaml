@@ -37,7 +37,7 @@ operations:
       form: { payment_intent: "${input.payment_intent}", amount: "${input.amount}", "metadata[ref]": "${input.ref}" }
     idempotency: { header: Idempotency-Key, ttl: 23h }
     # Stripe only says that such a request failed, not that nothing happened.
-    status: { 402: unknown }
+    status: { 402: unknown, 424: unknown }
     reply:
       - { equals: { "${response.status}": failed }, outcome: rejected }
       - { equals: { "${response.status}": canceled }, outcome: rejected }
@@ -51,6 +51,8 @@ operations:
         more: output.more
         match: { metadata.ref: "${input.ref}" }
         output: { id: id, status: status }
+        # Such a refund did not reach the customer, and may be from an earlier try.
+        doubt: { status: [failed, canceled] }
       found: output.id
       settle: 1h
     # 100.00 in most currencies. Set it to what an agent may refund alone.

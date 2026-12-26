@@ -24,7 +24,7 @@ operations:
     unique: "${input.payment}"
     approval_above: { input.amount: 100 }
     second_approval_above: { input.amount: 1000 }
-    sensitive: [input.card]
+    sensitive: [input.card.number]
   payment.find:
     effect: none
     input: { type: object, required: [p], properties: { p: { type: string } } }

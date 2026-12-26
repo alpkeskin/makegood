@@ -20,6 +20,9 @@ type List struct {
 	More   string            `yaml:"more" json:"more"`     // the output that says the list was cut off
 	Match  map[string]string `yaml:"match" json:"match"`   // field of an item to the value it must have
 	Output map[string]string `yaml:"output" json:"output"` // output of the checked operation to a field of the item
+	// Doubt lists values of a field with which an item that matches proves
+	// nothing, such as a payment that failed.
+	Doubt map[string][]any `yaml:"doubt" json:"doubt,omitempty"`
 }
 
 const (
@@ -58,6 +61,14 @@ func (d *Definition) validateList(target *Definition) error {
 	for name, field := range l.Output {
 		if err := itemField(field); err != nil {
 			return fmt.Errorf("output.%s: %w", name, err)
+		}
+	}
+	for field, values := range l.Doubt {
+		if err := itemField(field); err != nil {
+			return fmt.Errorf("doubt: %w", err)
+		}
+		if len(values) == 0 || slices.ContainsFunc(values, func(v any) bool { return ItemText(v) == "" }) {
+			return fmt.Errorf("doubt: %s needs a list of values, such as [failed, canceled]", field)
 		}
 	}
 	for name := range d.Output {
@@ -152,8 +163,9 @@ func itemText(v any) string {
 
 // Pick finds the item of a list check in the output of its call, and returns
 // the outputs of the checked operation. ok is false when the list does not say
-// whether the item is there: that must never look like "not there".
-func (c *Call) Pick(output json.RawMessage, saysNo func(any) bool) (found map[string]any, ok bool, why string) {
+// whether the item is there: that must never look like "not there". response is
+// what the output was read from.
+func (c *Call) Pick(output json.RawMessage, response any, saysNo func(any) bool) (found map[string]any, ok bool, why string) {
 	v, _ := decode(output)
 	out, _ := v.(map[string]any)
 	items, isList := out[strings.TrimPrefix(c.List.Items, "output.")].([]any)
@@ -165,15 +177,27 @@ func (c *Call) Pick(output json.RawMessage, saysNo func(any) bool) (found map[st
 		v, _ := lookup(path, m)
 		return v
 	}
+	same := func(have, want any) bool {
+		// Also as written: a service may keep a number as text.
+		return itemText(have) == itemText(want) || ItemText(have) != "" && ItemText(have) == ItemText(want)
+	}
+	doubt := ""
 	for _, item := range items {
 		fits := true
 		for path, want := range c.Match {
-			have := field(item, path)
-			// Also as written: a service may keep a number as text.
-			fits = fits && (itemText(have) == itemText(want) || ItemText(have) != "" && ItemText(have) == ItemText(want))
+			fits = fits && same(field(item, path), want)
 		}
 		if !fits {
 			continue
+		}
+		unsure := false
+		for path, values := range c.List.Doubt {
+			if slices.ContainsFunc(values, func(v any) bool { return same(field(item, path), v) }) {
+				unsure, doubt = true, path
+			}
+		}
+		if unsure {
+			continue // it may be an earlier one, and the one looked for comes later
 		}
 		found = map[string]any{}
 		for name, path := range c.List.Output {
@@ -184,8 +208,46 @@ func (c *Call) Pick(output json.RawMessage, saysNo func(any) bool) (found map[st
 		}
 		return found, true, ""
 	}
-	if !saysNo(out[strings.TrimPrefix(c.List.More, "output.")]) {
+	more := strings.TrimPrefix(c.List.More, "output.")
+	switch {
+	case doubt != "":
+		return nil, false, "the check found the item, but its " + doubt + " is one that leaves doubt"
+	case !saysNo(out[more]):
 		return nil, false, "the check did not find it, but the list was cut off"
+	case !answers(c.Def.Output[more], response):
+		return nil, false, "the check did not find it, and the reply does not say whether the list was cut off"
 	}
 	return nil, true, ""
+}
+
+// answers reports whether the reply has the fields that a template reads, also
+// if they are null. A place after the end of a list is an answer too: a page
+// without a last item is not full.
+func answers(template string, response any) bool {
+	paths, _ := Lookups(template)
+	return !slices.ContainsFunc(paths, func(p string) bool {
+		cur := response
+		for _, key := range strings.Split(p, ".")[1:] {
+			switch c := cur.(type) {
+			case map[string]any:
+				v, ok := c[key]
+				if !ok {
+					return true
+				}
+				cur = v
+			case []any:
+				i, err := strconv.Atoi(key)
+				if err != nil {
+					return true
+				}
+				if i >= len(c) {
+					return false
+				}
+				cur = c[i]
+			default:
+				return true
+			}
+		}
+		return false
+	})
 }
