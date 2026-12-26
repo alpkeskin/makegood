@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -135,6 +136,9 @@ func printTx(out io.Writer, tx *service.Transaction) {
 		detail("input", string(op.Input))
 		detail("output", string(op.Output))
 		detail("error", op.Error)
+		if r := op.Repeats; r != nil {
+			detail("repeats", strings.TrimSpace(r.TransactionID+"  "+string(r.State)+"  "+r.Key))
+		}
 		attempts := func(what string, list []service.Attempt) {
 			for _, a := range list {
 				kind, result := what, string(a.Outcome)

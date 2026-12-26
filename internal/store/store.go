@@ -239,6 +239,9 @@ func (s *Store) write(tx *engine.Transaction, events []engine.Event, due time.Ti
 
 func writeOperations(q dbtx, tx *engine.Transaction) error {
 	for i := range tx.Operations {
+		if err := findRepeat(q, tx, &tx.Operations[i]); err != nil {
+			return err
+		}
 		op := tx.Operations[i]
 		runs := [2][]engine.Attempt{op.Forward.Attempts, op.Undo.Attempts}
 		op.Forward.Attempts, op.Undo.Attempts = nil, nil
@@ -246,9 +249,9 @@ func writeOperations(q dbtx, tx *engine.Transaction) error {
 		if err != nil {
 			return err
 		}
-		if _, err := q.Exec(`INSERT INTO operations (transaction_id, id, position, name, state, data) VALUES (?, ?, ?, ?, ?, ?)
-			ON CONFLICT (transaction_id, id) DO UPDATE SET state = excluded.state, data = excluded.data WHERE operations.data <> excluded.data`,
-			tx.ID, op.ID, i, op.Name, op.State, string(data)); err != nil {
+		if _, err := q.Exec(`INSERT INTO operations (transaction_id, id, position, name, state, data, call_hash) VALUES (?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT (transaction_id, id) DO UPDATE SET state = excluded.state, data = excluded.data, call_hash = excluded.call_hash WHERE operations.data <> excluded.data`,
+			tx.ID, op.ID, i, op.Name, op.State, string(data), op.CallHash); err != nil {
 			return err
 		}
 		for c, attempts := range runs {
@@ -266,6 +269,30 @@ func writeOperations(q dbtx, tx *engine.Transaction) error {
 		}
 	}
 	return nil
+}
+
+// findRepeat looks once, as soon as the input is final, for earlier work of the
+// same client that did the same. In the same write as the operation, so that
+// two at the same time cannot miss each other.
+func findRepeat(q dbtx, tx *engine.Transaction, op *engine.Operation) error {
+	if op.CallHash != "" || !op.Prepared || op.Policy.Effect == engine.None {
+		return nil
+	}
+	op.CallHash = eventHash(tx.Owner, op.Name, string(engine.CanonicalJSON(op.Input)))
+	switch op.State {
+	case engine.OpPending, engine.OpAwaitingApproval, engine.OpRunning:
+	default:
+		return nil // accepted before version 5, and what looks the same may be younger
+	}
+	r := engine.Repeat{}
+	err := q.QueryRow(`SELECT o.transaction_id, t.key, o.id, o.state FROM operations AS o JOIN transactions AS t ON t.id = o.transaction_id
+		WHERE o.call_hash = ? AND o.call_hash <> '' AND o.transaction_id <> ? AND o.state NOT IN ('FAILED', 'SKIPPED')
+		ORDER BY o.transaction_id DESC, o.position DESC LIMIT 1`, op.CallHash, tx.ID).Scan(&r.TransactionID, &r.Key, &r.OperationID, &r.State)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	op.Repeats = &r
+	return err
 }
 
 func writeUnique(q dbtx, tx *engine.Transaction) error {

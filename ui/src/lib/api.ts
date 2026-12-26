@@ -57,6 +57,13 @@ export type Operation = {
   output?: unknown
   error?: string
   kept?: boolean
+  /** Earlier work of the same client that did the same. */
+  repeats?: {
+    transaction_id: string
+    key?: string
+    operation_id: string
+    state: OpState
+  }
   attempts?: Attempt[]
   compensation_attempts?: Attempt[]
   decisions?: OpDecision[]

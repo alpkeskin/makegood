@@ -1,6 +1,7 @@
 import { CircleAlert, CirclePause, CircleX, ShieldCheck } from "lucide-react"
 import { Avatar } from "@/components/avatar"
 import { OpButton, TxButton } from "@/components/decide"
+import { Repeats } from "@/components/repeats"
 import { Values } from "@/components/values"
 import type { Operation } from "@/lib/api"
 import { visible } from "@/lib/text"
@@ -47,6 +48,11 @@ export function WaitingItem({
       {op && (
         <div className="border-t empty:hidden">
           <Values of={op.input} large />
+        </div>
+      )}
+      {op?.repeats && (
+        <div className="border-t px-5 py-3">
+          <Repeats of={op.repeats} />
         </div>
       )}
       {op?.error && (

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -550,5 +551,26 @@ func TestDecisionsAreForOperators(t *testing.T) {
 	}
 	if r := s.do("tok-b", "GET", path+"&client=agent-a", ""); r.get("transactions.0") != nil {
 		t.Errorf("an agent reached another: %s", r.Body)
+	}
+}
+
+func TestRepeatedWorkIsMarkedButRuns(t *testing.T) {
+	s := newServer(t)
+	body := `{"key":"%s","operations":[{"id":"a","operation":"ticket.create","input":{"title":"late"}}]}`
+	first := s.begin("tok-a", fmt.Sprintf(body, "monday"))
+	s.until(first, engine.Completed)
+	second := s.begin("tok-a", fmt.Sprintf(body, "tuesday"))
+	r := s.until(second, engine.Completed)
+	for path, want := range map[string]any{"transaction_id": first, "key": "monday", "operation_id": "a", "state": "SUCCEEDED"} {
+		if got := r.get("operations.0.repeats." + path); got != want {
+			t.Errorf("%s is %v, want %v", path, got, want)
+		}
+	}
+	if g, _ := r.get("operations.0.guidance").(string); !strings.Contains(g, first) {
+		t.Errorf("the agent is not told: %q", g)
+	}
+	other := s.begin("tok-b", fmt.Sprintf(body, "monday"))
+	if r := s.until(other, engine.Completed); r.get("operations.0.repeats") != nil {
+		t.Errorf("shows another client's work: %s", r.Body)
 	}
 }

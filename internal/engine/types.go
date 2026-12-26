@@ -148,6 +148,17 @@ type Operation struct {
 	FinishedAt    time.Time       `json:"finished_at,omitzero"`
 	Forward       Run             `json:"forward"`
 	Undo          Run             `json:"undo"`
+	CallHash      string          `json:"call_hash,omitempty"` // owned by the store
+	Repeats       *Repeat         `json:"repeats,omitempty"`   // set by the store
+}
+
+// Repeat is earlier work of the same client that did the same. It never
+// changes what happens: a daily task looks like this too.
+type Repeat struct {
+	TransactionID string  `json:"transaction_id"`
+	Key           string  `json:"key,omitempty"`
+	OperationID   string  `json:"operation_id"`
+	State         OpState `json:"state"` // when it was noticed
 }
 
 // HoldsUnique reports whether the operation still blocks others from using its
