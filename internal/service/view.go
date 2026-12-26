@@ -140,7 +140,7 @@ func viewAttempts(in []engine.Attempt) []Attempt {
 func guidance(op *engine.Operation) string {
 	g := stateGuidance(op)
 	if r := op.Repeats; r != nil {
-		g = strings.TrimSpace(g + " This client already did the same in transaction " + r.TransactionID + ". If you did not mean to do it again, say so.")
+		g = strings.TrimSpace(g + " This client already asked for the same in transaction " + r.TransactionID + ", where it was " + string(r.State) + ". If you did not mean to do it again, say so.")
 	}
 	return g
 }
