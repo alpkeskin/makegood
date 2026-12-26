@@ -295,6 +295,15 @@ func findRepeat(q dbtx, tx *engine.Transaction, op *engine.Operation) error {
 	return err
 }
 
+// UniqueHolder returns the operation that holds a unique value, or nothing.
+func (s *Store) UniqueHolder(name, value string) (txID, opID string, err error) {
+	err = s.db.QueryRow(`SELECT transaction_id, operation_id FROM unique_values WHERE name = ? AND value = ?`, name, value).Scan(&txID, &opID)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return txID, opID, err
+}
+
 func writeUnique(q dbtx, tx *engine.Transaction) error {
 	for i := range tx.Operations {
 		if op := &tx.Operations[i]; op.UniqueValue != "" && !op.HoldsUnique() {

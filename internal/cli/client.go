@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -204,6 +205,74 @@ func (r remote) events(out io.Writer, id string, asJSON bool) error {
 		return errors.New("the history does not match its hashes; someone or something changed it")
 	}
 	return nil
+}
+
+// preview fails when the operation would be refused, so that a script notices.
+func (r remote) preview(out io.Writer, operation, input, client string, asJSON bool) error {
+	body := map[string]any{"client": client, "operations": []service.OperationRequest{{Operation: operation, Input: json.RawMessage(input)}}}
+	var p service.Preview
+	if err := r.do("POST", "/v1/preview", body, &p); err != nil {
+		return err
+	}
+	if asJSON {
+		if err := printJSON(out, p); err != nil {
+			return err
+		}
+	} else {
+		printPreview(out, &p)
+	}
+	if !p.OK {
+		return errors.New("this would be refused")
+	}
+	return nil
+}
+
+func printPreview(out io.Writer, p *service.Preview) {
+	line := func(name, value string) {
+		if value != "" {
+			fmt.Fprintf(out, "  %-10s %s\n", name, service.Clean(value))
+		}
+	}
+	for _, op := range p.Operations {
+		fmt.Fprintf(out, "%s  %s\n", op.Operation, op.Effect)
+		line("input", string(op.Input))
+		if r := op.Request; r != nil {
+			line("request", strings.TrimSpace(r.Method+" "+r.URL))
+			for _, k := range slices.Sorted(maps.Keys(r.Headers)) {
+				line("", k+": "+r.Headers[k])
+			}
+			if r.Tool != "" {
+				line("tool", r.Tool+" on "+r.Server)
+			}
+			for _, v := range []any{r.Body, r.Arguments} {
+				if s, ok := v.(string); ok {
+					line("body", s)
+				} else if v != nil {
+					b, _ := json.Marshal(v)
+					line("body", string(b))
+				}
+			}
+		}
+		if op.Approvals != nil {
+			line("approval", map[int]string{0: "not needed", 1: "one person"}[*op.Approvals])
+			if *op.Approvals > 1 {
+				line("approval", fmt.Sprintf("%d people", *op.Approvals))
+			}
+		}
+		words := map[string]string{"key": "send again with the same key", "repeat": "send again", "check": "look for it at the service", "person": "ask a person"}
+		var steps []string
+		for _, s := range op.LostReply {
+			steps = append(steps, words[s])
+		}
+		line("lost reply", strings.Join(steps, ", then "))
+		line("undo", cmp.Or(op.Undo, "not possible"))
+	}
+	for _, e := range p.Problems {
+		line("problem", e.Code+": "+e.Message)
+	}
+	if p.OK {
+		fmt.Fprintln(out, "Nothing stands in the way now. Nothing was sent.")
+	}
 }
 
 // act sends a decision and shows where the transaction stands.

@@ -207,6 +207,15 @@ func secretFields(tx *engine.Transaction, template any, at []string) (out [][]st
 // CheckReferences validates the templates in the inputs of a submitted
 // transaction, before anything runs.
 func CheckReferences(ops []engine.Operation) error {
+	if errs := References(ops); len(errs) > 0 {
+		return errs[0]
+	}
+	return nil
+}
+
+// References is CheckReferences with one error for every operation that has one.
+// Operations without a definition are left out.
+func References(ops []engine.Operation) (errs []error) {
 	byID := map[string]*engine.Operation{}
 	for i := range ops {
 		byID[ops[i].ID] = &ops[i]
@@ -224,11 +233,7 @@ func CheckReferences(ops []engine.Operation) error {
 			return dependsOn(byID[d], id, seen)
 		})
 	}
-	for i := range ops {
-		op := &ops[i]
-		if !HasTemplates(op.Input) {
-			continue
-		}
+	check := func(op *engine.Operation) error {
 		bad := func(format string, a ...any) error {
 			return &engine.Error{Code: "invalid_input", Message: "operation " + op.ID + ": " + fmt.Sprintf(format, a...), OperationID: op.ID}
 		}
@@ -251,7 +256,7 @@ func CheckReferences(ops []engine.Operation) error {
 			if !dependsOn(op, part[1], map[string]bool{}) {
 				return bad("${%s} needs %s in depends_on", p, part[1])
 			}
-			if from := byID[part[1]]; from != nil {
+			if from := byID[part[1]]; from != nil && from.Definition != nil {
 				s, err := read(from)
 				if err != nil {
 					return err
@@ -261,8 +266,17 @@ func CheckReferences(ops []engine.Operation) error {
 				}
 			}
 		}
+		return nil
 	}
-	return nil
+	for i := range ops {
+		if ops[i].Definition == nil || !HasTemplates(ops[i].Input) {
+			continue
+		}
+		if err := check(&ops[i]); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errs
 }
 
 // Call is one request, ready for the executor.
@@ -395,7 +409,32 @@ func Masked(op *engine.Operation) (input, output json.RawMessage) {
 	if err != nil {
 		return nil, nil
 	}
-	return mask(op.Input, append(under("input.", s.Main.Sensitive), op.MaskedInput...)), mask(op.Output, under("output.", s.Main.Sensitive))
+	return mask(op.Input, append(under("input.", s.Main.Sensitive), op.MaskedInput...), stars), mask(op.Output, under("output.", s.Main.Sensitive), stars)
+}
+
+func stars(any) any { return "***" }
+
+// Shown is a call whose sensitive input is hidden, to show the request. Only the
+// values are: a template may need the fields inside.
+func Shown(c Call) Call {
+	var each func(v any) any
+	each = func(v any) any {
+		switch v := v.(type) {
+		case map[string]any:
+			for k := range v {
+				v[k] = each(v[k])
+			}
+			return v
+		case []any:
+			for i := range v {
+				v[i] = each(v[i])
+			}
+			return v
+		}
+		return "***"
+	}
+	c.Input = mask(c.Input, under("input.", c.Def.Sensitive), each)
+	return c
 }
 
 func under(prefix string, paths []string) (out [][]string) {
@@ -407,7 +446,7 @@ func under(prefix string, paths []string) (out [][]string) {
 	return out
 }
 
-func mask(raw json.RawMessage, paths [][]string) json.RawMessage {
+func mask(raw json.RawMessage, paths [][]string, by func(any) any) json.RawMessage {
 	if len(paths) == 0 {
 		return raw
 	}
@@ -416,19 +455,19 @@ func mask(raw json.RawMessage, paths [][]string) json.RawMessage {
 		return raw
 	}
 	for _, p := range paths {
-		hide(v, p)
+		hide(v, p, by)
 	}
 	out, _ := json.Marshal(v)
 	return out
 }
 
-func hide(v any, path []string) {
+func hide(v any, path []string, by func(any) any) {
 	if len(path) == 0 {
 		return // saved by an earlier version for an input that was not an object, and never filled in
 	}
 	if list, ok := v.([]any); ok {
 		for _, x := range list {
-			hide(x, path)
+			hide(x, path, by)
 		}
 		return
 	}
@@ -438,9 +477,9 @@ func hide(v any, path []string) {
 	}
 	if child, ok := m[path[0]]; ok {
 		if len(path) == 1 {
-			m[path[0]] = "***"
+			m[path[0]] = by(child)
 		} else {
-			hide(child, path[1:])
+			hide(child, path[1:], by)
 		}
 	}
 }

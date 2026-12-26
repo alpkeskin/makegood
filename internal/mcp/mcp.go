@@ -112,12 +112,40 @@ func newServer(svc *service.Service, who service.Identity, version string, log *
 		Annotations: &sdk.ToolAnnotations{IdempotentHint: true}, InputSchema: onlyID,
 	}, func(_ context.Context, a byID) (any, error) { return svc.Cancel(who, a.TransactionID) })
 
+	var names []string
 	for _, name := range svc.Catalog().Names() {
 		if !svc.Catalog().Hidden(name) && (who.Role != service.Agent || who.Runs(name)) {
 			addOperation(s, svc, who, name)
+			names = append(names, name)
 		}
 	}
+	if len(names) > 0 {
+		addPreview(s, svc, who, names)
+	}
 	return s.Server
+}
+
+func addPreview(s server, svc *service.Service, who service.Identity, names []string) {
+	add(s, &sdk.Tool{Name: "makegood_preview",
+		Description: "Ask what an operation would do now, without doing it: whether it would be refused and why, how many people would have to approve it, and whether it can be undone. It needs no transaction. The answer can change before you run the operation.",
+		Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true},
+		InputSchema: object([]string{"operation", "input"}, map[string]any{
+			"operation": map[string]any{"type": "string", "enum": names},
+			"input":     map[string]any{"type": "object", "description": "The same input that the tool of this operation takes."}}),
+	}, func(_ context.Context, a struct {
+		Operation string          `json:"operation"`
+		Input     json.RawMessage `json:"input"`
+	}) (any, error) {
+		p, err := svc.Preview(who, service.PreviewRequest{BeginRequest: service.BeginRequest{
+			Operations: []service.OperationRequest{{Operation: a.Operation, Input: a.Input}}}})
+		if err != nil {
+			return nil, err
+		}
+		for i := range p.Operations {
+			p.Operations[i].Request = nil // an agent has no use for it, whatever its token
+		}
+		return p, nil
+	})
 }
 
 func addOperation(s server, svc *service.Service, who service.Identity, name string) {

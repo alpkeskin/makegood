@@ -53,7 +53,9 @@ func setup(t *testing.T, reply engine.Result, limits ...engine.Limit) func(token
 	auth := service.NewAuth(map[string]service.Identity{"a": {Name: "agent-a", Role: service.Agent}, "b": {Name: "agent-b", Role: service.Agent}, "op": {Name: "ops", Role: service.Operator},
 		"v": {Name: "eve", Role: service.Viewer},
 		"t": {Name: "ticker", Role: service.Agent, Operations: []string{"ticket.*"}}}, nil, log)
-	h := httptest.NewServer(auth.Require(New(service.New(st, run, c, time.Now), "test", log)))
+	svc := service.New(st, run, c, time.Now)
+	svc.Limits = run.Limits
+	h := httptest.NewServer(auth.Require(New(svc, "test", log)))
 	t.Cleanup(func() { h.Close(); cancel(); <-done; st.Close() })
 	return func(token string) (*sdk.ClientSession, error) {
 		client := sdk.NewClient(&sdk.Implementation{Name: "test", Version: "1"}, nil)
@@ -192,7 +194,7 @@ func checkFullToolList(t *testing.T, connect func(string) (*sdk.ClientSession, e
 	}
 	slices.Sort(names)
 	// Even an operator token gets no tool for decisions that belong to people.
-	want := []string{"makegood_begin", "makegood_commit", "makegood_rollback", "makegood_status", "payment_refund", "ticket_create"}
+	want := []string{"makegood_begin", "makegood_commit", "makegood_preview", "makegood_rollback", "makegood_status", "payment_refund", "ticket_create"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("%s: %v", token, names)
 	}
@@ -212,7 +214,7 @@ func TestToolListIsLimited(t *testing.T) {
 		names = append(names, tool.Name)
 	}
 	slices.Sort(names)
-	want := []string{"makegood_begin", "makegood_commit", "makegood_rollback", "makegood_status", "ticket_create"}
+	want := []string{"makegood_begin", "makegood_commit", "makegood_preview", "makegood_rollback", "makegood_status", "ticket_create"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("%v", names)
 	}
@@ -258,4 +260,25 @@ func TestBeginSaysWhenTheTransactionAlreadyExisted(t *testing.T) {
 	tx, _, _ = call(t, s, "makegood_begin", map[string]any{"key": "gone"})
 	call(t, s, "makegood_rollback", map[string]any{"transaction_id": tx["id"]})
 	again("gone", "CANCELLED", "new key")
+}
+
+func TestPreviewTool(t *testing.T) {
+	connect := setup(t, worked, engine.Limit{Operations: []string{"payment.*"}, Sum: map[string]float64{"input.amount": 500}})
+	args := func(amount int) map[string]any {
+		return map[string]any{"operation": "payment.refund", "input": map[string]any{"payment": "p1", "amount": amount}}
+	}
+	for _, token := range []string{"a", "op"} {
+		s, err := connect(token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, text, failed := call(t, s, "makegood_preview", args(200))
+		if failed || v["ok"] != true || !strings.Contains(text, `"approvals":1`) || strings.Contains(text, "api.test") {
+			t.Errorf("%s: %s", token, text)
+		}
+	}
+	s, _ := connect("a")
+	if v, text, failed := call(t, s, "makegood_preview", args(900)); failed || v["ok"] != false || !strings.Contains(text, "limit_reached") {
+		t.Error(text)
+	}
 }

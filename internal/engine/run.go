@@ -85,6 +85,25 @@ func (r *Run) next(p Policy, stopping bool, now time.Time) (stepKind, time.Time)
 	return stepStuck, time.Time{}
 }
 
+// LostReply lists, in order, what is tried when a request got no usable reply.
+// It follows next: key and repeat send again, check looks, and person waits.
+func (p Policy) LostReply() (out []string) {
+	if p.Retry.MaxAttempts > 1 {
+		if p.Idempotent {
+			out = append(out, "key")
+		} else if p.SafeToRepeat {
+			out = append(out, "repeat")
+		}
+	}
+	if p.Effect == None {
+		return out // nothing is in doubt, so it fails in the end
+	}
+	if p.HasCheck {
+		out = append(out, "check")
+	}
+	return append(out, "person")
+}
+
 // checksLeft counts failed checks in a row. Checks that answered do not count.
 func (r *Run) checksLeft(p Policy) bool { return r.failedChecks() < p.CheckRetry.MaxAttempts }
 
