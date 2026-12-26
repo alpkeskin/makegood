@@ -1,0 +1,112 @@
+# Messages in Slack channels.
+#
+# Make an app for your own workspace with the bot scopes chat:write and
+# channels:history (groups:history for private channels), invite it to the
+# channels that agents may write in, and set SLACK_BOT_TOKEN. The token and the
+# invitations are what limit an agent.
+#
+# Slack has no idempotency keys. Every message carries a reference in its
+# metadata, which people do not see in the channel, and a lost reply is settled
+# by looking for that reference. Everyone in the workspace can read metadata
+# through an app, so a reference must not be a secret.
+#
+# - The check reads the 200 newest messages around the time of the request. If
+#   there were more, it cannot tell, and a person decides.
+# - Do not declare a schema for the event type makegood_message in an app: Slack
+#   posts a message whose metadata does not fit without it, and the check would
+#   not find it.
+# - An app that is distributed to other workspaces outside the Slack Marketplace
+#   gets only 15 messages, once a minute. This is for an app of your own.
+# - Replies in threads are not in a channel's history, so they are not offered.
+#
+# Undo deletes the message. People may have read it before.
+#
+# Written from Slack's documentation, read on 2026-12-26, and tested only with a
+# stand-in. Not tried: whether Slack takes the metadata with a bot token. Its
+# examples do so, but one of its error messages asks for an app-level token.
+# Send one message and look for it with conversations.history before you rely on it.
+operations:
+  slack.message.post:
+    description: Post a message in a Slack channel.
+    effect: compensatable
+    input:
+      type: object
+      additionalProperties: false
+      required: [channel, ref, text]
+      properties:
+        channel: { type: string, pattern: "^[CGD][A-Z0-9]+$", description: "The channel's ID, such as C0123456789, not its name" }
+        ref: { type: string, pattern: "^[A-Za-z0-9._:-]{1,100}$", description: "Names this one message and no other, such as order-812-shipped. Use the same one if you have to ask again" }
+        text: { type: string, minLength: 1, maxLength: 4000 }
+    request:
+      method: POST
+      url: https://slack.com/api/chat.postMessage
+      bearer: env:SLACK_BOT_TOKEN
+      json:
+        channel: "${input.channel}"
+        text: "${input.text}"
+        metadata: { event_type: makegood_message, event_payload: { ref: "${input.ref}" } }
+    # Slack answers 200 with "ok": false. These errors mean that nothing was
+    # posted. After any other, also one that Slack adds later, the check decides.
+    reply:
+      - { equals: { "${response.error}": channel_not_found }, outcome: rejected }
+      - { equals: { "${response.error}": not_in_channel }, outcome: rejected }
+      - { equals: { "${response.error}": is_archived }, outcome: rejected }
+      - { equals: { "${response.error}": msg_too_long }, outcome: rejected }
+      - { equals: { "${response.error}": no_text }, outcome: rejected }
+      - { equals: { "${response.error}": invalid_auth }, outcome: rejected }
+      - { equals: { "${response.error}": not_authed }, outcome: rejected }
+      - { equals: { "${response.error}": token_revoked }, outcome: rejected }
+      - { equals: { "${response.error}": missing_scope }, outcome: rejected }
+      - { equals: { "${response.error}": metadata_must_be_sent_from_app }, outcome: rejected }
+      - { equals: { "${response.error}": ratelimited }, outcome: not_applied }
+      - { absent: ["${response.ok}"], outcome: unknown }
+    output: { ts: "${response.ts}" }
+    unique: "${input.channel} ${input.ref}"
+    check:
+      operation: slack.message.list
+      input: { channel: "${input.channel}", after: "${sent.after}", before: "${sent.before}" }
+      list:
+        items: output.messages
+        more: output.more
+        match: { metadata.event_payload.ref: "${input.ref}" }
+        output: { ts: ts }
+      found: output.ts
+      settle: 1m
+    compensate: { operation: slack.message.delete, input: { channel: "${input.channel}", ts: "${output.ts}" } }
+
+  slack.message.list:
+    description: Read the messages of a Slack channel in a span of time.
+    effect: none
+    input:
+      type: object
+      additionalProperties: false
+      required: [channel, after, before]
+      properties: { channel: { type: string }, after: { type: integer }, before: { type: integer } }
+    request:
+      method: GET
+      url: "https://slack.com/api/conversations.history?channel=${input.channel}&oldest=${input.after}.000000&latest=${input.before}.000000&limit=200&include_all_metadata=true"
+      bearer: env:SLACK_BOT_TOKEN
+    reply: [{ absent: ["${response.ok}"], outcome: unknown }]
+    output: { messages: "${response.messages}", more: "${response.has_more}" }
+
+  slack.message.delete:
+    description: Delete a message that this app posted.
+    effect: irreversible
+    # Deleting again answers message_not_found. That can also mean a wrong
+    # channel, so it is not taken as proof, and a person has a look.
+    safe_to_repeat: true
+    input:
+      type: object
+      additionalProperties: false
+      required: [channel, ts]
+      properties: { channel: { type: string }, ts: { type: string } }
+    request:
+      method: POST
+      url: https://slack.com/api/chat.delete
+      bearer: env:SLACK_BOT_TOKEN
+      json: { channel: "${input.channel}", ts: "${input.ts}" }
+    reply:
+      - { equals: { "${response.error}": cant_delete_message }, outcome: rejected }
+      - { equals: { "${response.error}": ratelimited }, outcome: not_applied }
+      - { absent: ["${response.ok}"], outcome: unknown }
+    output: { ts: "${response.ts}" }

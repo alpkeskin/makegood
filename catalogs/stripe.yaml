@@ -1,0 +1,71 @@
+# Refunds with Stripe.
+#
+# Set STRIPE_SECRET_KEY to a restricted key that may write refunds and nothing
+# else.
+#
+# A lost reply is settled in two ways. First makegood sends the same request
+# with the same idempotency key, which Stripe answers from memory. Stripe also
+# remembers a failure of its own (HTTP 500) and repeats it for that key, so the
+# second way is to look for the reference in the refunds of the payment.
+#
+# - Stripe keeps keys for at least 24 hours. ttl stays below that.
+# - settle is an hour, because Stripe asks to treat a 500 as open until it is
+#   resolved. A refund that is there is found at once. Only "there is none" waits.
+# - A refund can be pending or requires_action and fail days later. Look at the
+#   output status; makegood does not follow it.
+# - A refund cannot be undone, so it has no compensation. Put it last in a
+#   transaction.
+#
+# Written from Stripe's documentation, read on 2026-12-26, and tested only with a
+# stand-in. Try it with a key for Stripe's test mode before you use a live one.
+operations:
+  stripe.refund.create:
+    description: Refund a Stripe payment, in full or in part. The money cannot be taken back.
+    effect: irreversible
+    input:
+      type: object
+      additionalProperties: false
+      required: [payment_intent, amount, ref]
+      properties:
+        payment_intent: { type: string, pattern: "^pi_[A-Za-z0-9_]+$" }
+        amount: { type: integer, minimum: 1, description: "In the smallest unit of the currency, such as cents" }
+        ref: { type: string, pattern: "^[A-Za-z0-9._:-]{1,100}$", description: "Names this one refund and no other, such as ticket-812. Use the same one if you have to ask again" }
+    request:
+      method: POST
+      url: https://api.stripe.com/v1/refunds
+      bearer: env:STRIPE_SECRET_KEY
+      form: { payment_intent: "${input.payment_intent}", amount: "${input.amount}", "metadata[ref]": "${input.ref}" }
+    idempotency: { header: Idempotency-Key, ttl: 23h }
+    # Stripe only says that such a request failed, not that nothing happened.
+    status: { 402: unknown }
+    reply:
+      - { equals: { "${response.status}": failed }, outcome: rejected }
+      - { equals: { "${response.status}": canceled }, outcome: rejected }
+    output: { id: "${response.id}", status: "${response.status}" }
+    unique: "${input.payment_intent} ${input.ref}"
+    check:
+      operation: stripe.refund.list
+      input: { payment_intent: "${input.payment_intent}" }
+      list:
+        items: output.refunds
+        more: output.more
+        match: { metadata.ref: "${input.ref}" }
+        output: { id: id, status: status }
+      found: output.id
+      settle: 1h
+    # 100.00 in most currencies. Set it to what an agent may refund alone.
+    approval_above: { input.amount: 10000 }
+
+  stripe.refund.list:
+    description: List the refunds of a Stripe payment.
+    effect: none
+    input:
+      type: object
+      additionalProperties: false
+      required: [payment_intent]
+      properties: { payment_intent: { type: string } }
+    request:
+      method: GET
+      url: "https://api.stripe.com/v1/refunds?payment_intent=${input.payment_intent}&limit=100"
+      bearer: env:STRIPE_SECRET_KEY
+    output: { refunds: "${response.data}", more: "${response.has_more}" }
