@@ -56,6 +56,15 @@ In an interactive transaction the agent sees the failure and decides. It cannot 
 - If one fails, the others still run. Set `on_compensation_failure: stop` to stop instead.
 - A failed or missing compensation always ends in `REQUIRES_ATTENTION`, never in `COMPENSATED`.
 
+## Preview
+
+`makegood preview`, `POST /v1/preview` and the tool `makegood_preview` say what a request would do, without doing it: everything that stands in its way, how many people have to approve it, what would be sent, what would happen after a lost reply, and what undoes it.
+
+- It makes no call, not even a check, and saves nothing.
+- **It is no promise.** Limits, stops and `unique` values can change before the real request, and the service can still refuse.
+- What depends on the result of an earlier step is not known yet, and is left out.
+- Only those who see everything see the request. Credentials appear by name, such as `env:PAY_TOKEN`, and `sensitive` fields as `***`.
+
 ## Limits
 
 An agent can have [daily limits](self-hosting.md#daily-limits): on how often it runs some operations, on a sum of amounts from their input, or both.
@@ -117,7 +126,13 @@ Operators and admins can do this, also on the **Agents** page of the web UI or t
 - The same operation with the same input under a new ID is refused, with the earlier result attached, unless `allow_repeat` is set.
 - `unique` in the catalog allows one live or successful run per value across all transactions. A second one is refused with `unique_conflict`. If the earlier one is in a transaction that the client may see, the error has that transaction's ID and key, and the operation with its result. If the value becomes known only while a submitted transaction runs, because it comes from an earlier step, the operation fails instead, without these details.
 
-**A forgotten key is a new task.** An agent that lost its context may choose another `key` for the same work. Without `unique`, makegood runs it again and says nothing, and [sweep](#sweep) does not report it either, because both results are in makegood's records. So take the key from something that outlives the agent, such as a ticket number, and set `unique` on operations that must not happen twice for the same target. After the first run was compensated, its value is free again and a repeat runs without a warning.
+**A forgotten key is a new task.** An agent that lost its context may choose another `key` for the same work. Without `unique`, makegood runs it again, and [sweep](#sweep) does not report it, because both results are in makegood's records. It does [say so](#repeats). So take the key from something that outlives the agent, such as a ticket number, and set `unique` on operations that must not happen twice for the same target. After the first run was compensated, its value is free again and a repeat runs.
+
+### Repeats
+
+When an operation has the same input as earlier work of the same client in another transaction, it is marked with `repeats`: which transaction that was, its key, and how it stood. People see it where they approve, the agent gets it as guidance, and `makegood show` prints it.
+
+It never refuses or delays anything: a daily task with the same input is normal. Use `unique` to refuse. Earlier work that failed or never ran does not count, nor does work from before version 0.5, or work whose details were [removed](self-hosting.md#removing-old-details). Repeats of other clients are not mentioned.
 
 ## Transaction states
 
@@ -147,7 +162,7 @@ makegood settles its own attempts. Sweep looks for what slipped past that, by co
 | Unknown | The service lists it, but makegood has no record of it | undo it, or ignore it |
 | Duplicate | The service has another one for the same request | undo it, or ignore it |
 
-The first two need only a `check`. Unknown needs an [`inventory`](catalog.md#inventory) in the catalog. Duplicates are found by the check when it returns another ID, or by an inventory with `match`.
+The first two need only a `check`. Unknown needs an [`inventory`](catalog.md#inventory) in the catalog. Duplicates are found by the check when it returns another ID, or by an inventory with `match`. The finding says which of the two it was.
 
 - **Sweep changes nothing at a service.** It only looks. When a person chooses undo, makegood runs the compensation in a transaction of its own, by the client `sweep`, with the same guarantees as other work. Undo is offered only when the compensation needs nothing but the ID.
 - Something that was just made is left alone until `settle` has passed. What the inventory turns up is reported only when two runs at least `settle` apart have seen it.

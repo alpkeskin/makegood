@@ -330,4 +330,4 @@ Stop, replace the program, start. Until version 1.0, read the release notes firs
 
 Make a backup before. A newer version may change the database when it starts, and the older one then refuses to open it.
 
-Version 0.4 changes the database at its first start, on SQLite and on Postgres. After that, the only way back to 0.3 is the backup.
+Versions 0.4 and 0.5 change the database at their first start, on SQLite and on Postgres. After that, the only way back is the backup. You can go from 0.3 to 0.5 directly.

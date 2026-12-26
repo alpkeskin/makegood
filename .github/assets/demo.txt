@@ -1,0 +1,21 @@
+An agent refunds payment pay_42. The program dies at the worst moment: the
+payment service has made the refund, but nobody has seen its reply yet.
+
+With makegood
+  The refund was made. makegood was killed before it could see the reply.
+  makegood is back. It does not know what happened, so it asks instead of
+  sending the refund again.
+
+    tx_01a2b1a4a958fd68173dce2ffd18  COMPLETED
+    
+      refund  payment.refund  SUCCEEDED
+        2026-12-26 12:18:08  attempt                18ms  unknown: makegood stopped during the attempt
+        2026-12-26 12:18:08  attempt check           6ms  found
+
+  Refunds made with makegood: 1
+
+With a plain retry
+  The refund was made, but the reply was lost. The agent tries again.
+  Refunds made with a plain retry: 2
+
+Try it with your own API: makegood init

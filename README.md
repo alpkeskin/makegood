@@ -7,7 +7,7 @@
 
 <p align="center">
   <b>Finish what your AI agent started, or undo it.</b><br>
-  An open-source server between AI agents and the systems they change.
+  The reliability layer for actions AI agents take in other systems.
 </p>
 
 <p align="center">
@@ -15,6 +15,7 @@
   <a href="docs/concepts.md">Concepts</a> ·
   <a href="docs/catalog.md">Catalog</a> ·
   <a href="docs/guarantees.md">Guarantees</a> ·
+  <a href="docs/comparison.md">Comparison</a> ·
   <a href="examples/README.md">Examples</a>
 </p>
 
@@ -26,36 +27,18 @@
 
 <br>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/hero-dark.svg">
-  <img alt="Agents reach your APIs through makegood. A new server whose reply was lost is looked up, found, and not created twice." src=".github/assets/hero-light.svg" width="100%">
-</picture>
+```sh
+docker run --rm ghcr.io/alpkeskin/makegood demo
+```
 
-Agents do more than answer. They create servers, send e-mails, update records and refund payments. These actions are real, they often belong together, and any of them can stop halfway.
-
-makegood runs them as one transaction. It writes every action down before it happens, finishes or undoes the work when the agent is gone, and never blindly repeats an action whose outcome is unknown.
-
-## See it work
-
-An agent wants a server with 128 GB, which needs a person. Alice approves it. The server is created, but pointing the domain at it fails, so makegood deletes the server again and the e-mail is never sent:
+Or with [Go](https://go.dev/dl/) 1.26 or newer: `go install github.com/alpkeskin/makegood/cmd/makegood@latest`, then `makegood demo`. It needs no account and no configuration.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/ui-dark.gif">
-  <img alt="Recording of the web page. Alice opens the task launch-analytics and approves server.create. The server is created, domain.point fails, the server is deleted again, and email.send never runs. The transaction ends as undone." src=".github/assets/ui-light.gif" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/demo-dark.svg">
+  <img alt="Output of makegood demo. A refund is made and makegood is killed before the reply. It comes back, looks for the refund and finds it. Refunds made with makegood: 1. Refunds made with a plain retry: 2." src=".github/assets/demo-light.svg" width="100%">
 </picture>
 
-<sub>The real web page, recorded with practice services in place of a cloud provider.</sub>
-
-## Where it helps
-
-makegood works with any HTTP API or MCP server you describe to it. Some examples:
-
-| Your agent works in | It does | Then this happens | With makegood |
-|---|---|---|---|
-| **Infrastructure** | Creates a server, then points a domain at it | The agent crashes in between | The server is deleted again, not left running and billed |
-| **Sales** | Adds a contact, then sends a welcome e-mail | The agent loses its context and starts over | The same task key leads back to its earlier work, and nothing is sent twice |
-| **Orders** | Reserves stock, then books a courier | The courier refuses the address | The stock is released |
-| **Support** | Opens a ticket, then refunds a payment | The reply to the refund is lost | The refund is looked up, not made again |
+<sub>The output of a real run, shortened, and slowed down so that you can read it. The demo really kills makegood in the middle of a refund, starts it again and counts the refunds.</sub>
 
 ## Why a retry is not enough
 
@@ -66,39 +49,40 @@ A request goes out, the other system does the work, and the connection drops bef
   <img alt="A plain retry after a lost reply makes two refunds. makegood writes the refund down first, looks it up after the lost reply, and ends with one." src=".github/assets/retry-light.svg" width="100%">
 </picture>
 
-## Try it
+makegood sits between your agents and the systems they change. It writes every action down before it happens, never blindly repeats one whose outcome is unknown, and finishes or undoes the work when the agent is gone.
 
-With [Go](https://go.dev/dl/) 1.26 or newer:
+## Where it helps
 
-```sh
-go install github.com/alpkeskin/makegood/cmd/makegood@latest
-makegood demo
-```
+Refunds and messages that go out twice, servers that nobody deletes, work that stops halfway. makegood works with any HTTP API or MCP server you describe to it:
 
-Or without Go: `docker run --rm ghcr.io/alpkeskin/makegood demo`.
+| Your agent works in | It does | Then this happens | With makegood |
+|---|---|---|---|
+| **Infrastructure** | Creates a server, then points a domain at it | The agent crashes in between | The server is deleted again, not left running and billed |
+| **Sales** | Adds a contact, then sends a welcome e-mail | The agent loses its context and starts over | The same task key leads back to its earlier work, and nothing is sent twice |
+| **Orders** | Reserves stock, then books a courier | The courier refuses the address | The stock is released |
+| **Support** | Opens a ticket, then refunds a payment | The reply to the refund is lost | The refund is looked up, not made again |
 
-The demo really kills makegood in the middle of that refund, starts it again and counts the refunds: one with makegood, two with a plain retry. It needs no account and no configuration.
+## How it fits in
 
-<details>
-<summary>What the demo prints</summary>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/hero-dark.svg">
+  <img alt="Agents reach your APIs through makegood. A new server whose reply was lost is looked up, found, and not created twice." src=".github/assets/hero-light.svg" width="100%">
+</picture>
 
-```text
-With makegood
-  The refund was made. makegood was killed before it could see the reply.
-  makegood is back. It does not know what happened, so it asks instead of
-  sending the refund again.
-  ...
-        attempt                17ms  unknown: makegood stopped during the attempt
-        attempt check           6ms  found
+Agents create servers, send e-mails, update records and refund payments. These actions are real, they often belong together, and any of them can stop halfway. makegood runs them as one transaction.
 
-  Refunds made with makegood: 1
+It is not a workflow engine, an agent framework or a gateway for all your tools. The [comparison](docs/comparison.md) says when one of those is the better choice, and how to use them together.
 
-With a plain retry
-  The refund was made, but the reply was lost. The agent tries again.
-  Refunds made with a plain retry: 2
-```
+## When a person is needed
 
-</details>
+An agent wants a server with 128 GB, which needs a person. Alice approves it. The server is created, but pointing the domain at it fails, so makegood deletes the server again and the e-mail is never sent:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/ui-dark.gif">
+  <img alt="Recording of the web page. Alice opens the task launch-analytics and approves server.create. The server is created, domain.point fails, the server is deleted again, and email.send never runs. The transaction ends as undone." src=".github/assets/ui-light.gif" width="100%">
+</picture>
+
+<sub>The real web page, recorded with practice services in place of a cloud provider.</sub>
 
 ## Put it between your agent and your APIs
 
@@ -130,7 +114,19 @@ operations:
 
 `server.find` and `server.delete` are described the same way. Services with idempotency keys do not need a check.
 
-Already using MCP servers? `makegood import` turns their tools into a [draft catalog](docs/catalog.md#tools-of-mcp-servers) for you to complete. For GitHub issues and WordPress posts there are ready-made ones: [GitHub](catalogs/github.yaml), [WordPress](catalogs/wordpress.yaml). The [catalog reference](docs/catalog.md) has every field.
+Already using MCP servers? `makegood import` turns their tools into a [draft catalog](docs/catalog.md#tools-of-mcp-servers) for you to complete. The [catalog reference](docs/catalog.md) has every field.
+
+There are ready-made catalogs too, written from the documentation of each service and tested with stand-ins, not yet with the services themselves:
+
+| Service | An agent can | After a lost reply |
+|---|---|---|
+| [Stripe](catalogs/stripe.yaml) ([guide](docs/guides/stripe-refunds.md)) | Refund payments | Same idempotency key, then a look at the refunds |
+| [Hetzner Cloud](catalogs/hetzner.yaml) ([guide](docs/guides/cloud-servers.md)) | Create servers | Looks for the server by its label |
+| [Slack](catalogs/slack.yaml) | Post messages in channels | Searches the channel for the message |
+| [WordPress](catalogs/wordpress.yaml) | Create posts and pages | Looks for the slug |
+| [GitHub](catalogs/github.yaml) | Open issues, write comments | A person decides |
+
+Before you let an agent run something, `makegood preview` shows what would be sent and what stands in the way, without sending it.
 
 **2. Start it.** One binary, with SQLite inside, or [Postgres](docs/self-hosting.md#postgres) if you prefer:
 
@@ -184,7 +180,9 @@ Read [guarantees and limits](docs/guarantees.md) before you trust it with action
 |---|---|
 | [Quickstart](docs/quickstart.md) | Run a transaction, reject one, see it undone |
 | [Concepts](docs/concepts.md) | States, unknown outcomes, compensation, limits, stopping an agent |
-| [Catalog reference](docs/catalog.md) | Every field, with a Stripe example |
+| [Catalog reference](docs/catalog.md) | Every field, and the ready-made catalogs |
+| Guides: [refunds](docs/guides/stripe-refunds.md), [cloud servers](docs/guides/cloud-servers.md) | From the credential to a connected agent |
+| [Comparison](docs/comparison.md) | Workflow engines, agent frameworks, MCP gateways |
 | [HTTP API and MCP](docs/api.md) | Endpoints, tools and error codes |
 | [Self-hosting](docs/self-hosting.md) | Configuration, what agents may run, security, backup |
 | [Architecture](docs/architecture.md) | How the pieces fit, for contributors |

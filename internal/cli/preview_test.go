@@ -29,7 +29,7 @@ func TestPreviewCommand(t *testing.T) {
 	if code != 0 || strings.Contains(out, "s3cret") {
 		t.Errorf("%d %s\n%s", code, errs, out)
 	}
-	if code, out, errs = run(t, "preview", "pay.refund", "--config", cfg); code != 1 || !strings.Contains(out, "problem    invalid_input") || !strings.Contains(errs, "would be refused") {
+	if code, out, errs = run(t, "preview", "pay.refund", "--config", cfg); code != 1 || !strings.Contains(out, "problem     invalid_input") || !strings.Contains(errs, "would be refused") {
 		t.Errorf("%d %s\n%s", code, errs, out)
 	}
 	if code, _, _ = run(t, "preview", "pay.refund", "--input", "{", "--config", cfg); code != 2 {

@@ -230,7 +230,7 @@ func (r remote) preview(out io.Writer, operation, input, client string, asJSON b
 func printPreview(out io.Writer, p *service.Preview) {
 	line := func(name, value string) {
 		if value != "" {
-			fmt.Fprintf(out, "  %-10s %s\n", name, service.Clean(value))
+			fmt.Fprintf(out, "  %-11s %s\n", name, service.Clean(value))
 		}
 	}
 	for _, op := range p.Operations {
