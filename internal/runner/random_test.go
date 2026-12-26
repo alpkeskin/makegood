@@ -6,7 +6,9 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"maps"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -21,11 +23,12 @@ var (
 	seeds    = flag.Int("seeds", 500, "how many random histories to run")
 	first    = flag.Int("first", 0, "the seed of the first history, so that several processes can share many")
 	oneSeed  = flag.Int("seed", -1, "run only this history")
-	simKinds = []string{"plain", "safe", "key", "check", "keycheck"}
+	simKinds = []string{"plain", "safe", "key", "check", "keycheck", "list"}
 
 	approvals, away int // how often a person was asked, and found approved work left behind
 	over, late      int // how often a limit refused a change, and failed an operation accepted earlier
 	unsure          int // how often a write that happened looked failed
+	listed, cutOff  int // how often a list check found the effect, and could not tell
 )
 
 // world is the outside: it knows what really happened.
@@ -33,6 +36,8 @@ type world struct {
 	rng     *rand.Rand
 	effects map[string]int
 	keys    map[string]time.Time
+	when    map[string]time.Time // when an effect first happened
+	skew    time.Duration        // how far the clock of the service is off
 	late    []landing
 }
 
@@ -58,14 +63,52 @@ func effectOf(key string) string {
 	return key
 }
 
-func (w *world) land(key, kind string) {
+func (w *world) land(key, kind string, at time.Time) {
 	if strings.Contains(kind, "key") {
-		if at, seen := w.keys[key]; seen && time.Since(at) < 24*time.Hour {
+		if old, seen := w.keys[key]; seen && time.Since(old) < 24*time.Hour {
 			return
 		}
 		w.keys[key] = time.Now()
 	}
-	w.effects[effectOf(key)]++
+	if w.effects[effectOf(key)]++; w.effects[effectOf(key)] == 1 {
+		w.when[effectOf(key)] = at.Add(w.skew)
+	}
+}
+
+// list answers a check that searches: what happened in its time, oldest or
+// newest first, sometimes not all of it, and sometimes nothing useful.
+func (w *world) list(c catalog.Call) engine.Result {
+	var in struct{ After, Before int64 }
+	_ = json.Unmarshal(c.Input, &in)
+	items := []map[string]any{{"id": "other"}}
+	for _, key := range slices.Sorted(maps.Keys(w.when)) {
+		if at := w.when[key].Unix(); at < in.After || at > in.Before {
+			continue
+		}
+		ref, undone := strings.CutSuffix(key, ".compensate")
+		what := "do "
+		if undone {
+			what = "undo "
+		}
+		items = append(items, map[string]any{"id": "1", "ref": what + ref})
+	}
+	reply := map[string]any{"items": items, "more": false}
+	switch n := w.rng.IntN(100); {
+	case n < 15:
+		reply["items"], reply["more"] = items[:w.rng.IntN(len(items)+1)], true
+	case n < 20:
+		delete(reply, "items")
+	}
+	raw, _ := json.Marshal(reply)
+	found, ok, why := c.Pick(raw, func(v any) bool { return v == nil || v == false })
+	if !ok {
+		cutOff++
+		return engine.Result{Outcome: engine.Unknown, Error: why}
+	}
+	if found != nil {
+		listed++
+	}
+	return engine.Result{Outcome: engine.Applied, Found: found != nil, Output: json.RawMessage(`{"id":"1"}`)}
 }
 
 func (w *world) settle() {
@@ -74,7 +117,7 @@ func (w *world) settle() {
 		if time.Now().Before(l.at) {
 			rest = append(rest, l)
 		} else {
-			w.land(l.key, l.kind)
+			w.land(l.key, l.kind, l.at)
 		}
 	}
 	w.late = rest
@@ -93,6 +136,11 @@ func (w *world) Do(_ context.Context, c catalog.Call) engine.Result {
 			return lost
 		}
 		return yes
+	case "list":
+		if n < 15 {
+			return lost
+		}
+		return w.list(c)
 	case "find":
 		if n < 15 {
 			return lost
@@ -107,7 +155,7 @@ func (w *world) Do(_ context.Context, c catalog.Call) engine.Result {
 	kind := kindOf(c.Def.Name)
 	switch {
 	case n < 50:
-		w.land(c.Key, kind)
+		w.land(c.Key, kind, time.Now())
 		return yes
 	case n < 60:
 		return engine.Result{Outcome: engine.NotApplied, Error: "HTTP 429"}
@@ -116,7 +164,7 @@ func (w *world) Do(_ context.Context, c catalog.Call) engine.Result {
 	case n < 78:
 		return lost
 	case n < 90 || kind == "safe": // safe_to_repeat says nothing about late arrivals
-		w.land(c.Key, kind)
+		w.land(c.Key, kind, time.Now())
 		return lost
 	}
 	w.late = append(w.late, landing{time.Now().Add(time.Duration(w.rng.Int64N(int64(2 * time.Minute)))), c.Key, kind})
@@ -252,8 +300,8 @@ func (h *history) randomName() string {
 	case 1:
 		return "read"
 	}
-	name := "do." + simKinds[h.rng.IntN(5)]
-	if u := simKinds[h.rng.IntN(5)]; u != "plain" {
+	name := "do." + simKinds[h.rng.IntN(len(simKinds))]
+	if u := simKinds[h.rng.IntN(len(simKinds))]; u != "plain" {
 		name += "." + u
 	}
 	return name
@@ -602,7 +650,8 @@ func TestRandomHistories(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			rng := rand.New(rand.NewPCG(uint64(seed), 7))
 			h := &history{t: t, seed: seed, rng: rng, mem: newMem(),
-				w: &world{rng: rng, effects: map[string]int{}, keys: map[string]time.Time{}}}
+				w: &world{rng: rng, effects: map[string]int{}, keys: map[string]time.Time{}, when: map[string]time.Time{},
+					skew: time.Duration(rng.Int64N(int64(8*time.Minute))) - 4*time.Minute}}
 			h.mem.fail = h.fail
 			if rng.IntN(3) == 0 {
 				h.limits = map[string][]engine.Limit{"a": {{Operations: []string{"do.*"}, Runs: 1 + rng.IntN(3)}}}
@@ -614,13 +663,16 @@ func TestRandomHistories(t *testing.T) {
 			}
 		})
 	}
-	t.Logf("seeds %d to %d: %v approvals=%d away=%d over=%d late=%d unsure=%d", from, to-1, finals, approvals, away, over, late, unsure)
+	t.Logf("seeds %d to %d: %v approvals=%d away=%d over=%d late=%d unsure=%d listed=%d cutOff=%d", from, to-1, finals, approvals, away, over, late, unsure, listed, cutOff)
 	if *oneSeed < 0 {
 		if approvals == 0 {
 			t.Error("no history needed an approval; the test is not covering enough")
 		}
 		if over == 0 || late == 0 || unsure == 0 {
 			t.Error("no history reached a limit, or lost the answer to a write; the test is not covering enough")
+		}
+		if listed == 0 || cutOff == 0 {
+			t.Error("no list check found something, or was cut off; the test is not covering enough")
 		}
 		for _, s := range []engine.TxState{engine.Completed, engine.Compensated, engine.Failed, engine.PartiallyFailed, engine.Cancelled} {
 			if finals[s] == 0 {

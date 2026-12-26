@@ -41,6 +41,17 @@ func New() *API {
 		a.mu.Unlock()
 		reply(w, 200, map[string]any{"items": items})
 	})
+	a.mux.HandleFunc("GET /refunds/all", func(w http.ResponseWriter, _ *http.Request) {
+		items := []map[string]string{}
+		a.mu.Lock()
+		for payment, refunds := range a.refunds {
+			for _, it := range refunds {
+				items = append(items, map[string]string{"id": it.ID, "payment": payment})
+			}
+		}
+		a.mu.Unlock()
+		reply(w, 200, map[string]any{"items": items, "more": false})
+	})
 	a.mux.HandleFunc("POST /tickets", func(w http.ResponseWriter, r *http.Request) {
 		var in struct{ Title string }
 		a.create(w, r, "ticket", &in, func() string { return in.Title }, r.Header.Get("Idempotency-Key"), func(it item) { a.tickets[it.ID] = true })
