@@ -35,7 +35,10 @@ var v3 string
 //go:embed v4.sql
 var v4 string
 
-const schemaVersion = 4
+//go:embed v5.sql
+var v5 string // the same for Postgres
+
+const schemaVersion = 5
 
 var (
 	ErrNotFound = errors.New("transaction not found")
@@ -113,23 +116,15 @@ func (s *Store) init() error {
 	if err := s.db.QueryRow("PRAGMA user_version").Scan(&v); err != nil {
 		return err
 	}
-	switch v {
-	case schemaVersion:
+	steps := []string{schema, v2, v3, v4, v5 + "PRAGMA user_version = 5;"}
+	if v == schemaVersion {
 		return nil
-	case 0:
-		_, err := s.db.Exec("BEGIN;" + schema + v2 + v3 + v4 + "COMMIT;")
-		return err
-	case 1:
-		_, err := s.db.Exec("BEGIN;" + v2 + v3 + v4 + "COMMIT;")
-		return err
-	case 2:
-		_, err := s.db.Exec("BEGIN;" + v3 + v4 + "COMMIT;")
-		return err
-	case 3:
-		_, err := s.db.Exec("BEGIN;" + v4 + "COMMIT;")
-		return err
 	}
-	return fmt.Errorf("the database has version %d, this makegood knows version %d", v, schemaVersion)
+	if v < 0 || v > schemaVersion {
+		return fmt.Errorf("the database has version %d, this makegood knows version %d", v, schemaVersion)
+	}
+	_, err := s.db.Exec("BEGIN;" + strings.Join(steps[v:], "") + "COMMIT;")
+	return err
 }
 
 // Close may be called more than once.
