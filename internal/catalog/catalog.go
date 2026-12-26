@@ -68,6 +68,7 @@ type Link struct {
 	Input     map[string]any `yaml:"input" json:"input,omitempty"`
 	Found     string         `yaml:"found" json:"found,omitempty"`
 	Settle    Duration       `yaml:"settle" json:"settle,omitempty"`
+	List      *List          `yaml:"list" json:"list,omitempty"`
 }
 
 // ReplyRule turns a reply that would count as succeeded into Outcome when every
@@ -588,6 +589,12 @@ func (d *Definition) checkLookups(template any, scopes ...string) error {
 		if !slices.Contains(scopes, parts[0]) || len(parts) < 2 {
 			return fmt.Errorf("template ${%s} must use %s", p, strings.Join(scopes, " or "))
 		}
+		if parts[0] == "sent" {
+			if p != sentAfter && p != sentBefore {
+				return fmt.Errorf("template ${%s} must be ${%s} or ${%s}", p, sentAfter, sentBefore)
+			}
+			continue
+		}
 		if parts[0] == "output" {
 			if _, ok := d.Output[parts[1]]; !ok {
 				return fmt.Errorf("template ${%s} uses an output that is not declared", p)
@@ -620,20 +627,33 @@ func (c *Catalog) validateLinks(d *Definition) error {
 		return target, nil
 	}
 	if d.Compensate != nil {
-		if d.Compensate.Found != "" || d.Compensate.Settle != 0 {
-			return errors.New("compensate: found and settle belong to check")
+		if d.Compensate.Found != "" || d.Compensate.Settle != 0 || d.Compensate.List != nil {
+			return errors.New("compensate: found, settle and list belong to check")
 		}
 		if _, err := link("compensate", d.Compensate, "input", "output"); err != nil {
 			return err
 		}
 	}
 	if d.Check != nil {
-		target, err := link("check", d.Check, "input")
+		scopes := []string{"input"}
+		if d.Check.List != nil {
+			scopes = append(scopes, "sent")
+		}
+		target, err := link("check", d.Check, scopes...)
 		if err != nil {
 			return err
 		}
 		if target.Effect != engine.None {
 			return fmt.Errorf("check: %s must have effect none", target.Name)
+		}
+		if d.Check.Settle <= 0 {
+			return errors.New("check: settle is needed, the longest time a lost request can still take effect")
+		}
+		if d.Check.List != nil {
+			if err := d.validateList(target); err != nil {
+				return fmt.Errorf("check: list: %w", err)
+			}
+			return c.validateInventory(d)
 		}
 		field, ok := strings.CutPrefix(d.Check.Found, "output.")
 		if _, declared := target.Output[field]; !ok || !declared {
@@ -643,9 +663,6 @@ func (c *Catalog) validateLinks(d *Definition) error {
 			if _, ok := target.Output[name]; !ok {
 				return fmt.Errorf("check: %s must also declare the output %s, which is needed when the check finds the effect", target.Name, name)
 			}
-		}
-		if d.Check.Settle <= 0 {
-			return errors.New("check: settle is needed, the longest time a lost request can still take effect")
 		}
 	}
 	return c.validateInventory(d)

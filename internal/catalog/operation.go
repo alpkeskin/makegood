@@ -133,6 +133,12 @@ func Prepare(tx *engine.Transaction, op *engine.Operation) error {
 			return fmt.Errorf("unique: %w", err)
 		}
 	}
+	if s.Main.Check != nil && s.Main.Check.List != nil {
+		// Found out now: after a lost reply it would be too late.
+		if _, err := s.Main.Check.List.values(input); err != nil {
+			return fmt.Errorf("check: %w", err)
+		}
+	}
 	op.Input = raw
 	op.NeedsApproval, op.Approvals = overAny(input, s.Main.ApprovalAbove), 0
 	if overAny(input, s.Main.SecondAbove) {
@@ -267,6 +273,12 @@ type Call struct {
 	Found string // checks only: the output that proves the effect
 	// Outputs are, for checks only, the outputs the checked operation declares.
 	Outputs []string
+	// List and Match are for checks that search a list: where to look, and the
+	// value that each field of the item must have.
+	List  *List
+	Match map[string]any
+	// Same is, for checks only, what is equal for two checks of the same request.
+	Same json.RawMessage
 }
 
 // idempotencyKey cannot collide, because IDs never contain a dot.
@@ -290,7 +302,7 @@ func CallFor(txID string, op *engine.Operation, start engine.Start) (Call, error
 	def, input, run := s.Main, op.Input, op.Forward
 	secret := s.secret() || len(op.MaskedInput) > 0
 	if start.Compensation {
-		if input, err = linkInput(s.Main.Compensate, s.Undo, op.Input, op.Output, secret); err != nil {
+		if input, err = linkInput(s.Main.Compensate, s.Undo, op.Input, op.Output, nil, secret); err != nil {
 			return Call{}, fmt.Errorf("compensation input: %w", err)
 		}
 		def, run = s.Undo, op.Undo
@@ -305,15 +317,27 @@ func CallFor(txID string, op *engine.Operation, start engine.Start) (Call, error
 			target = s.UndoCheck
 		}
 		call = Call{Def: target, Found: def.Check.Found, Outputs: slices.Sorted(maps.Keys(def.Output))}
-		if call.Input, err = linkInput(def.Check, target, input, nil, secret); err != nil {
+		var sent map[string]any
+		if def.Check.List != nil {
+			if sent, err = sentWindow(run, time.Duration(def.Check.Settle)); err != nil {
+				return Call{}, err
+			}
+		}
+		if call.Input, err = linkInput(def.Check, target, input, nil, sent, secret); err != nil {
 			return Call{}, fmt.Errorf("check input: %w", err)
+		}
+		call.Same = call.Input
+		if call.List = def.Check.List; call.List != nil {
+			if err := call.search(def.Check, input); err != nil {
+				return Call{}, err
+			}
 		}
 	}
 	return call, nil
 }
 
-func linkInput(l *Link, target *Definition, input, output json.RawMessage, secret bool) (json.RawMessage, error) {
-	scope := map[string]any{}
+func linkInput(l *Link, target *Definition, input, output json.RawMessage, sent map[string]any, secret bool) (json.RawMessage, error) {
+	scope := map[string]any{"sent": sent}
 	for name, raw := range map[string]json.RawMessage{"input": input, "output": output} {
 		if len(raw) > 0 {
 			v, err := decode(raw)
