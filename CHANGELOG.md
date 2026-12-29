@@ -2,7 +2,7 @@
 
 Until version 1.0, the catalog, the API and the database can still change. Changes that need your attention are marked **Breaking**.
 
-## 0.5.0 - unreleased
+## 0.5.0 - 2026-12-29
 
 - `makegood preview`, `POST /v1/preview` and the MCP tool `makegood_preview` say what a request would do, without doing it. See [concepts](docs/concepts.md#preview).
 - A check can search a list, for services that cannot look up one thing. A list that was cut off is never taken for "not there". See [Searching a list](docs/catalog.md#searching-a-list).
