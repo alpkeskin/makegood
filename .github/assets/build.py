@@ -282,7 +282,7 @@ def demo(fonts, theme):
 def social(fonts):
     """The card that shows up where the repository is shared. GitHub wants a PNG, made from this with Chrome:
     chrome --headless --screenshot=social.png --window-size=1280,640 social.svg"""
-    c = Canvas(fonts, "dark", 1280, 640, "makegood. Finish what your AI agent started, or undo it.")
+    c = Canvas(fonts, "dark", 1280, 640, "makegood. Your AI agent will fail halfway. makegood won't leave it there.")
     c.add(f'<rect x="-9" y="-9" width="1298" height="658" fill="{c.c["paper"]}"/>')
     for row in range(6):
         for col in range(3):
@@ -293,8 +293,8 @@ def social(fonts):
                 c.add(f'<rect x="{x}" y="{y}" width="206" height="97" rx="3" fill="#252c38"/>')
     c.mark(80, 80, 6.4)
     c.text(160, 129, "makegood", 52, "brand")
-    for i, line in enumerate(["Finish what your", "AI agent started,", "or undo it."]):
-        c.text(76, 290 + i * 92, line, 84, "brand")
+    for i, line in enumerate(["Your AI agent", "will fail halfway.", "makegood won't", "leave it there."]):
+        c.text(76, 236 + i * 82, line, 78, "brand", YELLOW if i > 1 else None)
     c.text(80, 548, "The reliability layer for actions", 30, "text", c.c["muted"])
     c.text(80, 588, "AI agents take in other systems", 30, "text", c.c["muted"])
     c.save("social.svg")

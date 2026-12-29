@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <b>Finish what your AI agent started, or undo it.</b><br>
+  <b>Your AI agent will fail halfway. makegood won't leave it there.</b><br>
   The reliability layer for actions AI agents take in other systems.
 </p>
 
