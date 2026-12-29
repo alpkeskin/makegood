@@ -31,6 +31,9 @@ Run it
                                    MCP server, to review and complete
 
 Look inside
+  makegood preview OPERATION [--input JSON] [--as CLIENT]
+                                   show what would be sent and what stands in
+                                   the way, without sending or saving anything
   makegood list [--state STATE] [--limit N]
   makegood show TRANSACTION
   makegood events TRANSACTION
@@ -115,6 +118,7 @@ func command(ctx context.Context, name string, args []string, out, errOut io.Wri
 	as := fs.String("client", "", "")
 	state, limit, reason, output, accept, apiOnly := new(string), new(int), new(string), new(string), new(string), new(bool)
 	role, operations := new(string), new(string)
+	input, asClient := new(string), new(string)
 	all := new(bool)
 
 	address, bearer, env := new(string), new(string), new(string)
@@ -142,6 +146,9 @@ func command(ctx context.Context, name string, args []string, out, errOut io.Wri
 	case "list":
 		state, limit = fs.String("state", "", ""), fs.Int("limit", 20, "")
 	case "sweep":
+	case "preview":
+		want = []string{"OPERATION"}
+		input, asClient = fs.String("input", "{}", ""), fs.String("as", "", "")
 	case "show", "events", "compensate", "pause", "resume":
 		want = []string{"TRANSACTION"}
 	case "commit":
@@ -221,6 +228,11 @@ func command(ctx context.Context, name string, args []string, out, errOut io.Wri
 		return r.list(out, *state, *limit, *asJSON)
 	case "sweep":
 		return r.sweep(out, *asJSON)
+	case "preview":
+		if !json.Valid([]byte(*input)) {
+			return wrongUse{errors.New("--input must be JSON, such as '{\"id\":\"re_1\"}'")}
+		}
+		return r.preview(out, given[0], *input, *asClient, *asJSON)
 	case "show":
 		return r.show(out, given[0], *asJSON)
 	case "events":

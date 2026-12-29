@@ -495,7 +495,12 @@ export const findingKinds: Record<
   duplicate: {
     name: "Duplicate",
     about: (f) =>
-      `Made for the same request as ${f.other_id ?? "another one"}, which makegood recorded.`,
+      `Made for the same request as ${f.other_id ?? "another one"}, which makegood recorded.` +
+      (f.matched_by === "check"
+        ? " The check for that request returned this one."
+        : f.matched_by === "inventory"
+          ? " It has the same values in the service's list."
+          : ""),
   },
 }
 

@@ -1,0 +1,103 @@
+# Servers in Hetzner Cloud.
+#
+# Make an API token with read and write access in a project that holds only what
+# agents may touch, and set HCLOUD_TOKEN. Hetzner's tokens cannot be narrowed
+# further: the project is the limit.
+#
+# Hetzner has no idempotency keys. Every server gets a label with a reference,
+# and a lost reply is settled by looking for that label. The name alone would not
+# do: if somebody else already has a server with that name, makegood would take
+# it for its own, and undo would delete it.
+#
+# - An SSH key is required. Without one Hetzner makes up a root password, which
+#   only the reply shows and makegood does not keep.
+# - "Done" means that Hetzner accepted the server, not that it has started.
+# - With sweep on, servers with the label that no record explains are reported.
+#   The list has the 50 newest.
+#
+# Undo deletes the server with everything on its disk.
+#
+# Written from Hetzner's API description, read on 2026-12-26, and tested only
+# with a stand-in.
+operations:
+  hetzner.server.create:
+    description: Create a server in Hetzner Cloud. It costs money until it is deleted.
+    effect: compensatable
+    input:
+      type: object
+      additionalProperties: false
+      required: [name, server_type, image, ssh_keys, ref]
+      properties:
+        name: { type: string, pattern: "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", description: Unique in the project }
+        server_type: { type: string, enum: [cpx22], description: "What agents may order. Add types here" }
+        image: { type: string, description: "Such as ubuntu-24.04" }
+        ssh_keys: { type: array, minItems: 1, items: { type: string }, description: Names of SSH keys in the project }
+        ref: { type: string, pattern: "^[A-Za-z0-9]([A-Za-z0-9._-]{0,61}[A-Za-z0-9])?$", description: "Names this one server and no other, such as ticket-812. Use the same one if you have to ask again" }
+    request:
+      method: POST
+      url: https://api.hetzner.cloud/v1/servers
+      bearer: env:HCLOUD_TOKEN
+      json:
+        name: "${input.name}"
+        server_type: "${input.server_type}"
+        image: "${input.image}"
+        ssh_keys: "${input.ssh_keys}"
+        labels: { makegood-ref: "${input.ref}" }
+    # The name is taken, or the project changed at the same moment.
+    status: { 409: rejected }
+    output: { id: "${response.server.id}", ip: "${response.server.public_net.ipv4.ip}" }
+    unique: "${input.ref}"
+    check:
+      operation: hetzner.server.find
+      input: { ref: "${input.ref}" }
+      list:
+        items: output.servers
+        more: output.more
+        match: { labels.makegood-ref: "${input.ref}" }
+        output: { id: id, ip: public_net.ipv4.ip }
+      found: output.id
+      settle: 2m
+    compensate: { operation: hetzner.server.delete, input: { id: "${output.id}" } }
+    inventory: { operation: hetzner.server.list, items: output.servers, id: id }
+
+  hetzner.server.find:
+    description: Find the server with a reference.
+    effect: none
+    input:
+      type: object
+      additionalProperties: false
+      required: [ref]
+      properties: { ref: { type: string } }
+    request:
+      method: GET
+      url: "https://api.hetzner.cloud/v1/servers?label_selector=makegood-ref%3D%3D${input.ref}&per_page=50"
+      bearer: env:HCLOUD_TOKEN
+    output: { servers: "${response.servers}", more: "${response.meta.pagination.next_page}" }
+
+  hetzner.server.list:
+    description: List the servers that were made through makegood.
+    effect: none
+    request:
+      method: GET
+      url: "https://api.hetzner.cloud/v1/servers?label_selector=makegood-ref&sort=created:desc&per_page=50"
+      bearer: env:HCLOUD_TOKEN
+    output: { servers: "${response.servers}" }
+
+  hetzner.server.delete:
+    description: Delete a server in Hetzner Cloud, with everything on its disk.
+    effect: irreversible
+    safe_to_repeat: true
+    # A server that is still being made is locked for a while (423).
+    retry: { max_attempts: 10, initial: 2s, max: 30s }
+    input:
+      type: object
+      additionalProperties: false
+      required: [id]
+      properties: { id: { type: integer } }
+    request:
+      method: DELETE
+      url: https://api.hetzner.cloud/v1/servers/${input.id}
+      bearer: env:HCLOUD_TOKEN
+    # It is already gone.
+    status: { 404: applied, 423: not_applied }
+    output: { action: "${response.action.id}" }

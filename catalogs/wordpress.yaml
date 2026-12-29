@@ -75,6 +75,8 @@ operations:
       headers: { Authorization: env:WORDPRESS_AUTHORIZATION }
     # A second request answers 410 "already trashed".
     status: { 410: applied }
+    # A page in place of a reply, such as during maintenance, moves nothing.
+    output: { status: "${response.status}" }
 
   wordpress.page.create:
     description: Create a page on the WordPress site, as a draft unless status says otherwise.
@@ -126,3 +128,5 @@ operations:
       headers: { Authorization: env:WORDPRESS_AUTHORIZATION }
     # A second request answers 410 "already trashed".
     status: { 410: applied }
+    # A page in place of a reply, such as during maintenance, moves nothing.
+    output: { status: "${response.status}" }

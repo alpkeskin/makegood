@@ -47,7 +47,7 @@ func (c *cloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				items = append(items, map[string]string{"id": s.ID, "name": s.Name})
 			}
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"items": items})
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": items, "more": false})
 	case r.Method == "GET":
 		if c.broken != "" {
 			io.WriteString(w, c.broken)
@@ -57,7 +57,7 @@ func (c *cloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		for _, s := range c.servers {
 			items = append(items, map[string]string{"id": s.ID, "name": s.Name})
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"items": items})
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": items, "more": false})
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	}
@@ -197,7 +197,7 @@ func TestSweepFindsAllFour(t *testing.T) {
 	w.now = w.now.Add(time.Minute)
 	r = w.sw.Pass(context.Background())
 	got = w.findings()
-	if f := got["srv_2"]; f.Kind != "duplicate" || f.State != "open" || f.OtherID != "srv_1" || f.TransactionID != "tx_asrv_1" {
+	if f := got["srv_2"]; f.Kind != "duplicate" || f.State != "open" || f.OtherID != "srv_1" || f.TransactionID != "tx_asrv_1" || f.MatchedBy != "inventory" {
 		t.Errorf("duplicate: %+v", f)
 	}
 	if f := got["srv_5"]; f.Kind != "unknown" || f.State != "open" {
@@ -326,7 +326,7 @@ func TestDuplicateWithoutMatchOpensOnce(t *testing.T) {
 		w.now = w.now.Add(2 * time.Minute)
 	}
 	got := w.findings()
-	if f := got["srv_0"]; opened != 1 || len(got) != 1 || f.Kind != "duplicate" || f.State != "open" {
+	if f := got["srv_0"]; opened != 1 || len(got) != 1 || f.Kind != "duplicate" || f.State != "open" || f.MatchedBy != "check" {
 		t.Errorf("opened %d times: %+v", opened, got)
 	}
 	w.remove("srv_0")
@@ -712,7 +712,7 @@ func TestDuplicateInASharedList(t *testing.T) {
 		t.Fatal(err)
 	}
 	list = slices.DeleteFunc(list, func(f store.Finding) bool { return f.State == "gone" })
-	if opened != 1 || len(list) != 1 || list[0].Kind != "duplicate" || list[0].ResourceID != "srv_0" {
+	if opened != 1 || len(list) != 1 || list[0].Kind != "duplicate" || list[0].MatchedBy != "check" || list[0].ResourceID != "srv_0" {
 		t.Errorf("want one duplicate srv_0, opened %d: %+v", opened, list)
 	}
 }

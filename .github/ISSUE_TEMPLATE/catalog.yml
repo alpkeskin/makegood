@@ -1,0 +1,25 @@
+name: A catalog for a service
+description: Ask for a ready-made catalog, or offer one you wrote
+labels: [catalog]
+body:
+  - type: input
+    id: service
+    attributes: { label: Which service?, description: With a link to its API documentation }
+    validations: { required: true }
+  - type: textarea
+    id: actions
+    attributes:
+      label: What should an agent be able to do there?
+      description: Two or three actions are enough, such as "create an invoice, cancel an invoice".
+    validations: { required: true }
+  - type: textarea
+    id: lost
+    attributes:
+      label: After a lost reply, how can one find out whether it happened?
+      description: Idempotency keys, a search by a reference of your own, or a list. "I do not know" is a fine answer.
+  - type: textarea
+    id: catalog
+    attributes:
+      label: Your catalog, if you have one
+      description: Without credentials. Say whether you tried it with the real service.
+      render: yaml

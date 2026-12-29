@@ -11,6 +11,7 @@ Bodies are JSON, up to 1 MiB. Unknown fields are refused.
 | Request | Who | Purpose |
 |---|---|---|
 | `POST /v1/transactions` | agent, operator | Begin, or submit with `operations` |
+| `POST /v1/preview` | agent, operator | What a request would do, without doing it. See [Preview](#preview) |
 | `GET /v1/transactions` | all | List, newest first. See [Listing](#listing) |
 | `GET /v1/transactions/{id}` | all | Show one |
 | `POST /v1/transactions/{id}/operations` | agent, operator | Run an operation in an interactive transaction |
@@ -31,7 +32,7 @@ Bodies are JSON, up to 1 MiB. Unknown fields are refused.
 | `POST /v1/channels` | operator, admin | Add a Slack channel: `{"name": "#refunds", "url": "https://hooks.slack.com/services/...", "link": "https://makegood.example.com", "operations": ["payment.*"], "remind_after": "4h"}`. The last two are optional |
 | `PATCH /v1/channels/{name}`, `DELETE /v1/channels/{name}` | operator, admin | Change or remove a Slack channel |
 | `POST /v1/channels/{name}/test` | operator, admin | Send a test message |
-| `GET /v1/sweep?state=&limit=&offset=` | not agents | The last [sweep](concepts.md#sweep) and its findings, open ones first. `state` is a comma-separated list of `pending`, `open`, `resolved`, `gone`. Each finding lists the `decisions` it takes. 404 `sweep_off` when sweep is not configured |
+| `GET /v1/sweep?state=&limit=&offset=` | not agents | The last [sweep](concepts.md#sweep) and its findings, open ones first. `state` is a comma-separated list of `pending`, `open`, `resolved`, `gone`. Each finding lists the `decisions` it takes. For a duplicate, `matched_by` says how it was found: `check` or `inventory`. 404 `sweep_off` when sweep is not configured |
 | `POST /v1/sweep/run` | operator, admin | Run sweep now and wait for it |
 | `POST /v1/sweep/findings/{id}/{decision}` | operator, admin | `ignore`, `undo` or `acknowledge`. Undo opens a transaction of the client `sweep`, keyed `sweep-{id}`, that runs the compensation for the found ID; asking twice returns the same one |
 | `GET /v1/clients` | not agents | The clients, with their limits and stops. See [Clients](#clients) |
@@ -58,6 +59,33 @@ Bodies are JSON, up to 1 MiB. Unknown fields are refused.
 
 Everything is optional. Without `operations` the transaction is interactive. The answer is `201` for a new transaction and `200` for an existing one with the same key. In a submitted transaction `${` in an input always starts a template.
 
+### Preview
+
+Takes the same body as a transaction with `operations`. An operator can add `"client": "support-bot"` to see it as that client.
+
+```json
+{
+  "ok": false,
+  "problems": [{"code": "limit_reached", "message": "...", "operation_id": "op1"}],
+  "operations": [{
+    "id": "op1", "operation": "payment.refund", "effect": "irreversible",
+    "input": {"payment": "p1", "amount": 250},
+    "input_known": true,
+    "approvals": 1,
+    "request": {"method": "POST", "url": "https://api.example.com/refunds", "headers": {"Authorization": "Bearer env:PAY_TOKEN"}, "body": {"amount": 250}},
+    "lost_reply": ["key", "person"],
+    "undo": ""
+  }]
+}
+```
+
+- The answer is `200` also when the real request would be refused; `ok` says it. `problems` has the codes of the real request, for all operations at once. Wrong IDs, repeats inside the request and wrong dependencies are the exception: only the first is named.
+- `lost_reply` is what is tried in turn: `key` and `repeat` send again, `check` looks at the service, `person` waits for a decision.
+- With `"input_known": false` the input needs the result of an earlier operation. `approvals` and `request` are then missing, and limits and `unique` were not looked at.
+- `request` is only for operators. For a tool of an MCP server it has `server`, `tool` and `arguments`.
+- A limit is compared with today's use and the operations before it in the same request, also those that still need an approval.
+- If the `key` already belongs to a transaction with the same content, nothing new would start. The answer then has only its `transaction_id` and `guidance`.
+
 ### Run an operation
 
 ```json
@@ -67,6 +95,8 @@ Everything is optional. Without `operations` the transaction is interactive. The
 The answer comes when the operation is finished, needs a person, or after 30 seconds. Check `operation.state`. When `operation.guidance` is present, it says what to do, and above all what not to do.
 
 Sending an operation again that is already recorded returns its result. It is refused while the client is stopped and the transaction is unfinished (`409`, `stopped`), and after the client lost the right to run it (`403`, `forbidden`). `GET /v1/transactions/{id}` still shows the result.
+
+An operation with `repeats` did the same as earlier work of this client: `{"transaction_id": "tx_...", "key": "order-1", "operation_id": "op1", "state": "SUCCEEDED"}`, with the state it had then. See [Repeats](concepts.md#repeats).
 
 ### Decisions
 
@@ -144,6 +174,7 @@ The endpoint is `/mcp`, over streamable HTTP, with the same tokens.
 | `makegood_status` | Show it |
 | `makegood_commit` | Finish it |
 | `makegood_rollback` | Stop and undo it |
+| `makegood_preview` | Say what an operation would do, without doing it. Takes `operation` and `input`, needs no transaction and never shows the request |
 | one per operation that the client [may run](self-hosting.md#what-an-agent-may-run) | Takes `transaction_id` and `input`, and optionally `operation_id` and `allow_repeat` |
 
 Approvals and other human decisions are never offered as tools, whatever the token.

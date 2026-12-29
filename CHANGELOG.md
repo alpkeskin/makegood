@@ -2,6 +2,17 @@
 
 Until version 1.0, the catalog, the API and the database can still change. Changes that need your attention are marked **Breaking**.
 
+## 0.5.0 - 2026-12-29
+
+- `makegood preview`, `POST /v1/preview` and the MCP tool `makegood_preview` say what a request would do, without doing it. See [concepts](docs/concepts.md#preview).
+- A check can search a list, for services that cannot look up one thing. A list that was cut off is never taken for "not there". See [Searching a list](docs/catalog.md#searching-a-list).
+- An operation that does the same as earlier work of the same client is marked with `repeats`, in the API, the web UI, `makegood show` and the agent's guidance. It is never refused for that. See [Repeats](docs/concepts.md#repeats).
+- Sweep says how it found a duplicate: `matched_by` is `check` or `inventory`.
+- Ready-made catalogs for [Slack](catalogs/slack.yaml), [Stripe refunds](catalogs/stripe.yaml) and [Hetzner Cloud servers](catalogs/hetzner.yaml), and guides for [refunds](docs/guides/stripe-refunds.md) and [servers](docs/guides/cloud-servers.md). They were tested with stand-ins, not yet with the services.
+- A page that [compares makegood](docs/comparison.md) with workflow engines, agent frameworks and MCP gateways.
+- Fixed: the ready-made catalogs for GitHub and WordPress took any 2xx page for a completed undo, such as a proxy's maintenance page. They now read the reply. If you copied one of them, copy it again.
+- **Breaking**: the first start changes the database, on SQLite and Postgres. Version 0.4 cannot open it after that, so make a backup first. See [Upgrading](docs/self-hosting.md#upgrading).
+
 ## 0.4.0 - 2026-12-23
 
 - `operations` in `makegood.yaml` lists what an agent may run. Without it, an agent may run everything, as before. See [self-hosting](docs/self-hosting.md#what-an-agent-may-run).

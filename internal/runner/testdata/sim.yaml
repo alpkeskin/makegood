@@ -226,3 +226,127 @@ operations:
     request: { method: POST, url: "https://sim.test/do.unique" }
     output: { id: "${response.id}" }
     unique: "${input.ref}"
+  # A service that can only list what is there.
+  list:
+    effect: none
+    input: { required: [after, before], properties: { after: { type: integer }, before: { type: integer } } }
+    request: { method: GET, url: "https://sim.test/list?after=${input.after}&before=${input.before}" }
+    output: { items: "${response.items}", more: "${response.more}" }
+  undo.list:
+    effect: unspecified
+    input: { required: [ref], properties: { ref: { type: string } } }
+    request: { method: POST, url: "https://sim.test/undo.list" }
+    output: { id: "${response.id}" }
+    check:
+      operation: list
+      input: { after: "${sent.after}", before: "${sent.before}" }
+      list: { items: output.items, more: output.more, match: { ref: "undo ${input.ref}" }, output: { id: id } }
+      found: output.id
+      settle: 2m
+  do.plain.list:
+    effect: compensatable
+    input: { required: [ref], properties: { ref: { type: string } } }
+    request: { method: POST, url: "https://sim.test/do.plain.list" }
+    output: { id: "${response.id}" }
+    compensate: { operation: undo.list, input: { ref: "${input.ref}" } }
+  do.safe.list:
+    effect: compensatable
+    input: { required: [ref], properties: { ref: { type: string } } }
+    request: { method: POST, url: "https://sim.test/do.safe.list" }
+    output: { id: "${response.id}" }
+    safe_to_repeat: true
+    compensate: { operation: undo.list, input: { ref: "${input.ref}" } }
+  do.key.list:
+    effect: compensatable
+    input: { required: [ref], properties: { ref: { type: string } } }
+    request: { method: POST, url: "https://sim.test/do.key.list" }
+    output: { id: "${response.id}" }
+    idempotency: { header: K, ttl: 24h }
+    compensate: { operation: undo.list, input: { ref: "${input.ref}" } }
+  do.check.list:
+    effect: compensatable
+    input: { required: [ref], properties: { ref: { type: string } } }
+    request: { method: POST, url: "https://sim.test/do.check.list" }
+    output: { id: "${response.id}" }
+    check: { operation: find, input: { ref: "${input.ref}", what: do }, found: output.id, settle: 2m }
+    compensate: { operation: undo.list, input: { ref: "${input.ref}" } }
+  do.keycheck.list:
+    effect: compensatable
+    input: { required: [ref], properties: { ref: { type: string } } }
+    request: { method: POST, url: "https://sim.test/do.keycheck.list" }
+    output: { id: "${response.id}" }
+    idempotency: { header: K, ttl: 24h }
+    check: { operation: find, input: { ref: "${input.ref}", what: do }, found: output.id, settle: 2m }
+    compensate: { operation: undo.list, input: { ref: "${input.ref}" } }
+  do.list:
+    effect: compensatable
+    input: { required: [ref], properties: { ref: { type: string } } }
+    request: { method: POST, url: "https://sim.test/do.list" }
+    output: { id: "${response.id}" }
+    check:
+      operation: list
+      input: { after: "${sent.after}", before: "${sent.before}" }
+      list: { items: output.items, more: output.more, match: { ref: "do ${input.ref}" }, output: { id: id } }
+      found: output.id
+      settle: 2m
+    compensate: { operation: undo.plain, input: { ref: "${input.ref}" } }
+  do.list.safe:
+    effect: compensatable
+    input: { required: [ref], properties: { ref: { type: string } } }
+    request: { method: POST, url: "https://sim.test/do.list.safe" }
+    output: { id: "${response.id}" }
+    check:
+      operation: list
+      input: { after: "${sent.after}", before: "${sent.before}" }
+      list: { items: output.items, more: output.more, match: { ref: "do ${input.ref}" }, output: { id: id } }
+      found: output.id
+      settle: 2m
+    compensate: { operation: undo.safe, input: { ref: "${input.ref}" } }
+  do.list.key:
+    effect: compensatable
+    input: { required: [ref], properties: { ref: { type: string } } }
+    request: { method: POST, url: "https://sim.test/do.list.key" }
+    output: { id: "${response.id}" }
+    check:
+      operation: list
+      input: { after: "${sent.after}", before: "${sent.before}" }
+      list: { items: output.items, more: output.more, match: { ref: "do ${input.ref}" }, output: { id: id } }
+      found: output.id
+      settle: 2m
+    compensate: { operation: undo.key, input: { ref: "${input.ref}" } }
+  do.list.check:
+    effect: compensatable
+    input: { required: [ref], properties: { ref: { type: string } } }
+    request: { method: POST, url: "https://sim.test/do.list.check" }
+    output: { id: "${response.id}" }
+    check:
+      operation: list
+      input: { after: "${sent.after}", before: "${sent.before}" }
+      list: { items: output.items, more: output.more, match: { ref: "do ${input.ref}" }, output: { id: id } }
+      found: output.id
+      settle: 2m
+    compensate: { operation: undo.check, input: { ref: "${input.ref}" } }
+  do.list.keycheck:
+    effect: compensatable
+    input: { required: [ref], properties: { ref: { type: string } } }
+    request: { method: POST, url: "https://sim.test/do.list.keycheck" }
+    output: { id: "${response.id}" }
+    check:
+      operation: list
+      input: { after: "${sent.after}", before: "${sent.before}" }
+      list: { items: output.items, more: output.more, match: { ref: "do ${input.ref}" }, output: { id: id } }
+      found: output.id
+      settle: 2m
+    compensate: { operation: undo.keycheck, input: { ref: "${input.ref}" } }
+  do.list.list:
+    effect: compensatable
+    input: { required: [ref], properties: { ref: { type: string } } }
+    request: { method: POST, url: "https://sim.test/do.list.list" }
+    output: { id: "${response.id}" }
+    check:
+      operation: list
+      input: { after: "${sent.after}", before: "${sent.before}" }
+      list: { items: output.items, more: output.more, match: { ref: "do ${input.ref}" }, output: { id: id } }
+      found: output.id
+      settle: 2m
+    compensate: { operation: undo.list, input: { ref: "${input.ref}" } }

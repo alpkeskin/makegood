@@ -52,6 +52,8 @@ operations:
       bearer: env:GITHUB_TOKEN
       headers: { X-GitHub-Api-Version: "2022-11-28" }
       json: { state: closed, state_reason: not_planned }
+    # A page in place of a reply, such as during maintenance, closes nothing.
+    output: { state: "${response.state}" }
 
   github.issue.get:
     description: Read an issue or pull request on GitHub.

@@ -61,7 +61,7 @@ func (h *HTTP) Do(ctx context.Context, c catalog.Call) engine.Result {
 	var connected atomic.Bool
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }})
 
-	req, err := build(ctx, c)
+	req, err := build(ctx, c, fromEnv)
 	if err != nil {
 		return engine.Result{Outcome: engine.Rejected, Error: "request not sent: " + err.Error()}
 	}
@@ -129,6 +129,14 @@ func read(c catalog.Call, r engine.Result, body any, readable bool) engine.Resul
 		if !readable {
 			r.Outcome, r.Error = engine.Unknown, "the check returned something that is not JSON"
 			return r
+		}
+		if c.List != nil {
+			item, ok, why := c.Pick(r.Output, body, saysNo)
+			if !ok {
+				r.Outcome, r.Error, r.Output = engine.Unknown, why, nil
+				return r
+			}
+			r.Output, _ = json.Marshal(item)
 		}
 		var out map[string]any
 		_ = json.Unmarshal(r.Output, &out)
@@ -224,7 +232,7 @@ func classify(code int) engine.Outcome {
 	return engine.Unknown
 }
 
-func build(ctx context.Context, c catalog.Call) (*http.Request, error) {
+func build(ctx context.Context, c catalog.Call, env func(string) (string, error)) (*http.Request, error) {
 	var input any
 	d := json.NewDecoder(bytes.NewReader(c.Input))
 	d.UseNumber()
@@ -268,14 +276,14 @@ func build(ctx context.Context, c catalog.Call) (*http.Request, error) {
 		req.Header.Set("Content-Type", contentType)
 	}
 	for k, v := range spec.Headers {
-		value, err := headerValue(v, scope)
+		value, err := headerValue(v, scope, env)
 		if err != nil {
 			return nil, fmt.Errorf("header %s: %w", k, err)
 		}
 		req.Header.Set(k, value)
 	}
 	if spec.Bearer != "" {
-		token, err := headerValue(spec.Bearer, scope)
+		token, err := headerValue(spec.Bearer, scope, env)
 		if err != nil {
 			return nil, err
 		}
@@ -287,13 +295,17 @@ func build(ctx context.Context, c catalog.Call) (*http.Request, error) {
 	return req, nil
 }
 
-func headerValue(v string, scope map[string]any) (string, error) {
+func fromEnv(name string) (string, error) {
+	value := os.Getenv(name)
+	if value == "" {
+		return "", fmt.Errorf("environment variable %s is not set", name)
+	}
+	return value, nil
+}
+
+func headerValue(v string, scope map[string]any, env func(string) (string, error)) (string, error) {
 	if name, ok := strings.CutPrefix(v, "env:"); ok {
-		value := os.Getenv(name)
-		if value == "" {
-			return "", fmt.Errorf("environment variable %s is not set", name)
-		}
-		return value, nil
+		return env(name)
 	}
 	r, err := catalog.Render(v, scope)
 	if err != nil {

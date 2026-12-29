@@ -49,6 +49,9 @@ func (c *Catalog) validateInventory(d *Definition) error {
 		if _, ok := d.Check.Input[input]; item == "" || !ok {
 			return fmt.Errorf("inventory: match %q: %q must be an input of the check", item, input)
 		}
+		if usesSent(d.Check.Input[input]) {
+			return fmt.Errorf("inventory: match %q: %q is a time, which no two checks have in common", item, input)
+		}
 	}
 	return nil
 }
@@ -156,7 +159,7 @@ func (c *Catalog) UndoOperation(name, id string) (engine.Operation, error) {
 	if err != nil {
 		return engine.Operation{}, err
 	}
-	input, err := linkInput(d.Compensate, target, nil, output, false)
+	input, err := linkInput(d.Compensate, target, nil, output, nil, false)
 	if err != nil {
 		return engine.Operation{}, err
 	}

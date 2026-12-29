@@ -133,7 +133,7 @@ func (h *HTTP) transport(ctx context.Context, s *catalog.Server, timeout time.Du
 			}
 		}
 		for k, v := range s.Env {
-			value, err := headerValue(v, nil)
+			value, err := headerValue(v, nil, fromEnv)
 			if err != nil {
 				return nil, fmt.Errorf("env %s: %w", k, err)
 			}
@@ -143,14 +143,14 @@ func (h *HTTP) transport(ctx context.Context, s *catalog.Server, timeout time.Du
 	}
 	headers := http.Header{}
 	for k, v := range s.Headers {
-		value, err := headerValue(v, nil)
+		value, err := headerValue(v, nil, fromEnv)
 		if err != nil {
 			return nil, fmt.Errorf("header %s: %w", k, err)
 		}
 		headers.Set(k, value)
 	}
 	if s.Bearer != "" {
-		token, err := headerValue(s.Bearer, nil)
+		token, err := headerValue(s.Bearer, nil, fromEnv)
 		if err != nil {
 			return nil, err
 		}

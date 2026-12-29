@@ -38,6 +38,7 @@ Changes take effect after a restart. Work in progress keeps the definition it wa
 | `idempotency` | `header` names the header for the key, `ttl` is how long the service remembers it. makegood makes the key and never uses it after `ttl`. A request that certainly did not take effect gets a new key when it is sent again after `ttl`, or when a person asks for the retry. |
 | `safe_to_repeat` | `true` if doing it twice is the same as doing it once. |
 | `check` | How to find out whether it happened. `operation` must have `effect: none`. `found` names the output that proves it; null, `false`, `0` and anything empty mean "not there". If the service answers 404 for something that is not there, give the check operation `status: { 404: applied }`; otherwise a 404 counts as a failed check, and after `max_attempts` of them a person has to decide. The check must declare every output of the operation it checks. `settle` is the longest time until a lost request has taken effect and shows up in the check's lookup. **If it is too short, a duplicate is possible.** See [Choosing settle](#choosing-settle). |
+| `check.list` | For services that can only list, not look up one thing. See [Searching a list](#searching-a-list). |
 | `inventory` | Optional, for [sweep](concepts.md#sweep). An operation that lists what exists at the service. See [Inventory](#inventory). |
 | `compensate` | The operation that counteracts this one. Its input can use `input` and `output`. The check must not find what compensate removed: a check that still finds an undone effect says it is still there. |
 | `unique` | At most one live or successful run per value. The value is free again when the operation failed or was compensated, but not when somebody removes the result directly at the service. See [Duplicates](concepts.md#duplicates). |
@@ -76,7 +77,7 @@ Some services answer 200 and put a refusal in the body. Without `reply` makegood
         outcome: rejected
 ```
 
-A service that answers `{"ok": false}`, as Slack's API does:
+A service that answers `{"ok": false}` when it refuses, and only then:
 
 ```yaml
     reply:
@@ -103,6 +104,34 @@ A service that answers with a state:
 ### A check must recognise this one action
 
 Look for something that only this action has, such as a reference the caller makes up. In the example that is `ref`. If the check looked for the title, it could find another customer's ticket with the same title. makegood would take that ticket for the lost one, and a rollback would close it. For the same reason, do not use `allow_repeat` with an operation whose check cannot tell the two apart.
+
+### Searching a list
+
+Some services, such as Slack, have no way to look up one thing. The check then reads a list and searches it:
+
+```yaml
+  slack.message.post:
+    # ... request, output and compensate as usual
+    check:
+      operation: slack.message.list
+      input: { channel: "${input.channel}", after: "${sent.after}", before: "${sent.before}" }
+      list:
+        items: output.messages                               # where the list is
+        more: output.more                                    # says that the list was cut off
+        match: { metadata.event_payload.ref: "${input.ref}" } # field of an item, and the value it must have
+        output: { ts: ts }                                   # output of this operation, and the field of the item
+      found: output.ts
+      settle: 1m
+```
+
+- **"Not in the list" counts only when the list is complete.** If `more` says that there is more, or the list is missing, the check has failed. After `max_attempts` of those, a person decides.
+- **The reply has to say it.** `false`, null or empty in the field behind `more` means that nothing was cut off. If the field is missing, nobody knows, and the check has failed. For a service that leaves the field out on the last page, a lost request therefore ends with a person.
+- For a service that returns a bare list, ask for 100 items and declare `more: "${response.99.id}"` in the listing: item 100 exists only when the page is full.
+- `match` needs at least one field, and every field has to be equal. Numbers are compared by value. If a value of `match` is empty, the operation is refused before it is sent. Match on a plain reference that the service stores unchanged: one that it shortens or escapes is not found, and the work is repeated.
+- `doubt` is optional: values of a field with which a match proves nothing, such as `{ status: [failed, canceled] }`. If only such items match, the check has failed.
+- `list.output` has to name every `output` of the operation, and the one in `found`.
+- `${sent.after}` and `${sent.before}` are the time in which the effect can have appeared, in Unix seconds: from 5 minutes before the first request to `settle` plus 5 minutes after the last one. Use them if the service can filter by time, so that a busy list is not cut off. **The 5 minutes are for clocks that differ.** If the clocks of makegood and the service are further apart, an effect can be missed and repeated.
+- One page is read, up to 1 MiB. Ask for as many items as fit.
 
 ### Inventory
 
@@ -216,24 +245,16 @@ GitHub offers no safe way to repeat these, so a lost reply waits for a person. A
 
 WordPress has no idempotency keys, so a lost reply is settled by looking for the slug. A rollback moves the post or page to the trash. Check that `settle` covers how long your site can take for one request.
 
-## Example: Stripe refunds
+## Ready-made: Slack
 
-Stripe takes form bodies and remembers idempotency keys. This has not been tested against Stripe; check its documentation for the current key lifetime.
+[`catalogs/slack.yaml`](../catalogs/slack.yaml) posts messages in channels. Slack has no idempotency keys, so every message carries a reference in its metadata, and a lost reply is settled by [searching](#searching-a-list) the channel for it. A rollback deletes the message. The file says which rights the app needs and what was not tried.
 
-```yaml
-operations:
-  stripe.refund:
-    effect: irreversible
-    input:
-      type: object
-      required: [payment_intent, amount]
-      properties: { payment_intent: { type: string }, amount: { type: integer, minimum: 1 } }
-    request:
-      method: POST
-      url: https://api.stripe.com/v1/refunds
-      bearer: env:STRIPE_SECRET_KEY
-      form: { payment_intent: "${input.payment_intent}", amount: "${input.amount}" }
-    output: { id: "${response.id}" }
-    idempotency: { header: Idempotency-Key, ttl: 23h }
-    unique: "${input.payment_intent}"
-```
+## Ready-made: Stripe
+
+[`catalogs/stripe.yaml`](../catalogs/stripe.yaml) refunds payments. It uses Stripe's idempotency keys and, when Stripe repeats a stored error, looks for the refund. The [guide](guides/stripe-refunds.md) goes from the key to a connected agent.
+
+## Ready-made: Hetzner Cloud
+
+[`catalogs/hetzner.yaml`](../catalogs/hetzner.yaml) creates servers and deletes them on a rollback. It has an `inventory`, so [sweep](concepts.md#sweep) finds servers that were left behind. See the [guide](guides/cloud-servers.md).
+
+These three were written from the documentation of each service and tested with stand-ins, not yet with the services themselves. If you miss one, [ask for it](https://github.com/alpkeskin/makegood/issues/new?template=catalog.yml) or [add it](../CONTRIBUTING.md#a-catalog-for-another-service).

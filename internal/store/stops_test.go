@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -13,12 +14,19 @@ import (
 	"github.com/alpkeskin/makegood/internal/testpg"
 )
 
-// version3 makes a database as v0.3 left it, with one unfinished transaction.
-func version3(t *testing.T) (*sql.DB, string, *engine.Transaction) {
+// older makes a database as an earlier version left it, with one unfinished
+// transaction. 3 is v0.3 and 4 is v0.4.
+func older(t *testing.T, version int) (*sql.DB, string, *engine.Transaction) {
 	t.Helper()
 	path, driver, d, tables := testpg.Database(t), "sqlite", sqlite, schema+v2+v3
+	if version == 4 {
+		tables += v4
+	}
 	if testpg.On() {
 		driver, d, tables = "pgx", postgres, postgresSchema
+		if version == 4 {
+			tables += postgresV4 + "UPDATE makegood_meta SET version = 4;"
+		}
 	}
 	db, err := sql.Open(driver, path)
 	must(t, err)
@@ -26,12 +34,23 @@ func version3(t *testing.T) (*sql.DB, string, *engine.Transaction) {
 	_, err = db.Exec(tables)
 	must(t, err)
 	tx := newTx(t, "t1", "k1", "p1")
+	// Today's code needs a column that those versions did not have.
+	_, err = db.Exec(`ALTER TABLE operations ADD COLUMN call_hash TEXT NOT NULL DEFAULT ''`)
+	must(t, err)
 	must(t, (&Store{db: conn{db, d}}).Create(tx, tx.TakeEvents(), t0))
+	_, err = db.Exec(`ALTER TABLE operations DROP COLUMN call_hash`)
+	must(t, err)
 	return db, path, tx
 }
 
-func TestUpgradeFromVersion3(t *testing.T) {
-	db, path, tx := version3(t)
+func TestUpgrade(t *testing.T) {
+	for _, version := range []int{3, 4} {
+		t.Run(fmt.Sprint("from ", version), func(t *testing.T) { upgradeFrom(t, version) })
+	}
+}
+
+func upgradeFrom(t *testing.T, version int) {
+	db, path, tx := older(t, version)
 	must(t, db.Close())
 	for range 2 {
 		s, err := Open(path)
@@ -48,12 +67,17 @@ func TestUpgradeFromVersion3(t *testing.T) {
 		if stops, err := s.Stops(); err != nil || len(stops) != 0 {
 			t.Errorf("%v %v", stops, err)
 		}
+		if _, _, err := s.Findings(FindingFilter{Limit: 1}); err != nil {
+			t.Error(err)
+		}
+		must(t, s.Save(back, nil, t0))
+		tx.Version++
 		must(t, s.Close())
 	}
 }
 
 func TestFailedUpgradeChangesNothing(t *testing.T) {
-	db, path, _ := version3(t)
+	db, path, _ := older(t, 3)
 	_, err := db.Exec(`CREATE TABLE usage (x TEXT)`) // in the way of the second table
 	must(t, err)
 	must(t, db.Close())
@@ -78,9 +102,9 @@ func TestFailedUpgradeChangesNothing(t *testing.T) {
 
 func TestVersionFromTheFuture(t *testing.T) {
 	s, path := open(t)
-	query := `PRAGMA user_version = 5`
+	query := `PRAGMA user_version = 6`
 	if s.Dialect() == "postgres" {
-		query = `UPDATE makegood_meta SET version = 5`
+		query = `UPDATE makegood_meta SET version = 6`
 	}
 	_, err := s.db.Exec(query)
 	must(t, err)
@@ -90,7 +114,7 @@ func TestVersionFromTheFuture(t *testing.T) {
 		s.Close()
 		t.Fatal("opened")
 	}
-	if !strings.Contains(err.Error(), "version 5") || !strings.Contains(err.Error(), "version 4") {
+	if !strings.Contains(err.Error(), "version 6") || !strings.Contains(err.Error(), "version 5") {
 		t.Errorf("unclear message: %v", err)
 	}
 }

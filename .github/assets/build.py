@@ -251,6 +251,34 @@ def endings(fonts, theme):
     c.save(f"endings-{theme}.svg")
 
 
+def demo(fonts, theme):
+    """The output of a real run, from demo.txt. Lines appear in turn, slower than they really do."""
+    lines = (OUT / "demo.txt").read_text().rstrip("\n").split("\n")
+    css = ".l{animation:show .2s both}@keyframes show{from{opacity:0}}@media(prefers-reduced-motion:reduce){*{animation:none!important}}"
+    step = 26
+    c = Canvas(fonts, theme, 1200, 0, "Output of makegood demo. A refund is made, makegood is killed before the reply, comes back, looks for the "
+               "refund and finds it. With makegood one refund was made, with a plain retry two.", css)
+    c.text(0, 20, "makegood demo", 21, "mono")
+    y = 58
+    for i, line in enumerate(lines):
+        c.css += f".l{i}{{animation-delay:{(i + 1) * 4.5 / len(lines):.2f}s}}"
+        if not line.strip():
+            y += step * 0.6
+            continue
+        size, x = 18, (len(line) - len(line.lstrip())) * 11
+        s = line.strip()
+        found, count = s.endswith("found"), s.startswith("Refunds made")
+        if found or (count and s.endswith("makegood: 1")):  # yellow is the repair, as in the other drawings
+            c.brick(x - 8, y - 18, round(c.measure(s, size, "mono")) + 16, 25, "good", f"l l{i}")
+            c.text(x, y, s, size, "mono", ON_YELLOW, cls=f"l l{i}")
+        else:
+            strong = count or not line.startswith(" ") and s.startswith("With")
+            c.text(x, y, s, size, "mono", c.c["ink"] if strong else c.c["muted"], cls=f"l l{i}")
+        y += step
+    c.height = round(y - step + 8)
+    c.save(f"demo-{theme}.svg")
+
+
 def social(fonts):
     """The card that shows up where the repository is shared. GitHub wants a PNG, made from this with Chrome:
     chrome --headless --screenshot=social.png --window-size=1280,640 social.svg"""
@@ -267,13 +295,14 @@ def social(fonts):
     c.text(160, 129, "makegood", 52, "brand")
     for i, line in enumerate(["Finish what your", "AI agent started,", "or undo it."]):
         c.text(76, 290 + i * 92, line, 84, "brand")
-    c.text(80, 556, "Transactions for AI agents and MCP tool calls", 30, "text", c.c["muted"])
+    c.text(80, 548, "The reliability layer for actions", 30, "text", c.c["muted"])
+    c.text(80, 588, "AI agents take in other systems", 30, "text", c.c["muted"])
     c.save("social.svg")
 
 
 if __name__ == "__main__":
     loaded = load_fonts()
     for t in THEMES:
-        for draw in (logo, hero, retry, endings):
+        for draw in (logo, hero, retry, endings, demo):
             draw(loaded, t)
     social(loaded)

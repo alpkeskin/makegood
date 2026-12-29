@@ -57,6 +57,13 @@ export type Operation = {
   output?: unknown
   error?: string
   kept?: boolean
+  /** Earlier work of the same client that did the same. */
+  repeats?: {
+    transaction_id: string
+    key?: string
+    operation_id: string
+    state: OpState
+  }
   attempts?: Attempt[]
   compensation_attempts?: Attempt[]
   decisions?: OpDecision[]
@@ -179,6 +186,8 @@ export type Finding = {
   resource_id: string
   /** For a duplicate: the one makegood recorded. */
   other_id?: string
+  /** For a duplicate: how sweep knew. Not there for old findings. */
+  matched_by?: "check" | "inventory"
   transaction_id?: string
   operation_id?: string
   state: "pending" | "open" | "resolved" | "gone"

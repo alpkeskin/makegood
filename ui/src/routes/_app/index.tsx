@@ -296,6 +296,11 @@ function Row({
         <span className="block truncate text-xs text-muted-foreground">
           {visible(tx.key ?? tx.id)}, {visible(tx.client)}
         </span>
+        {op?.repeats && (
+          <span className="block truncate text-xs font-medium">
+            Same as {visible(op.repeats.key ?? op.repeats.transaction_id)}
+          </span>
+        )}
       </Link>
     </li>
   )

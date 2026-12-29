@@ -32,6 +32,7 @@ func New(svc *service.Service, auth *service.Auth, n *notify.Notifier, log *slog
 	m := http.NewServeMux()
 	m.HandleFunc("POST /v1/transactions", a.begin)
 	m.HandleFunc("GET /v1/transactions", a.list)
+	m.HandleFunc("POST /v1/preview", a.preview)
 	m.HandleFunc("GET /v1/transactions/{id}", a.get)
 	m.HandleFunc("GET /v1/transactions/{id}/events", a.events)
 	m.HandleFunc("GET /v1/events", a.events)
@@ -111,6 +112,15 @@ func (a *api) begin(w http.ResponseWriter, r *http.Request) {
 		status = http.StatusCreated
 	}
 	a.reply(w, status, tx, err)
+}
+
+func (a *api) preview(w http.ResponseWriter, r *http.Request) {
+	var req service.PreviewRequest
+	if !a.read(w, r, &req) {
+		return
+	}
+	p, err := a.svc.Preview(identity(r), req)
+	a.reply(w, http.StatusOK, p, err)
 }
 
 func (a *api) run(w http.ResponseWriter, r *http.Request) {

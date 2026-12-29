@@ -1,0 +1,47 @@
+servers:
+  crm: { url: https://crm.test/mcp, bearer: env:CRM_TOKEN }
+operations:
+  payment.refund:
+    effect: irreversible
+    input:
+      type: object
+      additionalProperties: false
+      required: [payment, amount, card]
+      properties:
+        payment: { type: string }
+        amount: { type: number }
+        card: { type: object, required: [number], properties: { number: { type: string } } }
+        note: { type: string, default: none }
+    request:
+      method: POST
+      url: "https://api.test/refunds?card=${input.card.number}"
+      bearer: env:PAY_TOKEN
+      headers: { X-Extra: env:EXTRA_TOKEN }
+      form: { p: "${input.payment}", a: "${input.amount}", c: "${input.card.number}" }
+    idempotency: { header: Idempotency-Key, ttl: 1h }
+    check: { operation: payment.find, input: { p: "${input.payment}" }, found: output.id, settle: 1s }
+    output: { id: "${response.id}" }
+    unique: "${input.payment}"
+    approval_above: { input.amount: 100 }
+    second_approval_above: { input.amount: 1000 }
+    sensitive: [input.card.number]
+  payment.find:
+    effect: none
+    input: { type: object, required: [p], properties: { p: { type: string } } }
+    request: { method: GET, url: "https://api.test/refunds/${input.p}" }
+    output: { id: "${response.id}" }
+  ticket.create:
+    effect: compensatable
+    input: { type: object, required: [title], properties: { title: { type: string }, big: { type: integer } } }
+    request: { method: POST, url: https://api.test/tickets, json: { title: "${input.title}", big: 12345678901234567890 } }
+    output: { id: "${response.id}" }
+    compensate: { operation: ticket.close, input: { id: "${output.id}" } }
+  ticket.close:
+    safe_to_repeat: true
+    effect: irreversible
+    input: { type: object, required: [id], properties: { id: { type: string } } }
+    request: { method: POST, url: "https://api.test/tickets/${input.id}/close", headers: { X-Id: "${input.id}" } }
+  crm.note:
+    effect: irreversible
+    input: { type: object, required: [text], properties: { text: { type: string } } }
+    tool: { server: crm, name: add_note, arguments: { body: "${input.text}" } }

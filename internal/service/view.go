@@ -46,6 +46,7 @@ type Operation struct {
 	Output               json.RawMessage `json:"output,omitempty"`
 	Error                string          `json:"error,omitempty"`
 	Kept                 bool            `json:"kept,omitempty"`
+	Repeats              *engine.Repeat  `json:"repeats,omitempty"` // earlier work of this client that did the same
 	Attempts             []Attempt       `json:"attempts,omitempty"`
 	CompensationAttempts []Attempt       `json:"compensation_attempts,omitempty"`
 }
@@ -119,7 +120,7 @@ func (tx *Transaction) Resumed() string {
 func viewOp(op *engine.Operation) *Operation {
 	input, output := catalog.Masked(op)
 	return &Operation{ID: op.ID, Operation: op.Name, State: op.State, Guidance: guidance(op), Effect: op.Policy.Effect,
-		DependsOn: op.DependsOn, Approvals: op.Approvals, ApprovedBy: op.ApprovedBy, Input: input, Output: output, Error: op.Error, Kept: op.Kept,
+		DependsOn: op.DependsOn, Approvals: op.Approvals, ApprovedBy: op.ApprovedBy, Input: input, Output: output, Error: op.Error, Kept: op.Kept, Repeats: op.Repeats,
 		Attempts: viewAttempts(op.Forward.Attempts), CompensationAttempts: viewAttempts(op.Undo.Attempts)}
 }
 
@@ -137,6 +138,14 @@ func viewAttempts(in []engine.Attempt) []Attempt {
 
 // guidance tells an agent what to do when the state alone invites a mistake.
 func guidance(op *engine.Operation) string {
+	g := stateGuidance(op)
+	if r := op.Repeats; r != nil {
+		g = strings.TrimSpace(g + " This client already asked for the same in transaction " + r.TransactionID + ", where it was " + string(r.State) + ". If you did not mean to do it again, say so.")
+	}
+	return g
+}
+
+func stateGuidance(op *engine.Operation) string {
 	switch {
 	case op.Forward.Stuck:
 		return "It is not known whether this took effect. Do not retry it or do it another way. A person has to find out."

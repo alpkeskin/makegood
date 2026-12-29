@@ -51,6 +51,22 @@ operations:
     output: { id: "${response.id}" }
     check: { operation: find, input: { payment: "${input.payment}" }, found: output.id, settle: 300ms }
     unique: "${input.payment}"
+  listed:
+    effect: irreversible
+    input: { required: [payment], properties: { payment: { type: string } } }
+    request: { method: POST, url: "API/refunds", json: { payment: "${input.payment}" } }
+    output: { id: "${response.id}" }
+    check:
+      operation: all
+      input: { after: "${sent.after}", before: "${sent.before}" }
+      list: { items: output.items, more: output.more, match: { payment: "${input.payment}" }, output: { id: id } }
+      found: output.id
+      settle: 300ms
+  all:
+    effect: none
+    input: { properties: { after: {}, before: {} } }
+    request: { method: GET, url: "API/refunds/all" }
+    output: { items: "${response.items}", more: "${response.more}" }
   find:
     effect: none
     input: { required: [payment], properties: { payment: { type: string } } }
@@ -307,6 +323,14 @@ func TestKilledAtEveryPoint(t *testing.T) {
 			func(w *world, state string) string {
 				if r, tk := w.api.Count("refund", "p1"), w.api.Count("ticket", "x"); state != "COMPLETED" || r != 1 || tk != 1 {
 					return fmt.Sprintf("%s with %d refunds and %d tickets", state, r, tk)
+				}
+				return ""
+			}, ""},
+		"found in a list": {
+			`{"key":"k","operations":[{"id":"r1","operation":"listed","input":{"payment":"p1"}},{"id":"r2","operation":"listed","input":{"payment":"p2"},"depends_on":["r1"]}]}`,
+			func(w *world, state string) string {
+				if p1, p2 := w.api.Count("refund", "p1"), w.api.Count("refund", "p2"); state != "COMPLETED" || p1 != 1 || p2 != 1 {
+					return fmt.Sprintf("%s with %d and %d refunds", state, p1, p2)
 				}
 				return ""
 			}, ""},

@@ -172,7 +172,7 @@ Every release is also an image for amd64 and arm64, with the web UI. It works in
 
 ```sh
 mkdir makegood
-docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/makegood:/data" ghcr.io/alpkeskin/makegood:v0.4.0 init
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/makegood:/data" ghcr.io/alpkeskin/makegood:v0.5.0 init
 ```
 
 In `makegood/makegood.yaml`, set `listen: 0.0.0.0:7979`, because localhost inside a container cannot be reached from outside. Then start it, here for this machine only:
@@ -180,7 +180,7 @@ In `makegood/makegood.yaml`, set `listen: 0.0.0.0:7979`, because localhost insid
 ```sh
 docker run -d --name makegood --restart unless-stopped --stop-timeout 60 \
   --user "$(id -u):$(id -g)" -v "$PWD/makegood:/data" --env-file credentials \
-  -p 127.0.0.1:7979:7979 ghcr.io/alpkeskin/makegood:v0.4.0
+  -p 127.0.0.1:7979:7979 ghcr.io/alpkeskin/makegood:v0.5.0
 docker exec makegood makegood user add alice --role admin
 ```
 
@@ -228,7 +228,7 @@ spec:
       securityContext: { runAsNonRoot: true, runAsUser: 65532, fsGroup: 65532 }
       containers:
         - name: makegood
-          image: ghcr.io/alpkeskin/makegood:v0.4.0
+          image: ghcr.io/alpkeskin/makegood:v0.5.0
           args: [serve, --config, /etc/makegood/makegood.yaml]
           envFrom: [{ secretRef: { name: makegood } }]
           ports: [{ containerPort: 7979 }]
@@ -330,4 +330,4 @@ Stop, replace the program, start. Until version 1.0, read the release notes firs
 
 Make a backup before. A newer version may change the database when it starts, and the older one then refuses to open it.
 
-Version 0.4 changes the database at its first start, on SQLite and on Postgres. After that, the only way back to 0.3 is the backup.
+Versions 0.4 and 0.5 change the database at their first start, on SQLite and on Postgres. After that, the only way back is the backup. You can go from 0.3 to 0.5 directly.

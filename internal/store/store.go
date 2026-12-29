@@ -35,7 +35,10 @@ var v3 string
 //go:embed v4.sql
 var v4 string
 
-const schemaVersion = 4
+//go:embed v5.sql
+var v5 string // the same for Postgres
+
+const schemaVersion = 5
 
 var (
 	ErrNotFound = errors.New("transaction not found")
@@ -113,23 +116,15 @@ func (s *Store) init() error {
 	if err := s.db.QueryRow("PRAGMA user_version").Scan(&v); err != nil {
 		return err
 	}
-	switch v {
-	case schemaVersion:
+	steps := []string{schema, v2, v3, v4, v5 + "PRAGMA user_version = 5;"}
+	if v == schemaVersion {
 		return nil
-	case 0:
-		_, err := s.db.Exec("BEGIN;" + schema + v2 + v3 + v4 + "COMMIT;")
-		return err
-	case 1:
-		_, err := s.db.Exec("BEGIN;" + v2 + v3 + v4 + "COMMIT;")
-		return err
-	case 2:
-		_, err := s.db.Exec("BEGIN;" + v3 + v4 + "COMMIT;")
-		return err
-	case 3:
-		_, err := s.db.Exec("BEGIN;" + v4 + "COMMIT;")
-		return err
 	}
-	return fmt.Errorf("the database has version %d, this makegood knows version %d", v, schemaVersion)
+	if v < 0 || v > schemaVersion {
+		return fmt.Errorf("the database has version %d, this makegood knows version %d", v, schemaVersion)
+	}
+	_, err := s.db.Exec("BEGIN;" + strings.Join(steps[v:], "") + "COMMIT;")
+	return err
 }
 
 // Close may be called more than once.
@@ -244,6 +239,9 @@ func (s *Store) write(tx *engine.Transaction, events []engine.Event, due time.Ti
 
 func writeOperations(q dbtx, tx *engine.Transaction) error {
 	for i := range tx.Operations {
+		if err := findRepeat(q, tx, &tx.Operations[i]); err != nil {
+			return err
+		}
 		op := tx.Operations[i]
 		runs := [2][]engine.Attempt{op.Forward.Attempts, op.Undo.Attempts}
 		op.Forward.Attempts, op.Undo.Attempts = nil, nil
@@ -251,9 +249,9 @@ func writeOperations(q dbtx, tx *engine.Transaction) error {
 		if err != nil {
 			return err
 		}
-		if _, err := q.Exec(`INSERT INTO operations (transaction_id, id, position, name, state, data) VALUES (?, ?, ?, ?, ?, ?)
-			ON CONFLICT (transaction_id, id) DO UPDATE SET state = excluded.state, data = excluded.data WHERE operations.data <> excluded.data`,
-			tx.ID, op.ID, i, op.Name, op.State, string(data)); err != nil {
+		if _, err := q.Exec(`INSERT INTO operations (transaction_id, id, position, name, state, data, call_hash) VALUES (?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT (transaction_id, id) DO UPDATE SET state = excluded.state, data = excluded.data, call_hash = excluded.call_hash WHERE operations.data <> excluded.data`,
+			tx.ID, op.ID, i, op.Name, op.State, string(data), op.CallHash); err != nil {
 			return err
 		}
 		for c, attempts := range runs {
@@ -271,6 +269,39 @@ func writeOperations(q dbtx, tx *engine.Transaction) error {
 		}
 	}
 	return nil
+}
+
+// findRepeat looks once, as soon as the input is final, for earlier work of the
+// same client that did the same. In the same write as the operation, so that
+// two at the same time cannot miss each other.
+func findRepeat(q dbtx, tx *engine.Transaction, op *engine.Operation) error {
+	if op.CallHash != "" || !op.Prepared || op.Policy.Effect == engine.None {
+		return nil
+	}
+	op.CallHash = eventHash(tx.Owner, op.Name, string(engine.CanonicalJSON(op.Input)))
+	switch op.State {
+	case engine.OpPending, engine.OpAwaitingApproval, engine.OpRunning:
+	default:
+		return nil // accepted before version 5, and what looks the same may be younger
+	}
+	r := engine.Repeat{}
+	err := q.QueryRow(`SELECT o.transaction_id, t.key, o.id, o.state FROM operations AS o JOIN transactions AS t ON t.id = o.transaction_id
+		WHERE o.call_hash = ? AND o.call_hash <> '' AND o.transaction_id <> ? AND o.state NOT IN ('FAILED', 'SKIPPED')
+		ORDER BY o.transaction_id DESC, o.position DESC LIMIT 1`, op.CallHash, tx.ID).Scan(&r.TransactionID, &r.Key, &r.OperationID, &r.State)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	op.Repeats = &r
+	return err
+}
+
+// UniqueHolder returns the operation that holds a unique value, or nothing.
+func (s *Store) UniqueHolder(name, value string) (txID, opID string, err error) {
+	err = s.db.QueryRow(`SELECT transaction_id, operation_id FROM unique_values WHERE name = ? AND value = ?`, name, value).Scan(&txID, &opID)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return txID, opID, err
 }
 
 func writeUnique(q dbtx, tx *engine.Transaction) error {

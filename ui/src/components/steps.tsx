@@ -1,4 +1,5 @@
 import { ChevronRight } from "lucide-react"
+import { Repeats } from "@/components/repeats"
 import { OpStateLabel } from "@/components/state"
 import { Values } from "@/components/values"
 import type { Attempt, Operation } from "@/lib/api"
@@ -30,6 +31,7 @@ export function Steps({ operations }: { operations: Operation[] }) {
               <Part title="Got back" value={op.output} />
             </div>
             {op.error && <p className="wrap-anywhere">{visible(op.error)}</p>}
+            <Repeats of={op.repeats} />
             <Attempts title="Calls" list={op.attempts} />
             <Attempts
               title="Calls to undo it"
